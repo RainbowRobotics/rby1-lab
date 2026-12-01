@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import copy
 import hashlib
 import json
@@ -399,6 +400,58 @@ def peak_ratio(values: np.ndarray, limits: np.ndarray) -> tuple[float, int, floa
     return float(ratios[column]), column, float(peaks[column])
 
 
+def feasibility_line(motion_file: Path) -> str:
+    """The motion's verdict against the robot's limits (``tools/dance/motion_feasibility.py`` of the rby1_lab tree),
+    or why it was not computed: that tool needs Pinocchio, which a deploy directory installed alone (UPC) lacks."""
+    import importlib.util
+
+    tool = DEPLOY_DIR.parent / "tools" / "dance" / "motion_feasibility.py"
+    advice = "run tools/dance/motion_feasibility.py on the motion in the rby1_lab environment"
+    if not tool.is_file():
+        return f"  feasibility: not computed (no {tool}); {advice}"
+    path = list(sys.path)
+    try:
+        spec = importlib.util.spec_from_file_location("motion_feasibility", tool)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except ImportError as error:
+        return f"  feasibility: not computed ({error}); {advice}"
+    except Exception as error:  # noqa: BLE001 - a broken Pinocchio or NumPy build; the rest of the summary must show
+        return f"  feasibility: not computed ({type(error).__name__}: {error}); {advice}"
+    finally:
+        # the dance tools put their directory on the path to import each other; this process imports by its own
+        sys.path[:] = path
+    try:
+        with _quiet_stderr_fd():
+            result = module.recheck(motion_file)
+    except Exception as error:  # noqa: BLE001 - the bundle is written; the rest of its summary must still show
+        return f"  feasibility: not computed ({type(error).__name__}: {error}); {advice}"
+    verdict = module.verdict_summary(result["feasibility"]["verdict"])
+    # a path from where the user runs this tool (usually deploy/), so the hint runs as printed
+    details = f"{os.path.relpath(tool)} {motion_file}"
+    return f"  feasibility: {verdict} (torque margin {result['margin']:g}; details: {details})"
+
+
+@contextlib.contextmanager
+def _quiet_stderr_fd():
+    """Send what native code writes to file descriptor 2 to /dev/null for the block. Pinocchio's URDF parser (urdfdom)
+    prints an 'Error:' line for each capsule collision it does not know, over a hundred for the RB-Y1; the model does
+    not use the collisions, and after a bundle that was written those lines read as a failure. Errors that matter
+    reach the caller as exceptions."""
+    sys.stderr.flush()
+    saved = os.dup(2)
+    try:
+        with open(os.devnull, "w") as devnull:
+            os.dup2(devnull.fileno(), 2)
+            try:
+                yield
+            finally:
+                sys.stderr.flush()
+                os.dup2(saved, 2)
+    finally:
+        os.close(saved)
+
+
 def summary_lines(contract: DanceContract) -> list[str]:
     """What the bundle plays, with which control block, and how close its motion comes to the limits it sends;
     ``warning:`` lines last."""
@@ -434,7 +487,7 @@ def summary_lines(contract: DanceContract) -> list[str]:
                 f"warning: the motion's {label} is {ratio:.2f} x the bundle's {limit_name} at {columns[column]};"
                 " the robot's generator holds the command to the limit there and follows the reference late"
             )
-    # S5 (motion-check-1) appends its line to `lines` here: the motion's stored feasibility verdict, or 'not checked'.
+    lines.append(feasibility_line(contract.path(contract.motion_file)))
     mismatch = acceleration_mismatch(contract)
     if mismatch is not None:
         warnings.append(mismatch)

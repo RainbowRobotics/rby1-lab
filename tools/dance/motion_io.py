@@ -10,6 +10,10 @@ extra degrees of freedom (``base_x``, ``base_y``, ``base_yaw``) and a JSON ``met
 positions and rotations come from the robot's URDF through Pinocchio, in the frame the motion is
 expressed in (the base's spawn frame). Used by the retargeting tool and the synthetic test motion.
 
+:func:`write_motion` stores the motion's check (:func:`check_motion`) in the metadata as ``feasibility``, with a
+verdict (:func:`feasibility_verdict`): hard checks that fail, warnings, and checks an older file has no figures for.
+``tools/dance/motion_feasibility.py`` checks an existing file again with today's tables.
+
 Model M only for now: Pinocchio 3.9 cannot load ``rby1_a_v1.2.urdf`` (a joint limit without effort).
 """
 
@@ -19,6 +23,7 @@ import functools
 import json
 import sys
 import warnings
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -140,6 +145,42 @@ there, in training and on the robot alike (REVIEW 2026-11-29, crisp_v6 right_arm
 with it may touch that soft limit: the float32 motion file (1.1e-7 rad) and the USD's float ranges (2.7e-7 rad
 narrower than the URDF's) put it a few 1e-7 rad past, so a check against the soft limit needs a tolerance of about
 1e-6 rad."""
+
+##
+# Feasibility verdict of a motion (check_motion, feasibility_verdict)
+##
+
+TORQUE_MARGIN = 0.15
+"""Fraction of the torque ratings a motion keeps free for the robot controller's corrections [-]: the check warns
+above ``1 - TORQUE_MARGIN`` of a rating, and the retargeter's ``--torque-margin`` keeps this by default (a test keeps
+them equal). A motion is judged with this fixed value whatever margin it was made with (metadata
+``args.torque_margin``): the retargeter's margin is a knob, this one is the acceptance criterion."""
+
+MARGIN_TOLERANCE = 0.005
+"""How far above ``1 - margin`` a torque ratio may peak before the check warns [-]: a limiter that holds a joint at its
+target lands a little above it in this check (float32 positions, the check's own differences)."""
+
+SPEED_TOLERANCE = 1.001
+"""Peak joint speed over the URDF limit that still passes [-]: a retargeted reference reaches its limits exactly, and
+the central differences of its float32 positions read up to 1.0000042 of them (crisp_v6)."""
+
+JOINT_LIMIT_FACTOR = 1.0 - 2.0 * JOINT_RANGE_MARGIN_FRACTION
+"""Middle fraction of each joint's range that the dance task and the runtime clamp joint targets to (0.95): a motion
+outside it is followed only up to there, in training and on the robot alike."""
+
+RANGE_TOLERANCE = 1e-6
+"""How far past the clamped range of :data:`JOINT_LIMIT_FACTOR` a motion may reach before the check warns [rad]: a
+reference made to touch it lands a few 1e-7 rad past (:data:`JOINT_RANGE_MARGIN_FRACTION`)."""
+
+HARD_CHECKS = ("joint_limits", "joint_speed", "torque_ratings")
+"""Checks a motion fails (:func:`feasibility_verdict`): a joint outside its range (``limit_violations``), a joint
+faster than its URDF limit (``speed``), a torque above the gear's momentary rating or the drive's current-limit torque
+under either acceleration estimate (``torque.within_ratings``)."""
+
+WARNING_CHECKS = ("torque_margin", "support", "runtime_range", "core_limits")
+"""Checks a motion only warns about: torque inside the margin of a rating (``torque.over_margin``), a zero-moment
+point beyond what the policy is expected to recover (``support``), joints outside the clamped range
+(``limits.outside_runtime_range_rad``), joint ranges checked without the core's (``limits.core_limits_applied``)."""
 
 
 def joint_range_margins(lower: np.ndarray, upper: np.ndarray, margin: float, fraction: float) -> np.ndarray:
@@ -297,6 +338,7 @@ def write_motion(
     metadata: dict,
     model: pin.Model | None = None,
     urdf: Path = DEFAULT_URDF,
+    margin: float = TORQUE_MARGIN,
 ) -> dict:
     """Write a motion file and return its feasibility report (also stored in the metadata).
 
@@ -309,6 +351,7 @@ def write_motion(
         model: Pinocchio model; loaded from ``urdf`` if None. Its joint limits and body poses must be those of
             ``load_model(urdf)``.
         urdf: URDF of the robot, for the free-base model of the support check.
+        margin: Fraction of the torque ratings the report warns about (:func:`check_motion`).
 
     Raises:
         ValueError: ``model`` has other joint limits or body poses than ``urdf``; nothing is written.
@@ -328,7 +371,7 @@ def write_motion(
         relative = Rotation.from_matrix(rotations[2:, b]) * Rotation.from_matrix(rotations[:-2, b]).inv()
         rotvec[1:-1, b] = relative.as_rotvec() / (2.0 * dt)
     quat_xyzw = Rotation.from_matrix(rotations.reshape(-1, 3, 3)).as_quat().reshape(*rotations.shape[:2], 4)
-    report = check_motion(model, fps, joint_pos, base_pose, urdf)
+    report = check_motion(model, fps, joint_pos, base_pose, urdf, margin)
     np.savez(
         path,
         fps=np.float32(fps),
@@ -377,6 +420,54 @@ def _require_model_of(model: pin.Model, urdf: Path) -> None:
     if moved.any():
         names = [name for name, other in zip(BODY_NAMES, moved, strict=True) if other]
         raise ValueError(f"The model's bodies {names} are not where those of {Path(urdf).name} are: {advice}.")
+
+
+def read_motion(path: Path) -> tuple[float, np.ndarray, np.ndarray, dict]:
+    """Frame rate [Hz], joint positions (T, 22) in :data:`JOINT_NAMES` order [rad], base pose (T, 3) and metadata of a
+    motion file, for :func:`check_motion`.
+
+    Any file with ``fps``, ``dof_names`` and ``dof_positions`` that holds the base and the upper-body joints is read,
+    in any degree-of-freedom order; the metadata is empty when the file has none (or none that is a JSON object):
+    the positions are checked all the same, only the check stored in the metadata is lost.
+
+    Raises:
+        OSError: The file cannot be opened.
+        ValueError: It is no such motion: not an ``.npz`` archive, an entry or a degree of freedom missing, fewer than
+            two frames, an fps that is not one finite positive number, or positions that are not finite.
+    """
+    try:
+        loaded = np.load(path, allow_pickle=False)
+        # an .npy file loads as one array, which has no entries
+        if not isinstance(loaded, np.lib.npyio.NpzFile):
+            raise ValueError("not an .npz archive")
+        with loaded as data:
+            fps = np.asarray(data["fps"], dtype=float)
+            names = [str(name) for name in data["dof_names"]]
+            positions = np.asarray(data["dof_positions"], dtype=float)
+            text = str(data["metadata"]) if "metadata" in data.files else "{}"
+    except (KeyError, ValueError, EOFError, zipfile.BadZipFile) as error:
+        # np.load opens any file: a text or empty file fails on opening, an archive without an entry on access
+        raise ValueError(f"The motion '{path}' cannot be read: {type(error).__name__}: {error}") from error
+    try:
+        metadata = json.loads(text)
+    except json.JSONDecodeError:
+        metadata = {}
+    if fps.size != 1 or not np.isfinite(fps).all() or float(fps.reshape(())) <= 0.0:
+        raise ValueError(f"The motion '{path}' needs one finite fps > 0, not {fps.tolist()}.")
+    if positions.ndim != 2 or positions.shape[1] != len(names):
+        raise ValueError(
+            f"The motion '{path}' has dof_positions of shape {positions.shape} for {len(names)} dof_names."
+        )
+    missing = [name for name in (*BASE_DOF_NAMES, *JOINT_NAMES) if name not in names]
+    if missing:
+        raise ValueError(f"The motion '{path}' lacks the degrees of freedom {missing}.")
+    if len(positions) < 2:
+        raise ValueError(f"The motion '{path}' has {len(positions)} frame(s); its derivatives need at least 2.")
+    if not np.isfinite(positions).all():
+        raise ValueError(f"The motion '{path}' has positions that are not finite.")
+    joint_pos = positions[:, [names.index(name) for name in JOINT_NAMES]]
+    base_pose = positions[:, [names.index(name) for name in BASE_DOF_NAMES]]
+    return float(fps.reshape(())), joint_pos, base_pose, metadata if isinstance(metadata, dict) else {}
 
 
 def _by_joint_pattern(table: dict) -> dict:
@@ -652,8 +743,8 @@ def link_torques(
 
 
 TORQUE_ESTIMATORS = ("post_check", "one_step")
-"""Joint accelerations :func:`torque_ratios` can take: the motion's (:func:`joint_derivatives`, as
-:func:`check_motion`) or its frame steps' (:func:`one_step_accelerations`)."""
+"""Joint accelerations :func:`torque_ratios` can take: the motion's (:func:`joint_derivatives`) or its frame steps'
+(:func:`one_step_accelerations`). :func:`check_motion` judges the torques under both."""
 
 
 def torque_ratios(
@@ -670,38 +761,155 @@ def torque_ratios(
     (:func:`drive_peak_torque`). Both are magnitudes. The velocities and the base's motion are the same for both
     estimators; only the joint accelerations differ (:data:`TORQUE_ESTIMATORS`).
     """
+    link, drive = _estimated_torques(load_floating_model(urdf), fps, joint_pos, base_pose, estimator)
+    return np.abs(link) / _gear_ratings(urdf), np.abs(drive) / _drive_ratings()
+
+
+def _estimated_torques(
+    model: pin.Model, fps: float, joint_pos: np.ndarray, base_pose: np.ndarray, estimator: str
+) -> tuple[np.ndarray, np.ndarray]:
+    """Link and drive torques (T, 22) [N*m] of a motion under one of the :data:`TORQUE_ESTIMATORS`."""
     if estimator not in TORQUE_ESTIMATORS:
         raise ValueError(f"Unknown torque estimator '{estimator}'; known: {list(TORQUE_ESTIMATORS)}.")
     velocity, acceleration = joint_derivatives(joint_pos, fps)
     step = one_step_accelerations(joint_pos, fps) if estimator == "one_step" else None
-    link = link_torques(load_floating_model(urdf), fps, joint_pos, base_pose, joint_acceleration=step)
-    drive = drive_torque(link, velocity, acceleration if step is None else step, *drive_parameters())
-    gear_rating = np.array([torque_limit(name, urdf) for name in JOINT_NAMES])
-    drive_rating = np.array([drive_peak_torque(name) for name in JOINT_NAMES])
-    return np.abs(link) / gear_rating, np.abs(drive) / drive_rating
+    link = link_torques(model, fps, joint_pos, base_pose, joint_acceleration=step)
+    return link, drive_torque(link, velocity, acceleration if step is None else step, *drive_parameters())
 
 
-def torque_report(torque: np.ndarray, fps: float, urdf: Path = DEFAULT_URDF, top: int = 6) -> dict:
+def _gear_ratings(urdf: Path = DEFAULT_URDF) -> np.ndarray:
+    """Momentary peak ratings (22,) of the gears [N*m] (:func:`torque_limit`)."""
+    return np.array([torque_limit(name, urdf) for name in JOINT_NAMES])
+
+
+def _drive_ratings() -> np.ndarray:
+    """Current-limit torques (22,) of the drives [N*m] (:func:`drive_peak_torque`)."""
+    return np.array([drive_peak_torque(name) for name in JOINT_NAMES])
+
+
+def torque_report(
+    torque: np.ndarray,
+    fps: float,
+    urdf: Path = DEFAULT_URDF,
+    top: int = 6,
+    drive_torque: np.ndarray | None = None,
+    margin: float = TORQUE_MARGIN,
+) -> dict:
     """Peak torque against the momentary peak rating and the time above the repeated peak rating, worst joints first.
+
+    With ``drive_torque`` it also gives the drive torque's peaks against the current-limit torque
+    (``drive_peak_over_current_limit``, ``drive_peak_n_m``, ``time_above_current_limit_s``) and judges both peaks
+    (:func:`torque_judgement`); without it, only the gear figures.
 
     Args:
         torque: Joint torques (T, 22) in :data:`JOINT_NAMES` order [N*m] (:func:`link_torques`).
         fps: Frame rate of ``torque`` [Hz].
         urdf: URDF whose efforts are the momentary peak ratings.
         top: Number of joints listed.
+        drive_torque: Drive torques (T, 22) of the same motion [N*m] (:func:`drive_torques`).
+        margin: Fraction of the ratings the judgement keeps free.
     """
     peak = np.abs(torque).max(axis=0)
-    momentary = np.array([torque_limit(name, urdf) for name in JOINT_NAMES])
+    momentary = _gear_ratings(urdf)
     repeated = np.array([repeated_peak_torque(name) for name in JOINT_NAMES])
     above = (np.abs(torque) > repeated).sum(axis=0) / fps
     worst = np.argsort(-peak / momentary)[:top]
-    return {
+    report = {
         "peak_over_momentary_rating": {JOINT_NAMES[i]: round(float(peak[i] / momentary[i]), 3) for i in worst},
         "peak_n_m": {JOINT_NAMES[i]: round(float(peak[i]), 1) for i in worst},
         "time_above_repeated_rating_s": {
             JOINT_NAMES[i]: round(float(above[i]), 3) for i in np.argsort(-above)[:top] if above[i] > 0.0
         },
     }
+    # drive_torque here is the caller's array, shadowing the formula function: a public keyword (motion_torques.py)
+    if drive_torque is None:
+        return report
+    drive_peak = np.abs(drive_torque).max(axis=0)
+    return {
+        **report,
+        **_drive_figures(drive_torque, fps, top),
+        **torque_judgement(peak / momentary, drive_peak / _drive_ratings(), margin),
+    }
+
+
+def _drive_figures(drive_torque: np.ndarray, fps: float, top: int = 6) -> dict:
+    """Peak drive torque against the current-limit torque and the time above it, worst joints first."""
+    rating = _drive_ratings()
+    peak = np.abs(drive_torque).max(axis=0)
+    above = (np.abs(drive_torque) > rating).sum(axis=0) / fps
+    worst = np.argsort(-peak / rating)[:top]
+    return {
+        "drive_peak_over_current_limit": {JOINT_NAMES[i]: round(float(peak[i] / rating[i]), 3) for i in worst},
+        "drive_peak_n_m": {JOINT_NAMES[i]: round(float(peak[i]), 1) for i in worst},
+        "time_above_current_limit_s": {
+            JOINT_NAMES[i]: round(float(above[i]), 3) for i in np.argsort(-above)[:top] if above[i] > 0.0
+        },
+    }
+
+
+def torque_judgement(gear: np.ndarray, drive: np.ndarray, margin: float = TORQUE_MARGIN) -> dict:
+    """Judge peak torque ratios (22,) of the gears (link torque over the momentary rating) and the drives (drive torque
+    over the current-limit torque).
+
+    ``within_ratings``: no ratio above 1. ``within_margin``: none above ``1 - margin`` (plus
+    :data:`MARGIN_TOLERANCE`). ``over_ratings`` names the joints above 1 with their ratios above it (``gear``,
+    ``drive``); ``over_margin`` the other joints above ``1 - margin``. Both list the worst joint first; the booleans
+    come from the unrounded ratios.
+    """
+    gear, drive = np.asarray(gear, dtype=float), np.asarray(drive, dtype=float)
+    bound = 1.0 - margin + MARGIN_TOLERANCE
+    worst = np.maximum(gear, drive)
+    order = np.argsort(-worst, kind="stable")
+    return {
+        "margin": margin,
+        # NaN fails both: a comparison with it is false
+        "within_ratings": bool(np.all(worst <= 1.0)),
+        "within_margin": bool(np.all(worst <= bound)),
+        "over_ratings": {
+            JOINT_NAMES[i]: {
+                kind: round(float(r[i]), 3) for kind, r in (("gear", gear), ("drive", drive)) if r[i] > 1.0
+            }
+            for i in order
+            if worst[i] > 1.0
+        },
+        "over_margin": [JOINT_NAMES[i] for i in order if bound < worst[i] <= 1.0],
+    }
+
+
+def _estimate_summary(gear: np.ndarray, drive: np.ndarray, drive_torque: np.ndarray, fps: float, margin: float) -> dict:
+    """One acceleration estimate's largest gear and drive ratios with their joints, its drive figures
+    (:func:`_drive_figures` of ``drive_torque``) and its judgement (:func:`torque_judgement` of the peak ratios
+    ``gear`` and ``drive``)."""
+    judgement = torque_judgement(gear, drive, margin)
+    del judgement["margin"]
+    return {
+        "max_gear_ratio": round(float(gear.max()), 3),
+        "max_gear_joint": JOINT_NAMES[int(np.argmax(gear))],
+        "max_drive_ratio": round(float(drive.max()), 3),
+        "max_drive_joint": JOINT_NAMES[int(np.argmax(drive))],
+        **_drive_figures(drive_torque, fps),
+        **judgement,
+    }
+
+
+def _worse_estimate_judgement(peaks: dict[str, tuple[np.ndarray, np.ndarray]], margin: float) -> dict:
+    """:func:`torque_judgement` of the worse of the acceleration estimates, joint by joint.
+
+    ``peaks`` maps each estimate to its peak gear and drive ratios (22,). Each joint is judged on the estimate that
+    gives its largest ratio, so ``within_ratings`` and ``within_margin`` hold for every estimate. An ``over_ratings``
+    entry lists that estimate's ratios and names it under ``estimate``: the figures of a joint come from one estimate,
+    never a mix of two (the others' are in their own blocks).
+    """
+    names = list(peaks)
+    gear = np.stack([gear for gear, _ in peaks.values()])
+    drive = np.stack([drive for _, drive in peaks.values()])
+    # the first estimate on a tie: the post-check one, whose figures the legacy keys hold
+    setter = np.maximum(gear, drive).argmax(axis=0)
+    joints = np.arange(len(JOINT_NAMES))
+    judgement = torque_judgement(gear[setter, joints], drive[setter, joints], margin)
+    for joint, ratios in judgement["over_ratings"].items():
+        ratios["estimate"] = names[setter[JOINT_NAMES.index(joint)]]
+    return judgement
 
 
 def support_zmp(
@@ -752,22 +960,47 @@ def check_support(
 
 
 def check_motion(
-    model: pin.Model, fps: float, joint_pos: np.ndarray, base_pose: np.ndarray, urdf: Path = DEFAULT_URDF
+    model: pin.Model,
+    fps: float,
+    joint_pos: np.ndarray,
+    base_pose: np.ndarray,
+    urdf: Path = DEFAULT_URDF,
+    margin: float = TORQUE_MARGIN,
 ) -> dict:
     """Joint-limit margins, peak joint speeds against the URDF limits, joint torques by inverse dynamics (with the
-    base's motion) against the gear ratings, peak base velocity/acceleration and the margin of the zero-moment point
-    inside the support triangle. ``limits.core_limits_applied`` says whether the core's joint ranges are listed for
-    the URDF (:func:`core_limits_listed`): without them the margins are those of the URDF's wider ranges."""
+    base's motion) against the gear ratings and the drives' current limits, peak base velocity/acceleration and the
+    margin of the zero-moment point inside the support triangle, with their verdict (``verdict``,
+    :func:`feasibility_verdict`). ``limits.core_limits_applied`` says whether the core's joint ranges are listed for
+    the URDF (:func:`core_limits_listed`): without them the margins are those of the URDF's wider ranges.
+
+    ``torque`` holds the gear figures of the post-check acceleration estimate (:func:`torque_report` without the drive
+    torque, the block's keys before the drives were judged), the judgement of the worse estimate joint by joint
+    (:func:`_worse_estimate_judgement`: ``margin``, ``within_ratings``, ``within_margin``, ``over_ratings`` with the
+    ``estimate`` of each entry, ``over_margin``) and one block per estimate (``post_check``, ``one_step``:
+    :data:`TORQUE_ESTIMATORS`) with its largest ratios, its drive figures (``drive_peak_over_current_limit``,
+    ``drive_peak_n_m``, ``time_above_current_limit_s``) and its own judgement. ``torque_ratio_p999`` is the legacy
+    99.9th percentile of the gear ratios and ``drive_torque_over_current_limit`` the post-check drive peaks, both kept
+    for old readers; neither is judged."""
     dt = 1.0 / fps
     lower, upper, velocity_limit = joint_limits(model)
     # the speeds of the stored dof_velocities (write_motion); the accelerations of the torques
     velocity = np.gradient(joint_pos, dt, axis=0)
     acceleration = joint_derivatives(joint_pos, fps)[1]
-    torque = link_torques(load_floating_model(urdf), fps, joint_pos, base_pose)
-    drive = np.abs(drive_torques(torque, fps, joint_pos)) / np.array([drive_peak_torque(n) for n in JOINT_NAMES])
-    torque_ratio = np.percentile(np.abs(torque), 99.9, axis=0) / np.array([torque_limit(n, urdf) for n in JOINT_NAMES])
-    margin = np.minimum(joint_pos - lower, upper - joint_pos).min(axis=0)
+    floating = load_floating_model(urdf)
+    estimates = {name: _estimated_torques(floating, fps, joint_pos, base_pose, name) for name in TORQUE_ESTIMATORS}
+    torque, post_drive = estimates["post_check"]
+    gear_rating, drive_rating = _gear_ratings(urdf), _drive_ratings()
+    peaks = {
+        name: (np.abs(link).max(axis=0) / gear_rating, np.abs(drive).max(axis=0) / drive_rating)
+        for name, (link, drive) in estimates.items()
+    }
+    drive = np.abs(post_drive) / drive_rating
+    torque_ratio = np.percentile(np.abs(torque), 99.9, axis=0) / gear_rating
+    limit_margin = np.minimum(joint_pos - lower, upper - joint_pos).min(axis=0)
     speed = np.abs(velocity).max(axis=0)
+    # the band the dance task and the runtime clamp joint targets to (dance_session.py _limits)
+    middle, half = 0.5 * (lower + upper), 0.5 * JOINT_LIMIT_FACTOR * (upper - lower)
+    outside = np.maximum(joint_pos - (middle + half), (middle - half) - joint_pos).max(axis=0)
     base_velocity_w = np.gradient(base_pose, dt, axis=0)
     yaw = base_pose[:, 2]
     vx = np.cos(yaw) * base_velocity_w[:, 0] + np.sin(yaw) * base_velocity_w[:, 1]
@@ -775,10 +1008,10 @@ def check_motion(
     base_acceleration = np.gradient(base_velocity_w, dt, axis=0)
     # mecanum inverse kinematics (rby1-sdk): the fastest wheel turns at (|vx| + |vy| + (Lx + Ly)|wz|) / r
     wheel = (np.abs(vx) + np.abs(vy) + MECANUM_LX_LY * np.abs(base_velocity_w[:, 2])) / MECANUM_RADIUS
-    return {
+    report = {
         "duration_s": round(float(dt * (len(joint_pos) - 1)), 3),
-        "min_limit_margin_rad": {name: round(float(m), 4) for name, m in zip(JOINT_NAMES, margin, strict=False)},
-        "limit_violations": [name for name, m in zip(JOINT_NAMES, margin, strict=False) if m < 0.0],
+        "min_limit_margin_rad": {name: round(float(m), 4) for name, m in zip(JOINT_NAMES, limit_margin, strict=False)},
+        "limit_violations": [name for name, m in zip(JOINT_NAMES, limit_margin, strict=False) if m < 0.0],
         "peak_speed_ratio": {
             name: round(float(s / v), 3) for name, s, v in zip(JOINT_NAMES, speed, velocity_limit, strict=False)
         },
@@ -788,7 +1021,15 @@ def check_motion(
                 key=lambda kv: -kv[1],
             )[:6]
         ),
-        "torque": torque_report(torque, fps, urdf),
+        "torque": {
+            # the gear figures of the post-check estimate, the keys of the block before the drives were judged
+            **torque_report(torque, fps, urdf),
+            **_worse_estimate_judgement(peaks, margin),
+            **{
+                name: _estimate_summary(gear, drive, estimates[name][1], fps, margin)
+                for name, (gear, drive) in peaks.items()
+            },
+        },
         "drive_torque_over_current_limit": dict(
             sorted(
                 ((n, round(float(r), 3)) for n, r in zip(JOINT_NAMES, drive.max(axis=0), strict=True)),
@@ -807,5 +1048,188 @@ def check_motion(
             "angular": round(float(np.abs(base_acceleration[:, 2]).max()), 3),
         },
         "support": check_support(fps, joint_pos, base_pose, urdf),
-        "limits": {"core_limits_applied": core_limits_listed(urdf)},
+        "limits": {
+            "core_limits_applied": core_limits_listed(urdf),
+            "runtime_factor": JOINT_LIMIT_FACTOR,
+            "outside_runtime_range_rad": {
+                JOINT_NAMES[i]: round(float(outside[i]), 4)
+                for i in np.argsort(-outside, kind="stable")
+                if outside[i] > RANGE_TOLERANCE
+            },
+        },
+        "speed": {
+            # unrounded: peak_speed_ratio is rounded to 1e-3, the size of the tolerance
+            "within": bool(np.all(speed / velocity_limit <= SPEED_TOLERANCE)),
+            "tolerance": SPEED_TOLERANCE,
+        },
     }
+    report["verdict"] = feasibility_verdict(report)
+    return report
+
+
+def _check_results(block: dict) -> dict[str, bool | None]:
+    """Whether each check of :data:`HARD_CHECKS` and :data:`WARNING_CHECKS` passes in a stored ``feasibility`` block;
+    None where the block has no figures for it (written before the check existed)."""
+    torque = block.get("torque") if isinstance(block.get("torque"), dict) else {}
+    limits = block.get("limits") if isinstance(block.get("limits"), dict) else {}
+    support = block.get("support") if isinstance(block.get("support"), dict) else {}
+    speed = block.get("speed") if isinstance(block.get("speed"), dict) else {}
+    results: dict[str, bool | None] = dict.fromkeys((*HARD_CHECKS, *WARNING_CHECKS))
+    if "limit_violations" in block:
+        results["joint_limits"] = not block["limit_violations"]
+    if "within" in speed:
+        results["joint_speed"] = bool(speed["within"])
+    elif isinstance(block.get("peak_speed_ratio"), dict):
+        # a block written before 'speed': its ratios are rounded to 1e-3
+        results["joint_speed"] = all(ratio <= SPEED_TOLERANCE for ratio in block["peak_speed_ratio"].values())
+    if "within_ratings" in torque:
+        results["torque_ratings"] = bool(torque["within_ratings"])
+    if "within_margin" in torque:
+        # a joint over its ratings fails torque_ratings; the warning is for the joints inside the margin only
+        results["torque_margin"] = bool(torque["within_margin"]) or not torque.get("over_margin")
+    if "within_tolerance" in support:
+        results["support"] = bool(support["within_tolerance"])
+    if "outside_runtime_range_rad" in limits:
+        results["runtime_range"] = not limits["outside_runtime_range_rad"]
+    if "core_limits_applied" in limits:
+        results["core_limits"] = bool(limits["core_limits_applied"])
+    return results
+
+
+def feasibility_verdict(block: dict) -> dict:
+    """Verdict of a motion's ``feasibility`` block (:func:`check_motion`, or one stored in an older file).
+
+    ``failed`` lists the :data:`HARD_CHECKS` the motion fails, ``warnings`` the :data:`WARNING_CHECKS` it warns
+    about, ``not_checked`` the hard checks and ``support`` that the block has no figures for; a warning check without
+    figures is left out. ``passed``: nothing failed and nothing left unchecked. Warnings never change it.
+    """
+    results = _check_results(block)
+    failed = [name for name in HARD_CHECKS if results[name] is False]
+    # support is only a warning, but a block without it predates the check and passes nothing unseen
+    not_checked = [name for name in (*HARD_CHECKS, "support") if results[name] is None]
+    return {
+        "passed": not failed and not not_checked,
+        "failed": failed,
+        "warnings": [name for name in WARNING_CHECKS if results[name] is False],
+        "not_checked": not_checked,
+    }
+
+
+def verdict_exit_status(verdict: dict, strict: bool = False) -> int:
+    """Exit status of a check by its verdict (:func:`feasibility_verdict`): 1 when a hard check failed, with ``strict``
+    also when a check warned or was not made; else 0."""
+    if verdict["failed"] or (strict and (verdict["warnings"] or verdict["not_checked"])):
+        return 1
+    return 0
+
+
+def verdict_summary(verdict: dict) -> str:
+    """One line of a verdict: ``passed``, ``failed: torque_ratings; warnings: torque_margin, runtime_range``, ..."""
+    parts = ["passed"] if verdict["passed"] else []
+    parts += [
+        f"{label.replace('_', ' ')}: {', '.join(verdict[label])}"
+        for label in ("failed", "not_checked", "warnings")
+        if verdict[label]
+    ]
+    return "; ".join(parts)
+
+
+def _over_one(ratio: float) -> str:
+    """A ratio of an ``over_ratings`` entry: above 1 unrounded, so one that rounds to 1 still reads as above it."""
+    return f"{ratio:g}" if ratio > 1.0 else "just above 1"
+
+
+def _excess_rad(excess: float) -> str:
+    """An excess [rad] of a block, rounded to 1e-4 there: one that rounds to zero is still an excess."""
+    return f"{excess:g} rad" if excess > 0.0 else "less than 0.0001 rad"
+
+
+def _ratio_list(over: dict) -> str:
+    """``left_arm_0 drive 1.202 gear 1.005, right_arm_3 drive 1.071`` of an ``over_ratings`` dict; an entry of the
+    worse-estimate judgement also names its estimate (``(one-step)``)."""
+    entries = []
+    for joint, ratios in over.items():
+        figures = sorted(((kind, r) for kind, r in ratios.items() if kind != "estimate"), key=lambda kv: -kv[1])
+        estimate = f" ({ratios['estimate'].replace('_', '-')})" if "estimate" in ratios else ""
+        entries.append(f"{joint} " + " ".join(f"{kind} {_over_one(r)}" for kind, r in figures) + estimate)
+    return ", ".join(entries)
+
+
+def _check_message(name: str, block: dict) -> str:
+    """What a failed or warned check of a ``feasibility`` block found, in one sentence."""
+    torque, limits, support = block.get("torque", {}), block.get("limits", {}), block.get("support", {})
+    estimates = [estimator for estimator in TORQUE_ESTIMATORS if isinstance(torque.get(estimator), dict)]
+    if name == "joint_limits":
+        margins = block.get("min_limit_margin_rad", {})
+        joints = ", ".join(f"{joint} by {_excess_rad(-margins.get(joint, 0.0))}" for joint in block["limit_violations"])
+        return f"the motion leaves the joint ranges of the model (the core's where they are narrower): {joints}."
+    if name == "joint_speed":
+        ratios = block.get("peak_speed_ratio", {})
+        over = {joint: f"{ratio:g}" for joint, ratio in ratios.items() if ratio > SPEED_TOLERANCE} or {
+            # judged unrounded: the rounded ratios do not show an excess smaller than their rounding
+            joint: f"just above {SPEED_TOLERANCE:g}"
+            for joint, _ in sorted(ratios.items(), key=lambda kv: -kv[1])[:1]
+        }
+        joints = ", ".join(f"{joint} {ratio}" for joint, ratio in over.items())
+        return f"joint speed above the URDF limit (x {SPEED_TOLERANCE:g} allowed): {joints} of the limit."
+    if name == "torque_ratings":
+        found = "; ".join(
+            f"{_ratio_list(torque[estimator]['over_ratings'])} ({estimator.replace('_', '-')} estimate)"
+            for estimator in estimates
+            if torque[estimator].get("over_ratings")
+        )
+        return (
+            "torque above the gear's momentary rating (gear) or the drive's current-limit torque (drive): "
+            f"{found or _ratio_list(torque.get('over_ratings', {}))}."
+        )
+    if name == "torque_margin":
+        bound = 1.0 - torque.get("margin", TORQUE_MARGIN)
+        warned = torque.get("over_margin", [])
+        # an estimate's over_margin can name a joint that the other estimate puts over a rating: that one fails
+        lists = {
+            estimator: [joint for joint in torque[estimator].get("over_margin", []) if joint in warned]
+            for estimator in estimates
+        }
+        found = "; ".join(
+            f"{', '.join(joints)} ({estimator.replace('_', '-')} estimate)"
+            for estimator, joints in lists.items()
+            if joints
+        )
+        return (
+            f"torque above {bound:.2f} (+{MARGIN_TOLERANCE:g}) of a rating, inside the margin kept for the controller's"
+            f" corrections: {found or ', '.join(warned)}."
+        )
+    if name == "support":
+        # word for word the sentence retargeter users know from its support warning
+        return (
+            "the reference leaves the support triangle by more than the policy is expected to recover"
+            f" ({support.get('min_support_margin_cm')} cm, {support.get('outside_support_s')} s outside)."
+        )
+    if name == "runtime_range":
+        joints = ", ".join(
+            f"{joint} by {_excess_rad(excess)}" for joint, excess in limits.get("outside_runtime_range_rad", {}).items()
+        )
+        return (
+            f"the motion leaves the middle {limits.get('runtime_factor', JOINT_LIMIT_FACTOR):.0%} of the joint ranges,"
+            f" where the dance task and the runtime clamp the targets: {joints}."
+        )
+    if name == "core_limits":
+        return (
+            f"no core joint ranges are listed for the URDF ({CORE_LIMITS_FILE}): the ranges checked are the URDF's,"
+            " which can be wider than what the robot's core accepts."
+        )
+    raise ValueError(f"Unknown check '{name}'; known: {[*HARD_CHECKS, *WARNING_CHECKS]}.")
+
+
+def verdict_messages(block: dict) -> list[str]:
+    """One line per failed, warned and unchecked check of a ``feasibility`` block (:func:`feasibility_verdict`),
+    ``failed [check]: ...``, ``warning [check]: ...``, ``not checked [check]: ...``."""
+    verdict = feasibility_verdict(block)
+    lines = [f"failed [{name}]: {_check_message(name, block)}" for name in verdict["failed"]]
+    lines += [f"warning [{name}]: {_check_message(name, block)}" for name in verdict["warnings"]]
+    lines += [
+        f"not checked [{name}]: the motion's stored check predates it; check the file with"
+        " tools/dance/motion_feasibility.py."
+        for name in verdict["not_checked"]
+    ]
+    return lines

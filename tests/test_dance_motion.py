@@ -348,11 +348,13 @@ def test_missing_core_ranges_are_reported(tmp_path):
     plain = pin.buildModelFromUrdf(str(DEFAULT_URDF))
     np.testing.assert_array_equal(np.stack(joint_limits(model)), np.stack(joint_limits(plain)))
     still = _stance(5), np.zeros((5, 3))
-    assert check_motion(model, 100.0, *still, copy)["limits"] == {"core_limits_applied": False}
+    unlisted = check_motion(model, 100.0, *still, copy)
+    assert unlisted["limits"]["core_limits_applied"] is False
+    assert unlisted["verdict"]["warnings"] == ["core_limits"]
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert core_limits_listed()
-        assert check_motion(load_model(), 100.0, *still)["limits"] == {"core_limits_applied": True}
+        assert check_motion(load_model(), 100.0, *still)["limits"]["core_limits_applied"] is True
 
 
 @pytest.mark.unit
@@ -775,3 +777,262 @@ def test_torque_ratios_of_the_two_estimators():
         assert not np.allclose(step_ratio[[0, -1]], post_ratio[[0, -1]], rtol=0.0, atol=1e-6)
     with pytest.raises(ValueError, match="estimator"):
         torque_ratios(fps, quadratic, base_pose, estimator="peak")
+
+
+def _elbow_motion(amplitude: float, fps: float = 250.0, frames: int = 250) -> tuple[np.ndarray, np.ndarray]:
+    """The dance stance with right_arm_3 swinging about -1 rad at 40 rad/s: ``amplitude`` 0.075 rad asks about
+    120 rad/s^2, 1.2 of what its drive delivers at its current limit, at 0.95 of its URDF speed."""
+    from motion_io import JOINT_NAMES
+
+    t = np.arange(frames) / fps
+    joint_pos = _stance(frames)
+    joint_pos[:, JOINT_NAMES.index("right_arm_3")] = -1.0 + amplitude * np.sin(40.0 * t)
+    return joint_pos, np.zeros((frames, 3))
+
+
+@pytest.mark.unit
+def test_torque_report_judges_gear_and_drive_against_their_limits():
+    from motion_io import JOINT_NAMES, drive_peak_torque, torque_limit, torque_report
+
+    fps = 100.0
+    link, drive = np.zeros((200, len(JOINT_NAMES))), np.zeros((200, len(JOINT_NAMES)))
+    drive[50:53, JOINT_NAMES.index("right_arm_3")] = 1.01 * drive_peak_torque("right_arm_3")
+    link[120, JOINT_NAMES.index("torso_1")] = -0.9 * torque_limit("torso_1")
+    report = torque_report(link, fps, drive_torque=drive)
+    assert not report["within_ratings"] and not report["within_margin"]
+    assert report["over_ratings"] == {"right_arm_3": {"drive": 1.01}}
+    assert report["time_above_current_limit_s"] == {"right_arm_3": pytest.approx(0.03)}
+    # torso_1 is inside the margin, right_arm_3 over its rating: each listed once
+    assert report["over_margin"] == ["torso_1"]
+    assert next(iter(report["drive_peak_over_current_limit"])) == "right_arm_3"
+    assert report["margin"] == 0.15
+    # the worst at 0.95: within the ratings, not within the margin
+    scaled = torque_report(link, fps, drive_torque=drive * 0.95 / 1.01)
+    assert scaled["within_ratings"] and not scaled["within_margin"]
+    assert scaled["over_ratings"] == {} and scaled["over_margin"] == ["right_arm_3", "torso_1"]
+    # without the drive torque: the gear figures only, as before the drive torque was judged
+    assert list(torque_report(link, fps)) == ["peak_over_momentary_rating", "peak_n_m", "time_above_repeated_rating_s"]
+
+
+@pytest.mark.unit
+def test_margin_warning_leaves_a_joint_the_limiter_held():
+    from motion_io import JOINT_NAMES, torque_judgement
+
+    gear, drive = np.zeros(len(JOINT_NAMES)), np.zeros(len(JOINT_NAMES))
+    # a limiter that holds left_arm_3 at its target 0.85 shows a little above it in the check
+    drive[JOINT_NAMES.index("left_arm_3")] = 0.852
+    held = torque_judgement(gear, drive)
+    assert held["within_margin"] and held["over_margin"] == []
+    drive[JOINT_NAMES.index("left_arm_3")] = 0.857
+    over = torque_judgement(gear, drive)
+    assert not over["within_margin"] and over["over_margin"] == ["left_arm_3"] and over["within_ratings"]
+
+
+@pytest.mark.unit
+def test_check_motion_passes_a_still_stance():
+    from motion_io import check_motion, load_model
+
+    report = check_motion(load_model(), 100.0, _stance(50), np.zeros((50, 3)))
+    assert report["verdict"] == {"passed": True, "failed": [], "warnings": [], "not_checked": []}
+    assert report["torque"]["margin"] == 0.15
+    assert report["speed"] == {"within": True, "tolerance": 1.001}
+    assert report["limits"]["outside_runtime_range_rad"] == {} and report["limits"]["runtime_factor"] == 0.95
+    for estimate in ("post_check", "one_step"):
+        # gravity alone: torso_1 carries the upper body
+        assert report["torque"][estimate]["max_drive_joint"] == "torso_1", estimate
+        assert report["torque"][estimate]["within_margin"], estimate
+
+
+@pytest.mark.unit
+def test_check_motion_fails_an_elbow_that_needs_more_than_its_drive_delivers():
+    from motion_io import check_motion, load_model
+
+    report = check_motion(load_model(), 250.0, *_elbow_motion(0.075))
+    torque = report["torque"]
+    assert report["verdict"]["failed"] == ["torque_ratings"] and not report["verdict"]["passed"]
+    assert "drive" in torque["over_ratings"]["right_arm_3"] and "gear" not in torque["over_ratings"]["right_arm_3"]
+    assert torque["post_check"]["max_drive_ratio"] == pytest.approx(1.2, abs=0.01)
+    assert "right_arm_3" in torque["post_check"]["time_above_current_limit_s"]
+    # its speed and its gear stay within: only the drive fails
+    assert report["speed"]["within"] and report["peak_speed_ratio"]["right_arm_3"] == pytest.approx(0.951, abs=0.002)
+    assert torque["post_check"]["max_gear_ratio"] < 0.86
+    # the legacy figures keep their meaning and come from the same drive torque
+    assert report["drive_torque_over_current_limit"] == torque["post_check"]["drive_peak_over_current_limit"]
+    assert "torque_ratio_p999" in report
+    # the drive figures are those of one estimate each, never beside the judgement of the worse one
+    assert {"drive_peak_over_current_limit", "drive_peak_n_m", "time_above_current_limit_s"}.isdisjoint(torque)
+
+    # smaller: inside the margin only, a warning; smaller still: passed
+    warned = check_motion(load_model(), 250.0, *_elbow_motion(0.055))
+    assert warned["verdict"] == {"passed": True, "failed": [], "warnings": ["torque_margin"], "not_checked": []}
+    assert warned["torque"]["over_margin"] == ["right_arm_3"]
+    assert check_motion(load_model(), 250.0, *_elbow_motion(0.04))["verdict"]["passed"]
+
+
+@pytest.mark.unit
+def test_check_motion_judges_the_torque_of_the_frame_steps_too():
+    from motion_io import JOINT_NAMES, check_motion, load_model
+
+    # one frame of the elbow 6 mrad off its path: the frame steps ask 2 x 0.006 / dt^2 = 120 rad/s^2 there, the
+    # post-check estimate averages that to a quarter of it
+    fps, frames = 100.0, 60
+    joint_pos = _stance(frames)
+    joint_pos[30, JOINT_NAMES.index("right_arm_3")] += 0.006
+    report = check_motion(load_model(), fps, joint_pos, np.zeros((frames, 3)))
+    torque = report["torque"]
+    assert torque["post_check"]["within_ratings"] and not torque["one_step"]["within_ratings"]
+    assert torque["one_step"]["over_ratings"]["right_arm_3"]["drive"] > 1.0
+    # the time above the current limit is that of the estimate it was found in
+    assert torque["one_step"]["time_above_current_limit_s"] == {"right_arm_3": pytest.approx(0.01)}
+    assert torque["post_check"]["time_above_current_limit_s"] == {}
+    assert torque["post_check"]["drive_peak_over_current_limit"]["right_arm_3"] < 1.0
+    # the judgement is that of the worse estimate, and its entries name it
+    assert not torque["within_ratings"]
+    assert torque["over_ratings"] == {
+        joint: {**ratios, "estimate": "one_step"} for joint, ratios in torque["one_step"]["over_ratings"].items()
+    }
+    assert report["verdict"]["failed"] == ["torque_ratings"]
+
+
+@pytest.mark.unit
+def test_feasibility_verdict_of_blocks_written_before_the_checks_existed():
+    import json
+
+    from motion_io import feasibility_verdict, verdict_messages
+
+    with np.load(MOTION) as data:
+        stored = json.loads(str(data["metadata"]))["feasibility"]
+    # test_groove.npz predates the torque, support, speed and runtime-range figures; its speeds are judged from the
+    # rounded peak ratios it has
+    assert {"torque", "support", "speed"}.isdisjoint(stored)
+    verdict = feasibility_verdict(stored)
+    assert verdict == {"passed": False, "failed": [], "warnings": [], "not_checked": ["torque_ratings", "support"]}
+    assert [line.split(":")[0] for line in verdict_messages(stored)] == [
+        "not checked [torque_ratings]",
+        "not checked [support]",
+    ]
+    # a speed above the URDF limit in an old block fails it
+    fast = {**stored, "peak_speed_ratio": {**stored["peak_speed_ratio"], "right_arm_0": 1.002}}
+    assert feasibility_verdict(fast)["failed"] == ["joint_speed"]
+
+
+@pytest.mark.unit
+def test_verdict_exit_status():
+    from motion_io import verdict_exit_status
+
+    passed = {"passed": True, "failed": [], "warnings": [], "not_checked": []}
+    warned = {**passed, "warnings": ["support"]}
+    failed = {**passed, "passed": False, "failed": ["torque_ratings"]}
+    unchecked = {**passed, "passed": False, "not_checked": ["support"]}
+    assert verdict_exit_status(passed) == verdict_exit_status(passed, strict=True) == 0
+    assert verdict_exit_status(warned) == 0 and verdict_exit_status(warned, strict=True) == 1
+    assert verdict_exit_status(failed) == verdict_exit_status(failed, strict=True) == 1
+    assert verdict_exit_status(unchecked) == 0 and verdict_exit_status(unchecked, strict=True) == 1
+
+
+@pytest.mark.unit
+def test_verdict_messages_name_the_check_and_what_it_found():
+    from motion_io import check_motion, feasibility_verdict, load_model, verdict_messages, verdict_summary
+
+    report = check_motion(load_model(), 250.0, *_elbow_motion(0.075))
+    report["support"].update(within_tolerance=False, min_support_margin_cm=-9.5, outside_support_s=0.7)
+    report["limit_violations"] = ["left_arm_1"]
+    report["min_limit_margin_rad"]["left_arm_1"] = -0.012
+    report["verdict"] = feasibility_verdict(report)
+    assert verdict_summary(report["verdict"]) == "failed: joint_limits, torque_ratings; warnings: support"
+    lines = verdict_messages(report)
+    assert [line.split(":")[0] for line in lines] == [
+        "failed [joint_limits]",
+        "failed [torque_ratings]",
+        "warning [support]",
+    ]
+    assert "left_arm_1 by 0.012 rad" in lines[0]
+    assert "right_arm_3 drive 1.2" in lines[1] and "(post-check estimate)" in lines[1]
+    # the retargeter's support warning, word for word
+    assert lines[2] == (
+        "warning [support]: the reference leaves the support triangle by more than the policy is expected to"
+        " recover (-9.5 cm, 0.7 s outside)."
+    )
+
+
+@pytest.mark.unit
+def test_worse_estimate_judgement_takes_each_joints_figures_from_one_estimate():
+    from motion_io import JOINT_NAMES, _worse_estimate_judgement
+
+    zeros = np.zeros(len(JOINT_NAMES))
+    post_gear, post_drive, step_gear, step_drive = zeros.copy(), zeros.copy(), zeros.copy(), zeros.copy()
+    elbow, shoulder = JOINT_NAMES.index("right_arm_3"), JOINT_NAMES.index("left_arm_0")
+    # the elbow: the post-check gear over its rating, the one-step drive further over its own
+    post_gear[elbow], step_drive[elbow], step_gear[elbow] = 1.05, 1.10, 0.98
+    # the shoulder: inside the margin in one estimate only
+    post_drive[shoulder] = 0.9
+    judgement = _worse_estimate_judgement(
+        {"post_check": (post_gear, post_drive), "one_step": (step_gear, step_drive)}, 0.15
+    )
+    assert not judgement["within_ratings"] and not judgement["within_margin"]
+    assert judgement["over_ratings"] == {"right_arm_3": {"drive": 1.1, "estimate": "one_step"}}
+    assert judgement["over_margin"] == ["left_arm_0"]
+
+
+@pytest.mark.unit
+def test_messages_keep_an_excess_that_rounds_away():
+    from motion_io import check_motion, feasibility_verdict, load_model, verdict_messages
+
+    report = check_motion(load_model(), 100.0, _stance(50), np.zeros((50, 3)))
+    # figures the block rounds to 1e-4 rad and 1e-3: unrounded they were 2e-5 rad and 1.0004
+    report["limit_violations"] = ["left_arm_1"]
+    report["min_limit_margin_rad"]["left_arm_1"] = -0.0
+    report["limits"]["outside_runtime_range_rad"] = {"right_arm_1": 0.0}
+    torque = report["torque"]
+    torque.update(within_ratings=False, within_margin=False, over_margin=["torso_1"])
+    torque["post_check"]["over_ratings"] = {"right_arm_3": {"drive": 1.0}}
+    # right_arm_3 is inside the margin in one estimate and over its rating in the other: it fails, it does not warn
+    torque["one_step"]["over_margin"] = ["right_arm_3", "torso_1"]
+    report["verdict"] = feasibility_verdict(report)
+    lines = dict(line.split(": ", 1) for line in verdict_messages(report))
+    assert lines["failed [joint_limits]"].endswith("left_arm_1 by less than 0.0001 rad.")
+    assert lines["failed [torque_ratings]"].endswith("right_arm_3 drive just above 1 (post-check estimate).")
+    assert lines["warning [torque_margin]"] == (
+        "torque above 0.85 (+0.005) of a rating, inside the margin kept for the controller's corrections:"
+        " torso_1 (one-step estimate)."
+    )
+    assert lines["warning [runtime_range]"].endswith("right_arm_1 by less than 0.0001 rad.")
+
+
+@pytest.mark.unit
+def test_read_motion_reads_any_dof_order_and_names_what_is_missing(tmp_path):
+    from motion_io import BASE_DOF_NAMES, JOINT_NAMES, read_motion
+
+    names = [*JOINT_NAMES[::-1], *BASE_DOF_NAMES]
+    positions = np.random.default_rng(3).uniform(-1.0, 1.0, (4, len(names)))
+    path = tmp_path / "motion.npz"
+    np.savez(path, fps=np.float32(50.0), dof_names=np.array(names), dof_positions=positions.astype(np.float32))
+    fps, joint_pos, base_pose, metadata = read_motion(path)
+    assert fps == 50.0 and metadata == {}
+    np.testing.assert_array_equal(joint_pos[:, 0], positions[:, names.index("torso_0")].astype(np.float32))
+    np.testing.assert_array_equal(base_pose[:, 2], positions[:, names.index("base_yaw")].astype(np.float32))
+    np.savez(path, fps=50.0, dof_names=np.array(names[1:]), dof_positions=positions[:, 1:])
+    with pytest.raises(ValueError, match="head_1"):
+        read_motion(path)
+    np.savez(path, fps=50.0, dof_names=np.array(names), dof_positions=positions[:1])
+    with pytest.raises(ValueError, match="at least 2"):
+        read_motion(path)
+    np.savez(path, fps=0.0, dof_names=np.array(names), dof_positions=positions)
+    with pytest.raises(ValueError, match="fps"):
+        read_motion(path)
+    positions[2, 5] = np.nan
+    np.savez(path, fps=50.0, dof_names=np.array(names), dof_positions=positions)
+    with pytest.raises(ValueError, match="not finite"):
+        read_motion(path)
+    (tmp_path / "text.npz").write_text("no archive")
+    with pytest.raises(ValueError, match="cannot be read"):
+        read_motion(tmp_path / "text.npz")
+    np.save(tmp_path / "array.npy", positions)
+    with pytest.raises(ValueError, match="not an .npz archive"):
+        read_motion(tmp_path / "array.npy")
+    with pytest.raises(OSError):
+        read_motion(tmp_path / "nowhere.npz")
+    # metadata that is not JSON: the positions are checked all the same, without the stored check
+    positions[2, 5] = 0.0
+    np.savez(path, fps=50.0, dof_names=np.array(names), dof_positions=positions, metadata="{not json")
+    assert read_motion(path)[3] == {}

@@ -138,6 +138,7 @@ def test_parser_defaults_are_unchanged():
         "acceleration": (20.0, 80.0, 80.0),
         "torque_limit": True,
         "torque_margin": 0.15,
+        "strict": False,
         "barrier_gain": 20.0,
         "wrist_posture_cost": 0.2,
         "hand_cost": 2.0,

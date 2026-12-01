@@ -526,9 +526,8 @@ def export_motion(run_dir: Path, output: Path, rate: float = 100.0) -> Path:
     """Write the dance phase of the measured states as a motion file and return the file written.
 
     The layout is the motion format (``fps``, ``dof_names``: the base DOFs then the dance joints, ``dof_positions``,
-    ``dof_velocities``, ``metadata`` with ``kind`` "measured"), which ``tools/dance/render_motion.py`` reads;
-    ``tools/dance/motion_torques.py`` needs a version that reads ``dof_positions``. ``.npz`` is added to a name
-    without it, as NumPy does.
+    ``dof_velocities``, ``metadata`` with ``kind`` "measured"), which ``tools/dance/render_motion.py`` and
+    ``tools/dance/motion_torques.py`` read. ``.npz`` is added to a name without it, as NumPy does.
 
     The states are resampled at ``rate`` on the robot's own clock (``robot_time``) when it is finite and increasing,
     else on the receive time: states the robot stamps 4 and 6 ms apart arrive about 5 ms apart, so speeds taken

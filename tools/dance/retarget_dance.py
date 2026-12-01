@@ -87,6 +87,8 @@ from motion_io import (  # noqa: E402
     limit_base_path,
     load_model,
     torque_limit,
+    verdict_exit_status,
+    verdict_messages,
     write_motion,
 )
 
@@ -458,8 +460,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--torque-margin",
         type=float,
+        # the limiter's knob starts at the check's acceptance margin, motion_io.TORQUE_MARGIN (a test ties the two)
         default=0.15,
-        help="Fraction of the torque limits kept free for the controller's corrections [-].",
+        help="Fraction of the torque limits kept free for the controller's corrections [-]. The written motion is"
+        " judged with motion_io.TORQUE_MARGIN, whatever this is.",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit with status 1 when the written motion fails a check (joint ranges, URDF speeds, gear and drive"
+        " torque ratings) or warns (torque margin, support, the 95 %% range the task and runtime clamp to, core"
+        " ranges); the motion is written either way and the checks are printed (motion_io.feasibility_verdict).",
     )
     parser.add_argument(
         "--barrier-gain",
@@ -1083,16 +1094,15 @@ def main(argv: list[str] | None = None) -> int:
                 "peak_speed_ratio": dict(worst),
                 "peak_base_velocity": report["peak_base_velocity"],
                 "peak_base_acceleration": report["peak_base_acceleration"],
+                "verdict": report["verdict"],
             },
             indent=1,
         )
     )
-    if not report["support"]["within_tolerance"]:
-        print(
-            "warning: the reference leaves the support triangle by more than the policy is expected to recover"
-            f" ({report['support']['min_support_margin_cm']} cm, {report['support']['outside_support_s']} s outside)."
-        )
-    return 0
+    for line in verdict_messages(report):
+        print(line)
+    # exit status 0 unless --strict (owner decision 2026-12-01): scripts that chain on it keep working
+    return verdict_exit_status(report["verdict"], strict=True) if args.strict else 0
 
 
 if __name__ == "__main__":
