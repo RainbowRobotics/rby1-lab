@@ -9,9 +9,12 @@ The assets are checked against the reference URDF files without starting a simul
 equivalence in simulation is covered by ``scripts/check_robot.py``.
 """
 
+import hashlib
 import importlib.util
 import json
 import math
+import os
+import subprocess
 import sys
 from pathlib import Path
 from xml.etree import ElementTree
@@ -22,6 +25,7 @@ import pytest
 from rby1_lab.assets import RBY1_LAB_ASSETS_DIR
 
 RBY1_DIR = RBY1_LAB_ASSETS_DIR / "robots" / "rby1"
+BUILDER = Path(__file__).resolve().parents[1] / "tools" / "assets" / "build_rby1_usd.py"
 MODELS = {
     "a": {"usd": "rby1_a.usd", "urdf": "urdf/rby1_a_v1.2.urdf", "num_bodies": 26, "num_joints": 25},
     "m": {"usd": "rby1_m.usd", "urdf": "urdf/rby1_m_v1.2.urdf", "num_bodies": 60, "num_joints": 59},
@@ -79,16 +83,24 @@ KNOWN_LIMIT_DIFFERENCES = {"left_arm_1", "right_arm_1", "left_arm_3", "right_arm
 
 
 def _build_script():
-    """The asset build script as a module; its URDF and USD helpers define how inertials map onto the bodies."""
-    path = Path(__file__).resolve().parents[1] / "tools" / "assets" / "build_rby1_usd.py"
+    """The asset build script as a module, for testing its functions; the inertial checks decode without it."""
     if "build_rby1_usd" in sys.modules:
         return sys.modules["build_rby1_usd"]
-    spec = importlib.util.spec_from_file_location("build_rby1_usd", path)
+    spec = importlib.util.spec_from_file_location("build_rby1_usd", BUILDER)
     module = importlib.util.module_from_spec(spec)
     # dataclasses look their module up while the module runs
     sys.modules["build_rby1_usd"] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _file_hashes(root: Path) -> dict[str, str]:
+    """SHA-256 of every file below a directory, by relative path."""
+    return {
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
 
 
 def _core_limits(urdf_file: str) -> dict[str, tuple[float, float]]:
@@ -106,6 +118,107 @@ def _usd_modules():
     from pxr import Usd, UsdGeom, UsdPhysics
 
     return Usd, UsdGeom, UsdPhysics
+
+
+# The inertial checks decode the USD and the URDF with the helpers below instead of the build script's, so that a
+# convention error shared by the script's writer and reader cannot pass.
+
+
+def _rotation_from_quaternion(real: float, imaginary) -> np.ndarray:
+    """Rotation matrix (3, 3) of the quaternion ``real + imaginary``, normalised (textbook formula)."""
+    w, x, y, z = real, *imaginary
+    norm = math.sqrt(w * w + x * x + y * y + z * z)
+    w, x, y, z = w / norm, x / norm, y / norm, z / norm
+    return np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+            [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+            [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+        ]
+    )
+
+
+def _urdf_transform(origin) -> np.ndarray:
+    """Pose (4, 4) of a URDF ``<origin>``; rpy are fixed-axis roll, pitch, yaw, i.e. extrinsic x-y-z."""
+    from scipy.spatial.transform import Rotation
+
+    transform = np.eye(4)
+    if origin is not None:
+        transform[:3, :3] = Rotation.from_euler(
+            "xyz", [float(v) for v in origin.get("rpy", "0 0 0").split()]
+        ).as_matrix()
+        transform[:3, 3] = [float(v) for v in origin.get("xyz", "0 0 0").split()]
+    return transform
+
+
+def _urdf_zero_pose(urdf) -> dict[str, np.ndarray]:
+    """Pose (4, 4) of every URDF link in its root link's frame with all joints at zero, walked from the root."""
+    children: dict[str, list] = {}
+    for joint in urdf.findall("joint"):
+        parent, child = joint.find("parent").get("link"), joint.find("child").get("link")
+        children.setdefault(parent, []).append((child, _urdf_transform(joint.find("origin"))))
+    child_links = {child for links in children.values() for child, _ in links}
+    poses = {link.get("name"): np.eye(4) for link in urdf.findall("link") if link.get("name") not in child_links}
+    pending = list(poses)
+    while pending:
+        parent = pending.pop()
+        for child, origin in children.get(parent, []):
+            poses[child] = poses[parent] @ origin
+            pending.append(child)
+    return poses
+
+
+def _urdf_link_inertials(urdf) -> dict[str, tuple[float, np.ndarray, np.ndarray]]:
+    """Mass, inertial frame (4, 4) in the link frame and tensor (3, 3) of every URDF link with an inertial."""
+    inertials = {}
+    for link in urdf.findall("link"):
+        inertial = link.find("inertial")
+        if inertial is None:
+            continue
+        i = {key: float(value) for key, value in inertial.find("inertia").attrib.items()}
+        tensor = np.array(
+            [[i["ixx"], i["ixy"], i["ixz"]], [i["ixy"], i["iyy"], i["iyz"]], [i["ixz"], i["iyz"], i["izz"]]]
+        )
+        inertials[link.get("name")] = (
+            float(inertial.find("mass").get("value")),
+            _urdf_transform(inertial.find("origin")),
+            tensor,
+        )
+    return inertials
+
+
+def _usd_body_poses(stage, root_body: str) -> dict:
+    """Rigid body prims by name with their pose (4, 4) in the frame of ``root_body``."""
+    _, UsdGeom, UsdPhysics = _usd_modules()
+    cache = UsdGeom.XformCache()
+    # Gf matrices act on row vectors (p' = p M): the transpose is the pose acting on column vectors
+    world = {
+        prim.GetName(): (prim, np.array(cache.GetLocalToWorldTransform(prim), dtype=float).T)
+        for prim in stage.Traverse()
+        if prim.HasAPI(UsdPhysics.RigidBodyAPI)
+    }
+    to_root = np.linalg.inv(world[root_body][1])
+    return {name: (prim, to_root @ pose) for name, (prim, pose) in world.items()}
+
+
+def _usd_mass_properties(prim) -> tuple[float, np.ndarray, np.ndarray]:
+    """Mass, center of mass and inertia tensor authored on a body, in its frame; ``principalAxes`` turns the
+    principal frame into the body frame."""
+    _, _, UsdPhysics = _usd_modules()
+    api = UsdPhysics.MassAPI(prim)
+    quat = api.GetPrincipalAxesAttr().Get()
+    axes = _rotation_from_quaternion(quat.GetReal(), quat.GetImaginary())
+    tensor = axes @ np.diag(np.array(api.GetDiagonalInertiaAttr().Get(), dtype=float)) @ axes.T
+    return float(api.GetMassAttr().Get()), np.array(api.GetCenterOfMassAttr().Get(), dtype=float), tensor
+
+
+def _assert_mass_properties(name: str, actual, expected, tolerance: float = 1e-5) -> None:
+    """Mass relative 1e-6, center of mass 1e-6 m, tensor ``tolerance`` of the largest principal moment."""
+    (mass, com, tensor), (expected_mass, expected_com, expected_tensor) = actual, expected
+    assert mass == pytest.approx(expected_mass, rel=1e-6), name
+    np.testing.assert_allclose(com, expected_com, rtol=0.0, atol=1e-6, err_msg=name)
+    largest = np.linalg.eigvalsh(expected_tensor).max()
+    assert np.abs(tensor - expected_tensor).max() <= tolerance * largest, name
 
 
 @pytest.fixture(scope="module", params=sorted(MODELS))
@@ -194,20 +307,21 @@ def test_link_masses_match_urdf(model):
 
 @pytest.mark.unit
 def test_link_inertials_match_urdf(model):
-    """Centers of mass and inertia tensors of the URDF links, in the USD body frames, equal the URDF's."""
+    """Masses, centers of mass and inertia tensors of the URDF links, in the USD body frames, equal the URDF's.
+
+    Decoded without the build script; float32 storage leaves about 1e-7 of the largest moment.
+    """
     _, _, stage, urdf = model
-    build = _build_script()
-    link_poses, inertials = build.urdf_link_poses(urdf), build.urdf_inertials(urdf)
+    link_poses, inertials = _urdf_zero_pose(urdf), _urdf_link_inertials(urdf)
     checked = 0
-    for name, (prim, body_pose) in build.usd_body_poses(stage, "base").items():
+    for name, (prim, body_pose) in _usd_body_poses(stage, "base").items():
         if name not in inertials:
             continue
-        mass, com, tensor = build.urdf_inertia_in_body(link_poses[name], inertials[name], body_pose)
-        usd_mass, usd_com, usd_tensor = build.usd_inertia(prim)
-        assert usd_mass == pytest.approx(mass, rel=1e-6), name
-        np.testing.assert_allclose(usd_com, com, atol=1e-6, err_msg=name)
-        # float32 storage: about 1e-7 of the largest moment
-        np.testing.assert_allclose(usd_tensor, tensor, rtol=1e-5, atol=1e-6, err_msg=name)
+        mass, frame, tensor = inertials[name]
+        in_body = np.linalg.inv(body_pose) @ link_poses[name] @ frame
+        rotation = in_body[:3, :3]
+        expected = (mass, in_body[:3, 3], rotation @ tensor @ rotation.T)
+        _assert_mass_properties(name, _usd_mass_properties(prim), expected)
         checked += 1
     assert checked >= 23
 
@@ -377,3 +491,471 @@ def test_planar_assets_hang_the_base_from_a_fixed_root(model):
             assert UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get() is False, prim.GetPath()
     # what is simulated: the 22 upper-body joints and the planar chain
     assert len(free) == 25 and set(PLANAR_JOINTS) <= free
+
+
+@pytest.mark.unit
+def test_compare_with_shipped_reports_each_kind_of_difference(tmp_path):
+    """Each kind of difference between a fresh build and the shipped directory gets its own verdict."""
+    Usd, UsdGeom, UsdPhysics = _usd_modules()
+    build = _build_script()
+    built, shipped = tmp_path / "built", tmp_path / "shipped"
+    for directory in (built, shipped):
+        (directory / "urdf").mkdir(parents=True)
+        (directory / "gripper").mkdir()
+    stage = Usd.Stage.CreateInMemory()
+    mass = UsdPhysics.MassAPI.Apply(UsdGeom.Xform.Define(stage, "/robot").GetPrim()).CreateMassAttr()
+    mass.Set(1.0)
+    layer = stage.GetRootLayer()
+    for directory in (built, shipped):
+        layer.Export(str(directory / "identical.usd"))
+    layer.Export(str(built / "text.usd"))
+    layer.Export(str(shipped / "text.usd"), args={"format": "usda"})
+    layer.Export(str(built / "changed.usd"))
+    layer.Export(str(built / "missing.usd"))
+    mass.Set(2.0)
+    layer.Export(str(shipped / "changed.usd"))
+    layer.Export(str(shipped / "gripper" / "not_built.usd"))
+    # a truncated crate file does not open as a layer
+    layer.Export(str(built / "truncated.usd"))
+    (shipped / "truncated.usd").write_bytes((built / "truncated.usd").read_bytes()[:64])
+    # each record holds the hash of its own text.usd, which another USD version writes as other bytes
+    for directory in (built, shipped):
+        text_sha256 = hashlib.sha256((directory / "text.usd").read_bytes()).hexdigest()
+        (directory / "PROVENANCE.md").write_text(f"# assets\n## `text.usd` (text)\n- Output sha256: `{text_sha256}`\n")
+    (built / "urdf" / "core_joint_limits.json").write_text('{"limits": {}}\n')
+    (shipped / "urdf" / "core_joint_limits.json").write_text('{"limits": {"torso_5": [0, 1]}}\n')
+    for directory in (built, shipped):
+        (directory / "urdf" / "pinned.urdf").write_text("<robot/>\n")
+        (directory / "urdf" / "off_pin.urdf").write_text("<robot/>\n")
+    # not a build output: never compared
+    (shipped / "workspace").mkdir()
+    (shipped / "workspace" / "reach_bank.npz").write_bytes(b"bank")
+    pin = hashlib.sha256(b"<robot/>\n").hexdigest()
+
+    verdicts = build.compare_with_shipped(built, shipped, pins={"urdf/pinned.urdf": pin, "urdf/off_pin.urdf": "0" * 64})
+
+    assert verdicts == {
+        "PROVENANCE.md": "same content",
+        "changed.usd": "different",
+        "gripper/not_built.usd": "not built",
+        "identical.usd": "identical",
+        "missing.usd": "missing",
+        "text.usd": "same content",
+        "truncated.usd": "different",
+        "urdf/core_joint_limits.json": "different",
+        "urdf/off_pin.urdf": "different",
+        "urdf/pinned.urdf": "pinned",
+    }
+    # a record whose output hash is not the shipped file's vouches for a file that is not there
+    (shipped / "PROVENANCE.md").write_text(f"# assets\n## `text.usd` (text)\n- Output sha256: `{'0' * 64}`\n")
+    assert build.compare_with_shipped(built, shipped)["PROVENANCE.md"] == "different"
+
+
+@pytest.mark.unit
+def test_check_rejects_partial_builds(monkeypatch):
+    """``--check`` compares the whole directory, so it refuses a model subset and the planar-only mode."""
+    build = _build_script()
+    for argv in (["--check", "--models", "m"], ["--check", "--planar_only"]):
+        with pytest.raises(SystemExit) as exit_info:
+            build.main(argv)
+        assert exit_info.value.code == 2, argv
+
+    class Reached(Exception):
+        pass
+
+    def reach(*args, **kwargs):
+        raise Reached
+
+    monkeypatch.setattr(build, "build_all", reach)
+    with pytest.raises(Reached):
+        build.main(["--check", "--models", "a", "m"])
+
+
+@pytest.mark.unit
+def test_check_builds_into_a_temporary_directory(monkeypatch, tmp_path, capsys):
+    """``--check`` builds outside ``--output_dir``, leaves it untouched and fails on a difference."""
+    build = _build_script()
+    shipped = tmp_path / "shipped"
+    (shipped / "workspace").mkdir(parents=True)
+    (shipped / "PROVENANCE.md").write_text("# assets\n")
+    (shipped / "workspace" / "reach_bank.npz").write_bytes(b"bank")
+    build_dirs = []
+
+    def fake_build_all(models, output_dir, cache_dir, source_dir):
+        assert sorted(models) == sorted(build.MODELS)
+        build_dirs.append(output_dir)
+        (output_dir / "PROVENANCE.md").write_text("# assets\n")
+        return []
+
+    monkeypatch.setattr(build, "build_all", fake_build_all)
+    before = _file_hashes(shipped)
+    assert build.main(["--check", "--output_dir", str(shipped)]) == 0
+    assert _file_hashes(shipped) == before
+    output = capsys.readouterr().out
+    assert "identical     PROVENANCE.md" in output and "PASS" in output
+    assert "reach_bank" not in output
+
+    (shipped / "PROVENANCE.md").write_text("# edited by hand\n")
+    before = _file_hashes(shipped)
+    assert build.main(["--check", "--output_dir", str(shipped)]) == 1
+    assert "different     PROVENANCE.md" in capsys.readouterr().out
+    assert _file_hashes(shipped) == before
+    assert all(shipped not in [path, *path.parents] and not path.exists() for path in build_dirs)
+
+
+@pytest.mark.skipif(
+    os.environ.get("RBY1_LAB_REBUILD_TEST") != "1",
+    reason="opt-in: set RBY1_LAB_REBUILD_TEST=1 to rebuild every asset from the cached vendor files",
+)
+def test_shipped_assets_are_the_build_script_output():
+    """A rebuild from the pinned vendor files reproduces every shipped asset, and the shipped files stay untouched."""
+    build = _build_script()
+    cached = [
+        *(build.DEFAULT_CACHE_DIR / spec.source_file for spec in build.MODELS.values()),
+        *(build.DEFAULT_CACHE_DIR / gripper.source_file for gripper in build.GRIPPERS.values()),
+        *(
+            build.DEFAULT_CACHE_DIR / "core_urdf" / build.CORE_URDF_COMMIT / spec.urdf_source
+            for spec in build.MODELS.values()
+        ),
+    ]
+    missing = [str(path) for path in cached if not path.is_file()]
+    if missing:
+        pytest.skip(f"pinned vendor files are not cached (a build would download them): {missing}")
+    before = _file_hashes(RBY1_DIR)
+    # a separate process: build_model edits the vendor layers in this process's Sdf layer registry
+    result = subprocess.run(
+        [sys.executable, str(BUILDER), "--check", "--output_dir", str(RBY1_DIR)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=900,
+    )
+    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
+    assert not [line for line in result.stdout.splitlines() if line.startswith(build.CHECK_FAILURES)]
+    assert _file_hashes(RBY1_DIR) == before
+
+
+def _inertial_urdf(ixx: float, iyy: float, izz: float, products: tuple[float, float, float] = (0.0, 0.0, 0.0)):
+    """A two-link URDF whose joint origin and inertial origin are both rotated (rpy != 0)."""
+    ixy, ixz, iyz = products
+    return ElementTree.fromstring(
+        f"""<robot name="rotated">
+          <link name="base"/>
+          <link name="link_1">
+            <inertial>
+              <origin xyz="0.012 -0.034 0.056" rpy="0.3 -0.2 0.5"/>
+              <mass value="1.5"/>
+              <inertia ixx="{ixx}" ixy="{ixy}" ixz="{ixz}" iyy="{iyy}" iyz="{iyz}" izz="{izz}"/>
+            </inertial>
+          </link>
+          <joint name="joint_1" type="revolute">
+            <parent link="base"/>
+            <child link="link_1"/>
+            <origin xyz="0.1 0.2 0.3" rpy="0.4 0.1 -0.6"/>
+            <axis xyz="0 0 1"/>
+            <limit lower="-1" upper="1" effort="10" velocity="1"/>
+          </joint>
+        </robot>"""
+    )
+
+
+def _inertial_stage(urdf, link_1_turn_deg: float = 0.0):
+    """In-memory stage with the bodies ``base`` and ``link_1`` at their URDF zero pose, ``link_1`` optionally turned
+    about its z axis, both carrying placeholder mass properties as a vendor file does."""
+    from pxr import Gf
+    from scipy.spatial.transform import Rotation
+
+    Usd, UsdGeom, UsdPhysics = _usd_modules()
+    stage = Usd.Stage.CreateInMemory()
+    stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/robot").GetPrim())
+    poses = _urdf_zero_pose(urdf)
+    for name in ("base", "link_1"):
+        pose = poses[name].copy()
+        if name == "link_1":
+            pose[:3, :3] = pose[:3, :3] @ Rotation.from_euler("z", link_1_turn_deg, degrees=True).as_matrix()
+        xform = UsdGeom.Xform.Define(stage, f"/robot/{name}")
+        # Gf matrices act on row vectors: author the transpose of the column-vector pose
+        xform.AddTransformOp().Set(Gf.Matrix4d(*pose.T.flatten().tolist()))
+        UsdPhysics.RigidBodyAPI.Apply(xform.GetPrim())
+        mass = UsdPhysics.MassAPI.Apply(xform.GetPrim())
+        mass.CreateMassAttr().Set(1.0)
+        mass.CreateCenterOfMassAttr().Set(Gf.Vec3f(0.0))
+        mass.CreateDiagonalInertiaAttr().Set(Gf.Vec3f(1.0))
+        mass.CreatePrincipalAxesAttr().Set(Gf.Quatf(1.0))
+    return stage
+
+
+@pytest.mark.unit
+def test_inertia_read_back_detects_small_errors():
+    """A 5 % error on a finger tensor passes the old absolute tolerance but not the relative one; float32 rounding
+    passes."""
+    build = _build_script()
+    urdf = ElementTree.parse(RBY1_DIR / MODELS["m"]["urdf"]).getroot()
+    mass, frame, tensor = _urdf_link_inertials(urdf)["ee_finger_r1"]
+    expected = (mass, frame[:3, 3], tensor)
+    assert 2e-6 < np.linalg.eigvalsh(tensor).min() < 3e-6 < np.linalg.eigvalsh(tensor).max() < 2e-5
+    scaled = tensor * 1.05
+    assert np.allclose(scaled, tensor, rtol=1e-5, atol=1e-6)  # the rule this replaces accepted it
+    errors = build.inertia_errors("ee_finger_r1", expected, (mass, frame[:3, 3], scaled))
+    assert len(errors) == 1 and "inertia tensor" in errors[0]
+    float32 = (np.float32(mass), frame[:3, 3].astype(np.float32), tensor.astype(np.float32))
+    assert build.inertia_errors("ee_finger_r1", expected, float32) == []
+    assert len(build.inertia_errors("ee_finger_r1", expected, (mass * 1.01, frame[:3, 3], tensor))) == 1
+    assert len(build.inertia_errors("ee_finger_r1", expected, (mass, frame[:3, 3] + 1e-5, tensor))) == 1
+
+
+@pytest.mark.unit
+def test_urdf_inertial_with_rotated_origin_is_written_in_the_body_frame():
+    """A rotated inertial origin on a rotated link reaches the body as R I R^T at the origin's position."""
+    from scipy.spatial.transform import Rotation
+
+    build = _build_script()
+    urdf = _inertial_urdf(0.03, 0.021, 0.025, products=(0.0012, -0.0008, 0.0015))
+    stage = _inertial_stage(urdf)
+
+    changed, mass_change = build.apply_urdf_inertials(stage, urdf, "base")
+
+    assert changed == ["link_1"] and mass_change == pytest.approx(0.5)
+    _, _, tensor = _urdf_link_inertials(urdf)["link_1"]
+    assert len(set(np.round(np.linalg.eigvalsh(tensor), 6))) == 3
+    rotation = Rotation.from_euler("xyz", [0.3, -0.2, 0.5]).as_matrix()
+    expected = (1.5, np.array([0.012, -0.034, 0.056]), rotation @ tensor @ rotation.T)
+    prim = stage.GetPrimAtPath("/robot/link_1")
+    _assert_mass_properties("link_1", _usd_mass_properties(prim), expected, tolerance=build.INERTIA_TOLERANCE)
+
+
+@pytest.mark.unit
+def test_body_off_its_link_frame_is_refused():
+    """A body turned 1 deg away from its URDF link frame would get a misplaced inertia, so the build stops."""
+    build = _build_script()
+    urdf = _inertial_urdf(0.03, 0.021, 0.025, products=(0.0012, -0.0008, 0.0015))
+    with pytest.raises(RuntimeError, match="off its URDF link frame"):
+        build.apply_urdf_inertials(_inertial_stage(urdf, link_1_turn_deg=1.0), urdf, "base")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("ixx", "iyy", "izz", "physical"),
+    [
+        (-1e-4, 0.021, 0.025, False),  # a negative moment
+        (0.01, 0.02, 1.01 * 0.03, False),  # triangle inequality missed by 1 %
+        (0.01, 0.02, 1.0005 * 0.03, True),  # within the slack for rounded URDF values
+    ],
+)
+def test_unphysical_urdf_inertial_is_refused(ixx, iyy, izz, physical):
+    """URDF inertials with a non-positive moment or moments that violate the triangle inequality stop the build."""
+    build = _build_script()
+    urdf = _inertial_urdf(ixx, iyy, izz)
+    stage = _inertial_stage(urdf)
+    if physical:
+        assert build.apply_urdf_inertials(stage, urdf, "base")[0] == ["link_1"]
+        return
+    with pytest.raises(RuntimeError, match="'link_1': the URDF inertial is not physical"):
+        build.apply_urdf_inertials(stage, urdf, "base")
+
+
+def _remove_link(urdf, name: str) -> None:
+    """Remove a link and the joint that has it as child."""
+    urdf.remove(urdf.find(f"link[@name='{name}']"))
+    urdf.remove(next(joint for joint in urdf.findall("joint") if joint.find("child").get("link") == name))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (
+            lambda urdf: urdf.find("link[@name='ee_finger_r1']/inertial/mass").set("value", "0.05"),
+            "link 'ee_finger_r1': mass",
+        ),
+        (
+            lambda urdf: urdf.find("link[@name='ee_right']/inertial/origin").set("xyz", "0 0 -0.05"),
+            "link 'ee_right': inertial origin",
+        ),
+        (
+            lambda urdf: urdf.find("joint[@name='gripper_finger_r1']/origin").set("xyz", "0 0.01 0"),
+            "joint 'gripper_finger_r1': origin",
+        ),
+        (
+            lambda urdf: urdf.find("joint[@name='gripper_finger_r1']/limit").set("upper", "0.01"),
+            "joint 'gripper_finger_r1': limit",
+        ),
+        (lambda urdf: _remove_link(urdf, "ee_finger_l2"), "link 'ee_finger_l2' is in urdf/rby1_m"),
+        (
+            lambda urdf: (link := urdf.find("link[@name='ee_finger_r1']")).remove(link.find("inertial")),
+            "link 'ee_finger_r1': mass",
+        ),
+    ],
+)
+def test_shared_gripper_links_must_agree(change, message):
+    """The shared gripper files follow both models only while both URDFs describe the same gripper."""
+    build = _build_script()
+    urdfs = {MODELS[key]["urdf"]: ElementTree.parse(RBY1_DIR / MODELS[key]["urdf"]).getroot() for key in ("m", "a")}
+    build.check_shared_gripper_links(urdfs)  # the shipped URDFs agree
+    change(urdfs[MODELS["a"]["urdf"]])
+    with pytest.raises(RuntimeError, match=message.replace("(", r"\(")) as error:
+        build.check_shared_gripper_links(urdfs)
+    assert "urdf/rby1_a_v1.2.urdf" in str(error.value)
+
+
+def _revolute_stage(limits_deg: dict[str, tuple[float, float]]):
+    """In-memory stage with one revolute joint per entry, at the given range [deg]."""
+    Usd, _, UsdPhysics = _usd_modules()
+    stage = Usd.Stage.CreateInMemory()
+    for name, (lower, upper) in limits_deg.items():
+        joint = UsdPhysics.RevoluteJoint.Define(stage, f"/robot/joints/{name}")
+        joint.CreateAxisAttr().Set("Z")
+        joint.CreateLowerLimitAttr().Set(lower)
+        joint.CreateUpperLimitAttr().Set(upper)
+    return stage
+
+
+def _revolute_urdf(limits_deg: dict[str, tuple[float, float]]):
+    """A URDF with one revolute joint per entry, at the given range [deg]."""
+    joints = "".join(
+        f'<joint name="{name}" type="revolute"><limit lower="{math.radians(lower)!r}" upper="{math.radians(upper)!r}"/>'
+        "</joint>"
+        for name, (lower, upper) in limits_deg.items()
+    )
+    return ElementTree.fromstring(f'<robot name="limits">{joints}</robot>')
+
+
+def _stage_limits(stage, name: str) -> tuple[float, float]:
+    """Range [deg] of a revolute joint of a :func:`_revolute_stage`."""
+    _, _, UsdPhysics = _usd_modules()
+    joint = UsdPhysics.RevoluteJoint(stage.GetPrimAtPath(f"/robot/joints/{name}"))
+    return joint.GetLowerLimitAttr().Get(), joint.GetUpperLimitAttr().Get()
+
+
+@pytest.mark.unit
+def test_vendor_range_narrower_than_allowed_is_widened():
+    """A vendor range narrower than the robot allows is widened, so the asset follows a core that moves on."""
+    build = _build_script()
+    stage = _revolute_stage({"torso_5": (-135.0, 135.0)})
+    narrowed, widened = build.apply_core_joint_limits(stage, _revolute_urdf({"torso_5": (-170.0, 170.0)}), {})
+    assert (narrowed, widened) == ([], ["torso_5 [-170.0, 170.0] deg"])
+    assert _stage_limits(stage, "torso_5") == pytest.approx((-170.0, 170.0), abs=1e-4)
+
+
+@pytest.mark.unit
+def test_kept_joint_is_not_widened():
+    """A joint in the keep list keeps its narrower vendor range (Model A left_arm_1 stops at 0 deg)."""
+    build = _build_script()
+    stage = _revolute_stage({"left_arm_1": (0.0, 180.0)})
+    urdf = _revolute_urdf({"left_arm_1": (-1.0, 180.0)})
+    assert build.apply_core_joint_limits(stage, urdf, {}, keep_narrower=("left_arm_1",)) == ([], [])
+    assert _stage_limits(stage, "left_arm_1") == pytest.approx((0.0, 180.0), abs=1e-4)
+
+
+@pytest.mark.unit
+def test_keep_list_is_the_known_vendor_difference():
+    """Only Model A keeps vendor ranges, those of the joints its shipped asset stops short of the URDF.
+
+    Guards the keep list in the default run: without it a rebuild would widen them 1 deg past 0 deg.
+    """
+    build = _build_script()
+    assert set(build.MODELS["a"].keep_vendor_limits) == KNOWN_LIMIT_DIFFERENCES
+    assert build.MODELS["m"].keep_vendor_limits == ()
+
+
+@pytest.mark.unit
+def test_wider_vendor_range_is_narrowed():
+    """A vendor range wider than the robot allows is narrowed to it, reported as before."""
+    build = _build_script()
+    stage = _revolute_stage({"torso_2": (-150.0, 90.0)})
+    narrowed, widened = build.apply_core_joint_limits(stage, _revolute_urdf({"torso_2": (-140.0, 80.0)}), {})
+    assert (narrowed, widened) == (["torso_2 [-140.0, 80.0] deg"], [])
+    assert _stage_limits(stage, "torso_2") == pytest.approx((-140.0, 80.0), abs=1e-4)
+
+
+@pytest.mark.unit
+def test_core_limit_for_a_missing_joint_is_refused():
+    """A core range for a joint the stage does not have is an error, not a silent skip."""
+    build = _build_script()
+    stage = _revolute_stage({"torso_2": (-140.0, 80.0)})
+    urdf = _revolute_urdf({"torso_2": (-140.0, 80.0)})
+    with pytest.raises(RuntimeError, match="torso_5"):
+        build.apply_core_joint_limits(stage, urdf, {"torso_5": (-2.356, 2.356)})
+
+
+@pytest.mark.unit
+def test_empty_allowed_range_is_refused():
+    """An empty range allowed by the URDF and the core is an error."""
+    build = _build_script()
+    stage = _revolute_stage({"torso_2": (-140.0, 80.0)})
+    urdf = _revolute_urdf({"torso_2": (-140.0, 80.0)})
+    with pytest.raises(RuntimeError, match="Empty joint ranges.*torso_2"):
+        build.apply_core_joint_limits(stage, urdf, {"torso_2": (0.5, 0.5)})
+
+
+def _articulation_stage(violation=None):
+    """In-memory robot: two bodies joined by a revolute joint, the root on ``base``, a capsule collider on
+    ``link_1``; ``violation`` edits it afterwards."""
+    Usd, UsdGeom, UsdPhysics = _usd_modules()
+    stage = Usd.Stage.CreateInMemory()
+    stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/robot").GetPrim())
+    for name in ("base", "link_1"):
+        UsdPhysics.RigidBodyAPI.Apply(UsdGeom.Xform.Define(stage, f"/robot/{name}").GetPrim())
+    UsdPhysics.ArticulationRootAPI.Apply(stage.GetPrimAtPath("/robot/base"))
+    joint = UsdPhysics.RevoluteJoint.Define(stage, "/robot/joints/joint_1")
+    joint.CreateAxisAttr().Set("Z")
+    joint.CreateBody0Rel().SetTargets(["/robot/base"])
+    joint.CreateBody1Rel().SetTargets(["/robot/link_1"])
+    capsule = UsdGeom.Capsule.Define(stage, "/robot/link_1/collisions/capsule")
+    capsule.CreateAxisAttr().Set("Z")
+    UsdPhysics.CollisionAPI.Apply(capsule.GetPrim())
+    if violation is not None:
+        violation(stage)
+    return stage
+
+
+def _add_rigid_body(stage, path: str) -> None:
+    _, UsdGeom, UsdPhysics = _usd_modules()
+    UsdPhysics.RigidBodyAPI.Apply(UsdGeom.Xform.Define(stage, path).GetPrim())
+
+
+def _second_root(stage) -> None:
+    _, _, UsdPhysics = _usd_modules()
+    UsdPhysics.ArticulationRootAPI.Apply(stage.GetPrimAtPath("/robot/link_1"))
+
+
+def _scale_capsule_along_its_axis(stage) -> None:
+    _, UsdGeom, _ = _usd_modules()
+    UsdGeom.Xformable(stage.GetPrimAtPath("/robot/link_1/collisions/capsule")).AddScaleOp().Set((1.0, 1.0, 0.3))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("violation", "message"),
+    [
+        (_second_root, "articulation roots are ['/robot/base', '/robot/link_1']"),
+        (lambda stage: _add_rigid_body(stage, "/robot/other/link_1"), "duplicate body names: ['link_1']"),
+        (
+            lambda stage: (
+                stage.GetPrimAtPath("/robot/joints/joint_1")
+                .GetRelationship("physics:body1")
+                .SetTargets(["/robot/joints"])
+            ),
+            "targets non-rigid prim '/robot/joints'",
+        ),
+        (lambda stage: stage.GetPrimAtPath("/robot/joints/joint_1").GetAttribute("physics:axis").Set(""), "axis token"),
+        (
+            lambda stage: stage.DefinePrim("/robot/group", "PhysicsCollisionGroup"),
+            "collision group left at '/robot/group'",
+        ),
+        (_scale_capsule_along_its_axis, "has non-uniform scale"),
+    ],
+)
+def test_articulation_errors_lists_each_violation(violation, message):
+    """The shared articulation check reports each violated invariant once."""
+    build = _build_script()
+    assert build._articulation_errors(_articulation_stage(), "base") == []
+    errors = build._articulation_errors(_articulation_stage(violation), "base")
+    assert len(errors) == 1 and message in errors[0], errors
+
+
+@pytest.mark.unit
+def test_shipped_assets_pass_the_articulation_check(model):
+    """Every shipped asset, composed ones included, passes the check their build now runs."""
+    _, spec, stage, _ = model
+    assert _build_script()._articulation_errors(stage, spec.get("root", "base")) == []

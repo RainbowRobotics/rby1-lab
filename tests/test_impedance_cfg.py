@@ -5,12 +5,19 @@
 
 """The impedance deploy configuration models the joint impedance controller; the position one is unchanged."""
 
+import sys
+from pathlib import Path
+
+import numpy as np
 import pytest
 
 from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry
 
 import rby1_lab.tasks  # noqa: F401
-from rby1_lab.assets.robots import RBY1_M_HIGH_PD_CFG
+from rby1_lab.assets.robots import RBY1_M_HIGH_PD_CFG, rby1_impedance_arm_actuators
+from rby1_lab.tasks.reach.config.rby1.deploy_env_cfg import IMPEDANCE_TORQUE_LIMIT
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "workspace"))
 
 
 def _load(task_id):
@@ -80,3 +87,33 @@ def test_impedance_controller_settings_are_validated():
         replace(cfg, command_stiffness=None).validate_controller()
     with pytest.raises(ValueError, match="two stream periods"):
         replace(cfg, command_delay_range=(0.0, 0.03)).validate_controller()
+
+
+@pytest.mark.unit
+def test_reach_effort_limits_follow_the_gravity_rule():
+    """The Reach impedance arm's effort limits are the commanded torque limit minus the largest gravity torque over
+    the reach bank, within a documented gap.
+
+    The constants come from the URDF masses before 2026-11-27. With the shipped measured-mass URDF the rule gives up
+    to 2.5 N*m less (right_arm_1: 41.5 against 44.0; ``tools/workspace/gravity_caps.py`` prints every joint). The
+    tolerance documents that gap while the constants are kept for the trained Reach checkpoints; tighten it to
+    0.5 N*m when re-derived constants are adopted.
+    """
+    from gravity_caps import (
+        ASSET_DIR,
+        DEFAULT_POSES,
+        configured_limits,
+        derived_effort_limits,
+        load_poses,
+        max_gravity_torques,
+    )
+
+    model, joint_names, joint_positions, fixed = load_poses(DEFAULT_POSES)
+    gravity = max_gravity_torques(ASSET_DIR / "urdf" / f"rby1_{model}_v1.2.urdf", joint_names, joint_positions, fixed)
+    derived = derived_effort_limits(IMPEDANCE_TORQUE_LIMIT, gravity)
+    actuators = rby1_impedance_arm_actuators("right")
+    groups = ("0", "1", "2", "3", "45", "45", "6")
+    configured = np.array([actuators[f"right_arm_impedance_{group}"].joint_effort_limit for group in groups])
+    gap = np.abs(configured - derived)
+    assert gap.max() <= 3.0, dict(zip(joint_names, gap.round(2), strict=True))
+    np.testing.assert_array_equal(configured_limits("reach", joint_names)[1], configured)

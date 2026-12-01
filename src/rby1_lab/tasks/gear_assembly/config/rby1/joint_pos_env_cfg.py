@@ -102,8 +102,21 @@ with 55 ms lag; the reach task's 0.5 / 2.0 / 0.1 would take 195 ms and lag 371 m
 
 GEAR_ARM_EFFORT_LIMITS = {"0": 47.5, "1": 50.7, "2": 59.8, "3": 31.4, "[4-5]": 14.8, "6": 20.0}
 """Simulated effort limits of the impedance arm [N*m]: the commanded torque limit 70/70/70/40/15/15/20 minus the
-largest gravity torque over the gear workspace with gripper and large gear (tools/workspace/gear_workspace.py; joint 1
-lowered to the 19.3 N*m of the placements of :data:`GEAR_BASE_POSITION`, 2026-10-19)."""
+largest gravity torque over the gear workspace with gripper and large gear (47 g, docs/gear_assembly_implementation.md
+G0; tools/workspace/gear_workspace.py; joint 1 lowered to the 19.3 N*m of the placements of
+:data:`GEAR_BASE_POSITION`, 2026-10-19).
+
+The gravity torques are those of the URDF masses before 2026-11-27 (rby1-sdk 610870a, the masses of the core's
+300a585), not of the measured-mass assets the task now simulates. On the reach bank the measured masses lower the
+derived limit by 1.1-2.5 N*m on right_arm_0-3 (tools/workspace/gravity_caps.py with and without ``--urdf`` <300a585
+copy>), so these limits are probably too high by a similar amount. They are kept so that the trained Gear checkpoints
+see the limits they were trained with. Re-deriving them takes a gear_workspace.py cells file (``--torso zero``; none
+is shipped) and ``gravity_caps.py --task gear --poses <cells> --payload_mass 0.047``.
+
+right_arm_6: 20 is the commanded impedance torque limit, not an identified value. It is real torque on a core from
+4cea75c on; an older core converts arm_6 torque with the old torque constant, so there it probably allows about
+0.4946 x 20 N*m (inferred). The identified arm_6 values (driver output, armature, friction, impedance law ``"6"``)
+are in the old units (x0.4946 for real units, rby1-sysid fix/arm6-torque-constant)."""
 
 ARM_WORK_POSE = (-0.287, -1.062, 0.538, -1.764, -1.056, 1.456, 1.309)
 """Right arm posture holding the gripper straight down 5 cm above a seated gear at the centre of the placements,

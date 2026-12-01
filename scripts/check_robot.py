@@ -49,6 +49,7 @@ args_cli = parser.parse_args()
 import math
 import sys
 from dataclasses import MISSING
+from pathlib import Path
 from xml.etree import ElementTree
 
 import numpy as np
@@ -70,6 +71,10 @@ from rby1_lab.assets.robots import (
     RBY1_M_GRIPPER_CFG,
     RBY1_M_HIGH_PD_CFG,
 )
+
+# the workspace tools hold the one reader of urdf/core_joint_limits.json, so every URDF model here has the core's ranges
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "workspace"))
+from build_reach_bank import apply_core_joint_limits
 
 ROBOT_CFGS = {"a": RBY1_A_CFG, "m": RBY1_M_CFG}
 HIGH_PD_CFGS = {"a": RBY1_A_HIGH_PD_CFG, "m": RBY1_M_HIGH_PD_CFG}
@@ -133,11 +138,13 @@ def step(sim: SimulationContext, robot: Articulation) -> None:
 
 
 def load_urdf_model(urdf_path: str) -> pin.Model:
-    """Load the kinematic model of a rby1-sdk URDF.
+    """Load the kinematic model of a rby1-sdk URDF, with the joint ranges the robot's core enforces.
 
     The vendor URDF uses a non-standard ``capsule`` collision geometry and omits ``effort`` on
     the wheel limits, which strict URDF parsers reject. Geometry is dropped and the missing limit
-    attributes are filled in before parsing; neither affects forward kinematics.
+    attributes are filled in before parsing; neither affects forward kinematics. The ranges are
+    narrowed as for the USD assets (``urdf/core_joint_limits.json``), so the model and the
+    simulated robot agree on them.
     """
     root = ElementTree.parse(urdf_path).getroot()
     for link in root.findall("link"):
@@ -147,7 +154,7 @@ def load_urdf_model(urdf_path: str) -> pin.Model:
     for limit in root.iter("limit"):
         limit.attrib.setdefault("effort", "0")
         limit.attrib.setdefault("velocity", "0")
-    return pin.buildModelFromXML(ElementTree.tostring(root, encoding="unicode"))
+    return apply_core_joint_limits(pin.buildModelFromXML(ElementTree.tostring(root, encoding="unicode")), urdf_path)
 
 
 def check_kinematics(sim: SimulationContext, robot: Articulation, origins: torch.Tensor, urdf_path: str) -> bool:

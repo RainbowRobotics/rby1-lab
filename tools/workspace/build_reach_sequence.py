@@ -42,13 +42,12 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from xml.etree import ElementTree
 
 import numpy as np
 import pinocchio as pin
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build_reach_bank import ARM_JOINT_NAMES, RIGHT_ARM_WORK_POSE, TORSO_READY_POSE  # noqa: E402
+from build_reach_bank import ARM_JOINT_NAMES, RIGHT_ARM_WORK_POSE, TORSO_READY_POSE, load_urdf  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 BANK_DIR = PROJECT_ROOT / "src" / "rby1_lab" / "assets" / "data" / "robots" / "rby1" / "workspace"
@@ -65,13 +64,19 @@ def rotation_angle(quaternions: np.ndarray, quaternion: np.ndarray) -> np.ndarra
 
 
 def kinematic_model(model: str) -> pin.Model:
-    """Return the kinematic tree of a robot model's URDF (without geometry, which the parser does not know)."""
-    root = ElementTree.parse(URDF_DIR / f"rby1_{model}_v1.2.urdf").getroot()
-    for link in root.findall("link"):
-        for tag in ("visual", "collision"):
-            for element in link.findall(tag):
-                link.remove(element)
-    return pin.buildModelFromXML(ElementTree.tostring(root, encoding="unicode"))
+    """Return the kinematic tree of a robot model's URDF with the joint ranges the robot's core enforces."""
+    return load_urdf(URDF_DIR / f"rby1_{model}_v1.2.urdf")[0]
+
+
+def within_joint_ranges(robot: pin.Model, joint_names: list[str], joint_positions: np.ndarray) -> np.ndarray:
+    """Return which rows of ``joint_positions`` (N, J) lie inside the model's ranges of ``joint_names``.
+
+    A bank written before the core's ranges were applied can hold poses the robot refuses; they must not
+    become targets.
+    """
+    idx_q = [robot.joints[robot.getJointId(name)].idx_q for name in joint_names]
+    lower, upper = robot.lowerPositionLimit[idx_q], robot.upperPositionLimit[idx_q]
+    return np.all((joint_positions >= lower) & (joint_positions <= upper), axis=1)
 
 
 def work_pose_tool_position(model: str, tool_offset: np.ndarray) -> np.ndarray:
@@ -125,17 +130,29 @@ def main() -> None:
         positions = bank["position"].astype(np.float64)
         quaternions = bank["quaternion_xyzw"].astype(np.float64)
         nominal = bank["nominal_quaternion_xyzw"].astype(np.float64)
+        joint_positions = bank["joint_position"].astype(np.float64)
         bank_metadata = json.loads(str(bank["metadata"]))
     # banks without a tool are wrist banks
     tool = bank_metadata.get("tool", "wrist")
     tool_offset = np.array(bank_metadata.get("tool_offset", (0.0, 0.0, 0.0)), dtype=np.float64)
     rng = np.random.default_rng(args.seed)
     center = work_pose_tool_position(args.model, tool_offset)
+    allowed = within_joint_ranges(
+        kinematic_model(args.model), bank_metadata.get("joint_names", ARM_JOINT_NAMES), joint_positions
+    )
+    if not allowed.any():
+        # argmin over no allowed pose would silently start at an out-of-range pose
+        raise RuntimeError(f"No pose of {bank_path} lies inside the core's ranges. Rebuild it: build_reach_bank.py.")
+    if not allowed.all():
+        print(f"[sequence] skipping {int((~allowed).sum())} of {len(allowed)} bank poses outside the core's ranges")
 
     # start at the bank pose closest to the work posture: next to its tool position, upright orientation
-    start = int(np.argmin(np.linalg.norm(positions - center, axis=1) + 0.1 * rotation_angle(quaternions, nominal)))
-    in_region = (np.linalg.norm(positions - center, axis=1) <= args.radius) & (
-        rotation_angle(quaternions, quaternions[start]) <= args.max_tilt
+    closeness = np.linalg.norm(positions - center, axis=1) + 0.1 * rotation_angle(quaternions, nominal)
+    start = int(np.argmin(np.where(allowed, closeness, np.inf)))
+    in_region = (
+        allowed
+        & (np.linalg.norm(positions - center, axis=1) <= args.radius)
+        & (rotation_angle(quaternions, quaternions[start]) <= args.max_tilt)
     )
     sequence = [start]
     while len(sequence) < args.count:

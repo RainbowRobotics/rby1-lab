@@ -133,8 +133,8 @@ uv run --extra isaacsim python tools/assets/build_rby1_usd.py
 벤더가 USD를 갱신하면 스크립트의 `VENDOR_COMMIT`과 SHA-256 값을 바꿔 다시 빌드합니다.
 스크립트는 해시가 다르면 중단하고, 빌드 후 불변식(루트 위치, 축 토큰, 이름 중복, 질량 합 등)을 검사합니다.
 
-벤더 USD에서 보정한 항목은 다음과 같습니다. 질량, 무게중심, 관성, 관절 프레임은 손대지 않았고
-rby1-sdk URDF v1.2와 일치합니다.
+벤더 USD에서 보정한 항목은 다음과 같습니다. 관절 프레임은 그대로 두며 rby1-sdk URDF v1.2와 일치합니다.
+질량, 무게중심, 관성은 빌드가 기준 URDF(rby1-sdk 1ac54c7, 측정 질량)에서 가져와 기록합니다.
 
 | 항목 | 벤더 USD의 상태 | 보정 |
 |---|---|---|
@@ -144,12 +144,15 @@ rby1-sdk URDF v1.2와 일치합니다.
 | Model M 휠 이름 | 휠마다 `Hub`, `Roller_NN`, `RevoluteJoint`가 중복 | `wheel_fl_hub`, `wheel_fl_roller_00` 등으로 고유화 |
 | Model M 휠 충돌 그룹 | `PhysicsCollisionGroup` 4개 (환경 복제 불가) | 같은 휠의 롤러 쌍에 `FilteredPairsAPI` 적용 |
 | 잔여물 | `/Render`, 미참조 프로토타입, 절대경로 메타데이터 | 제거 |
+| 링크 질량·무게중심·관성 | 이전 값 (기준 URDF 대비 Model M 10.2 kg 가벼움, Model A 2.5 kg 무거움) | 기준 URDF 값으로 기록. Model M 휠은 USD의 허브·롤러 분할 유지 |
+| 관절 범위 | 일부가 로봇 코어보다 넓음 (`torso_2` −150..90°, Model A 머리) | 코어(rby1-sdk 300a585)가 허용하는 범위로 설정(벤더 파일이 더 넓으면 좁히고, 더 좁으면 넓힘). Model A의 `left_arm_1`, `right_arm_1`, `left_arm_3`, `right_arm_3`은 벤더 범위 유지. 기준 URDF보다 좁은 코어 범위는 `urdf/core_joint_limits.json`에 기록. `tools/assets/build_rby1_usd.py --check`로 출하 파일이 빌더 출력과 같은지 확인 |
 
 ### 그리퍼
 
 같은 저장소의 `assets/gripper/rb_gripper/rb_gripper_{left,right}.usd`를 rby1-sdk URDF v1.2와 대조했습니다.
-세 바디(본체 0.467kg, 손가락 2개 각 0.033kg, 한쪽 합 0.534kg)의 질량·무게중심·관성, 손가락 직동 관절의 위치·축·한계,
-장착 위치(손목에서 −z로 0.1261m)는 URDF와 일치합니다. 구조적 결함은 빌드 스크립트가 다음과 같이 보정합니다.
+세 바디(본체 0.60kg, 손가락 2개 각 0.04kg, 한쪽 합 0.68kg)의 질량·무게중심·관성은 빌드가 기준 URDF에서 가져와 기록합니다.
+손가락 직동 관절의 위치·축·한계, 장착 위치(손목에서 −z로 0.1261m)는 URDF와 일치합니다.
+구조적 결함은 빌드 스크립트가 다음과 같이 보정합니다.
 
 | 항목 | 벤더 USD의 상태 | 보정 |
 |---|---|---|

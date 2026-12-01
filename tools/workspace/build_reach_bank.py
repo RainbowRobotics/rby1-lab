@@ -12,7 +12,8 @@ origin (``--tool wrist``). Its orientation is the wrist link's in both cases.
 The reachable set of the arm is a shell around the shoulder, which an axis-aligned command box
 covers poorly. This script samples the set directly: arm joint positions are drawn uniformly inside
 the joint limits the reach environment may command, so every pose in the bank is reachable by
-construction. A sample is kept when
+construction. The limits are the reference URDF's, narrowed to the ranges the robot's core enforces
+(``urdf/core_joint_limits.json``, as for the dance tools and the USD assets). A sample is kept when
 
 * the tool point is inside a region in front of the robot,
 * the wrist orientation is within a cone around the nominal work orientation, and
@@ -45,6 +46,7 @@ import json
 import math
 import multiprocessing
 import os
+import sys
 import time
 from pathlib import Path
 from xml.etree import ElementTree
@@ -52,6 +54,10 @@ from xml.etree import ElementTree
 import numpy as np
 import pinocchio as pin
 from scipy.spatial.transform import Rotation
+
+# one reader of the core's ranges for every tool that loads the URDF
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dance"))
+from motion_io import core_joint_limits  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ASSET_DIR = PROJECT_ROOT / "src" / "rby1_lab" / "assets" / "data" / "robots" / "rby1"
@@ -98,12 +104,28 @@ HEAD_SPHERE = {"link": "link_head_1", "center": (0.03, 0.0, 0.04), "radius": 0.1
 """Conservative sphere around the head, which has no collision geometry in the URDF."""
 
 
+def apply_core_joint_limits(model: pin.Model, urdf_path: Path) -> pin.Model:
+    """Narrow the model's joint ranges to those the robot's core enforces, in place, and return the model.
+
+    The reference URDF is newer than the robot's core and wider than it on some joints (``right_arm_6``,
+    ``torso_5``, the head); a pose drawn from the wider range could be one the robot refuses. The ranges come
+    from ``urdf/core_joint_limits.json`` next to the URDF, the same file and rule as
+    ``tools/dance/motion_io.load_model``; a URDF the file does not list keeps its own ranges.
+    """
+    for name, (lower, upper) in core_joint_limits(Path(urdf_path)).items():
+        index = model.joints[model.getJointId(name)].idx_q
+        model.lowerPositionLimit[index] = max(model.lowerPositionLimit[index], lower)
+        model.upperPositionLimit[index] = min(model.upperPositionLimit[index], upper)
+    return model
+
+
 def load_urdf(urdf_path: Path) -> tuple[pin.Model, dict[str, dict]]:
     """Load the kinematic model and the capsule collision model of a rby1-sdk URDF.
 
     Returns:
-        The pinocchio model and, per link name, its capsule: segment end points in the link frame,
-        radius, and the ``coltype``/``colaffinity`` collision bit masks.
+        The pinocchio model, with the joint ranges the robot's core enforces (:func:`apply_core_joint_limits`),
+        and, per link name, its capsule: segment end points in the link frame, radius, and the
+        ``coltype``/``colaffinity`` collision bit masks.
     """
     root = ElementTree.parse(urdf_path).getroot()
     capsules = {}
@@ -131,7 +153,30 @@ def load_urdf(urdf_path: Path) -> tuple[pin.Model, dict[str, dict]]:
     for limit in root.iter("limit"):
         limit.attrib.setdefault("effort", "0")
         limit.attrib.setdefault("velocity", "0")
-    return pin.buildModelFromXML(ElementTree.tostring(root, encoding="unicode")), capsules
+    model = pin.buildModelFromXML(ElementTree.tostring(root, encoding="unicode"))
+    return apply_core_joint_limits(model, urdf_path), capsules
+
+
+def arm_sampling_bounds(
+    model: pin.Model, joint_margin: float, limit_factor: float, joint_range: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Lower and upper bounds [rad] the right arm joints are drawn between.
+
+    Args:
+        model: Model from :func:`load_urdf`.
+        joint_margin: Distance kept from the joint limits [rad].
+        limit_factor: Fraction of each joint range, about its midpoint, that may be used.
+        joint_range: Largest distance from :data:`RIGHT_ARM_WORK_POSE` [rad].
+    """
+    arm_idx_q = [model.joints[model.getJointId(name)].idx_q for name in ARM_JOINT_NAMES]
+    # stay inside both the absolute margin and the soft joint limits of the reach environment
+    limit_lower, limit_upper = model.lowerPositionLimit[arm_idx_q], model.upperPositionLimit[arm_idx_q]
+    middle, half_range = 0.5 * (limit_lower + limit_upper), 0.5 * limit_factor * (limit_upper - limit_lower)
+    lower = np.maximum(limit_lower + joint_margin, middle - half_range)
+    upper = np.minimum(limit_upper - joint_margin, middle + half_range)
+    # stay on the arm configurations around the work pose
+    work_pose = np.array(RIGHT_ARM_WORK_POSE)
+    return np.maximum(lower, work_pose - joint_range), np.minimum(upper, work_pose + joint_range)
 
 
 def segment_distance(p0: np.ndarray, p1: np.ndarray, q0: np.ndarray, q1: np.ndarray) -> np.ndarray:
@@ -175,15 +220,7 @@ def sample_reachable_poses(
     for name, value in {**TORSO_READY_POSE, **LEFT_ARM_WORK_POSE}.items():
         q_fixed[model.joints[model.getJointId(name)].idx_q] = value
     arm_idx_q = [model.joints[model.getJointId(name)].idx_q for name in ARM_JOINT_NAMES]
-    # stay inside both the absolute margin and the soft joint limits of the reach environment
-    limit_lower, limit_upper = model.lowerPositionLimit[arm_idx_q], model.upperPositionLimit[arm_idx_q]
-    middle, half_range = 0.5 * (limit_lower + limit_upper), 0.5 * args.limit_factor * (limit_upper - limit_lower)
-    lower = np.maximum(limit_lower + args.joint_margin, middle - half_range)
-    upper = np.minimum(limit_upper - args.joint_margin, middle + half_range)
-    # stay on the arm configurations around the work pose
-    work_pose = np.array(RIGHT_ARM_WORK_POSE)
-    lower = np.maximum(lower, work_pose - args.joint_range)
-    upper = np.minimum(upper, work_pose + args.joint_range)
+    lower, upper = arm_sampling_bounds(model, args.joint_margin, args.limit_factor, args.joint_range)
 
     # links of the moving arm that carry a capsule, and the joints whose frames they share
     arm_links = [name for name in capsules if name.startswith("link_right_arm_")]
@@ -378,6 +415,8 @@ def main() -> None:
         "min_per_voxel": args.min_per_voxel,
         "num_samples": args.num_samples,
         "seed": args.seed,
+        # banks written before this key sampled the ranges of the URDF copy they were built from (see urdf_sha256)
+        "core_joint_limits": {name: list(bounds) for name, bounds in core_joint_limits(urdf_path).items()},
     }
     output.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(

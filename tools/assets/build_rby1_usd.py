@@ -21,8 +21,9 @@ Patches applied (see :func:`build_model`):
    absolute paths in the layer documentation) are removed.
 6. The mass, center of mass and inertia of every body that the reference URDF describes are
    taken from the URDF (:func:`apply_urdf_inertials`); the vendor files carry an older set.
-7. Joint ranges wider than what the robot's core enforces are narrowed to it
-   (:func:`apply_core_joint_limits`); the narrowed ranges are also written to
+7. Joint ranges are set to what the robot allows, the reference URDF range within the core's
+   (:func:`apply_core_joint_limits`); Model A keeps the narrower vendor ranges of left_arm_1, right_arm_1,
+   left_arm_3 and right_arm_3 (``keep_vendor_limits``). The core's narrower ranges are also written to
    ``urdf/core_joint_limits.json`` for the tools that load the URDF.
 
 The vendor RB gripper files are cleaned the same way (see :func:`build_gripper`) and composed
@@ -35,11 +36,16 @@ root through three driven planar joints (``base_x``, ``base_y``, ``base_yaw``) a
 Tasks that move the base through SE(2) velocity commands, as the robot's mobility command does, drive
 those joints instead of simulating the wheels.
 
-The script only needs ``pxr`` and ``numpy`` and runs without Isaac Sim:
+The script only needs ``pxr`` and ``numpy`` and runs without starting Isaac Sim. ``--check`` rebuilds every model
+into a temporary directory and compares it with the shipped files without writing below ``--output_dir``; it exits
+with 1 when a file differs, is missing or was not built:
 
 .. code-block:: bash
 
-    uv run python tools/assets/build_rby1_usd.py
+    uv run --extra isaacsim python tools/assets/build_rby1_usd.py [--check]
+
+``.venv/bin/python tools/assets/build_rby1_usd.py`` is equivalent and does not re-sync the environment (``uv run``
+without ``--extra isaacsim`` removes Isaac Sim).
 """
 
 from __future__ import annotations
@@ -50,6 +56,8 @@ import itertools
 import json
 import math
 import re
+import shutil
+import tempfile
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -100,6 +108,16 @@ FRAME_TOLERANCE = (0.5e-3, math.radians(0.05))
 """Largest position [m] and rotation [rad] difference between a USD body frame and its URDF link frame at the zero
 pose. The URDF inertials are written into the USD body frames, so the two frames must agree."""
 
+INERTIA_TOLERANCE = 1e-5
+"""Largest error of an authored inertia tensor as read back, relative to the body's largest principal moment.
+
+float32 storage gives about 1.4e-7. The bound is relative because the moments span four decades: an absolute
+1e-6 kg*m^2 would accept a 39 % error on the smallest finger moment, 2.5e-6 kg*m^2."""
+
+TRIANGLE_INEQUALITY_SLACK = 1e-3
+"""Relative slack of the triangle inequality between principal moments (smallest two >= largest): URDF values
+rounded to a few digits may miss it slightly. The smallest margin in the reference URDFs is 3.3 % (``ee_finger_*``)."""
+
 
 @dataclass(frozen=True)
 class ModelSpec:
@@ -127,6 +145,8 @@ class ModelSpec:
     """Wheel link prims whose colliders are switched off in the planar-base variant."""
     wheel_joints: tuple[str, ...] = ()
     """Name patterns (full match) of the wheel and roller joints locked in the planar-base variant."""
+    keep_vendor_limits: tuple[str, ...] = ()
+    """Joints whose vendor range stays where it is narrower than the robot allows (:func:`apply_core_joint_limits`)."""
 
 
 MODELS = {
@@ -141,6 +161,8 @@ MODELS = {
         core_urdf_sha256="3e0df2e108a26b2c9170bd2f55f577fe8de5d744814b3a492b57a88fc86ba967",
         wheel_links=("wheel_r", "wheel_l"),
         wheel_joints=(r"(left|right)_wheel",),
+        # the vendor file stops them at 0 deg where the URDF allows 1 deg more
+        keep_vendor_limits=("left_arm_1", "right_arm_1", "left_arm_3", "right_arm_3"),
     ),
     "m": ModelSpec(
         key="m",
@@ -258,7 +280,7 @@ of the base in the frame where it was spawned and the joint velocities are its w
 """
 
 PLANAR_DUMMY_MASS = 1.0
-"""Mass of the fixed root and the dummy bodies [kg]; small against the 160 kg robot, large enough for the solver."""
+"""Mass of the fixed root and the dummy bodies [kg]; small against the 130-173 kg robot, large enough for the solver."""
 
 PLANAR_DUMMY_INERTIA = 0.05
 """Diagonal inertia of the fixed root and the dummy bodies [kg*m^2]."""
@@ -460,6 +482,38 @@ def urdf_inertia_in_body(
     return mass, in_body[:3, 3], rotation @ tensor @ rotation.T
 
 
+def inertia_errors(
+    name: str, expected: tuple[float, np.ndarray, np.ndarray], stored: tuple[float, np.ndarray, np.ndarray]
+) -> list[str]:
+    """Differences between the mass properties a body should carry and the ones it carries.
+
+    Args:
+        name: Body name used in the messages.
+        expected: Mass [kg], center of mass (3,) [m] and inertia tensor (3, 3) [kg*m^2] in the body frame.
+        stored: The same, as read from the stage (:func:`usd_inertia`).
+
+    Returns:
+        One message per quantity outside its tolerance: mass relative 1e-6, center of mass 1e-6 m, tensor
+        :data:`INERTIA_TOLERANCE` of the largest principal moment.
+    """
+    (mass, com, tensor), (stored_mass, stored_com, stored_tensor) = expected, stored
+    errors = []
+    # written as "not <=" so that a NaN fails
+    if not abs(stored_mass - mass) <= 1e-6 * abs(mass):
+        errors.append(f"'{name}': the mass reads back as {stored_mass} kg, expected {mass} kg")
+    com_error = float(np.max(np.abs(np.asarray(stored_com, dtype=float) - com)))
+    if not com_error <= 1e-6:
+        errors.append(f"'{name}': the center of mass reads back {com_error:.3g} m off")
+    largest = float(np.max(np.linalg.eigvalsh(tensor)))
+    tensor_error = float(np.max(np.abs(np.asarray(stored_tensor, dtype=float) - tensor)))
+    if not tensor_error <= INERTIA_TOLERANCE * largest:
+        errors.append(
+            f"'{name}': the inertia tensor reads back {tensor_error:.3g} kg*m^2 off, more than {INERTIA_TOLERANCE:g}"
+            f" of its largest principal moment {largest:.3g} kg*m^2"
+        )
+    return errors
+
+
 def apply_urdf_inertials(stage: Usd.Stage, urdf: ElementTree.Element, root_body: str) -> tuple[list[str], float]:
     """Author the URDF's mass, center of mass and inertia on the USD bodies of the same name.
 
@@ -476,7 +530,9 @@ def apply_urdf_inertials(stage: Usd.Stage, urdf: ElementTree.Element, root_body:
         The bodies whose values changed, and the change of the total mass [kg].
 
     Raises:
-        RuntimeError: If a body frame does not match its link frame.
+        RuntimeError: If a body frame does not match its link frame, a URDF inertial is not physical (mass or a
+            principal moment not positive, or the moments violate the triangle inequality) or the authored values
+            do not read back as the URDF's (:func:`inertia_errors`).
     """
     link_poses, inertials = urdf_link_poses(urdf), urdf_inertials(urdf)
     to_root = np.linalg.inv(link_poses[root_body])
@@ -491,6 +547,13 @@ def apply_urdf_inertials(stage: Usd.Stage, urdf: ElementTree.Element, root_body:
             errors.append(f"'{name}' is {offset * 1e3:.2f} mm / {math.degrees(angle):.3f} deg off its URDF link frame")
             continue
         mass, com, tensor = urdf_inertia_in_body(link_pose, inertials[name], body_pose)
+        smallest, middle, largest = np.linalg.eigvalsh(tensor)
+        if not (mass > 0.0 and smallest > 0.0 and smallest + middle >= largest * (1.0 - TRIANGLE_INEQUALITY_SLACK)):
+            errors.append(
+                f"'{name}': the URDF inertial is not physical (mass {mass} kg, principal moments"
+                f" {smallest:.4g}, {middle:.4g}, {largest:.4g} kg*m^2)"
+            )
+            continue
         old_mass, old_com, old_tensor = usd_inertia(prim)
         if (
             abs(mass - old_mass) <= 1e-9 * max(mass, 1.0)
@@ -507,9 +570,7 @@ def apply_urdf_inertials(stage: Usd.Stage, urdf: ElementTree.Element, root_body:
         api.CreateDiagonalInertiaAttr().Set(Gf.Vec3f(*moments.tolist()))
         api.CreatePrincipalAxesAttr().Set(Gf.Quatf(Gf.Matrix3d(*axes.T.flatten().tolist()).ExtractRotation().GetQuat()))
         # the values as stored (float32) must still be the URDF's
-        _, stored_com, stored_tensor = usd_inertia(prim)
-        if not np.allclose(stored_com, com, atol=1e-6) or not np.allclose(stored_tensor, tensor, atol=1e-6):
-            errors.append(f"'{name}': the authored inertia does not read back as the URDF's")
+        errors += inertia_errors(name, (mass, com, tensor), usd_inertia(prim))
         changed.append(name)
         mass_change += mass - old_mass
     if errors:
@@ -540,30 +601,62 @@ def core_joint_limits(urdf: ElementTree.Element, core_urdf: ElementTree.Element)
 
 
 def apply_core_joint_limits(
-    stage: Usd.Stage, urdf: ElementTree.Element, core: dict[str, tuple[float, float]]
-) -> list[str]:
-    """Narrow USD joint ranges that are wider than the robot allows (reference URDF range within ``core``).
+    stage: Usd.Stage,
+    urdf: ElementTree.Element,
+    core: dict[str, tuple[float, float]],
+    keep_narrower: tuple[str, ...] = (),
+) -> tuple[list[str], list[str]]:
+    """Set the USD joint ranges to what the robot allows: the reference URDF range within ``core``.
 
-    Ranges are only ever narrowed: the vendor Model A file stops arm_1 and arm_3 at 0 deg where the URDF allows
-    1 deg more, and that stays.
+    A side wider than allowed is narrowed. A side narrower than allowed is widened, so that the assets follow the
+    core when it moves to the reference URDF, except on the joints in ``keep_narrower``. Sides within 1e-4 deg of
+    the allowed value are left as authored.
+
+    Args:
+        stage: Stage to edit.
+        urdf: Parsed reference URDF.
+        core: Ranges [rad] of the robot's core that are narrower than the URDF's (:func:`core_joint_limits`).
+        keep_narrower: Joints whose vendor range stays where it is narrower than allowed.
 
     Returns:
-        ``"<joint> [lower, upper] deg"`` for each joint that changed.
+        ``"<joint> [lower, upper] deg"`` for each joint that was narrowed, and for each joint that was widened.
+
+    Raises:
+        RuntimeError: If an allowed joint is not a revolute joint of the stage, or a range would be empty.
     """
     allowed = {**revolute_limits(urdf), **core}
-    changed = []
-    for prim in stage.Traverse():
-        if not prim.IsA(UsdPhysics.RevoluteJoint) or prim.GetName() not in allowed:
+    revolute = [prim for prim in stage.Traverse() if prim.IsA(UsdPhysics.RevoluteJoint)]
+    missing = sorted(allowed.keys() - {prim.GetName() for prim in revolute})
+    if missing:
+        raise RuntimeError(f"Joints {missing} of the URDF or the core's ranges are not revolute joints of the stage.")
+    narrowed, widened, errors = [], [], []
+    for prim in revolute:
+        name = prim.GetName()
+        if name not in allowed:
             continue
         joint = UsdPhysics.RevoluteJoint(prim)
         lower, upper = joint.GetLowerLimitAttr().Get(), joint.GetUpperLimitAttr().Get()
-        new_lower = max(lower, math.degrees(allowed[prim.GetName()][0]))
-        new_upper = min(upper, math.degrees(allowed[prim.GetName()][1]))
-        if new_lower - lower > 1e-4 or upper - new_upper > 1e-4:
+        allowed_lower, allowed_upper = (math.degrees(value) for value in allowed[name])
+        new_lower, new_upper = max(lower, allowed_lower), min(upper, allowed_upper)
+        if name not in keep_narrower:
+            new_lower = allowed_lower if lower - allowed_lower > 1e-4 else new_lower
+            new_upper = allowed_upper if allowed_upper - upper > 1e-4 else new_upper
+        if not new_lower < new_upper:
+            errors.append(f"{name} [{new_lower:.4f}, {new_upper:.4f}] deg")
+            continue
+        was_narrowed = new_lower - lower > 1e-4 or upper - new_upper > 1e-4
+        was_widened = lower - new_lower > 1e-4 or new_upper - upper > 1e-4
+        if was_narrowed or was_widened:
             joint.GetLowerLimitAttr().Set(new_lower)
             joint.GetUpperLimitAttr().Set(new_upper)
-            changed.append(f"{prim.GetName()} [{new_lower:.1f}, {new_upper:.1f}] deg")
-    return changed
+        entry = f"{name} [{new_lower:.1f}, {new_upper:.1f}] deg"
+        if was_narrowed:
+            narrowed.append(entry)
+        if was_widened:
+            widened.append(entry)
+    if errors:
+        raise RuntimeError(f"Empty joint ranges allowed by the URDF and the core: {', '.join(errors)}.")
+    return narrowed, widened
 
 
 def write_core_joint_limits(limits: dict[str, dict[str, tuple[float, float]]], output_dir: Path) -> Path:
@@ -850,23 +943,22 @@ def summarize(stage: Usd.Stage) -> dict[str, float | int]:
     }
 
 
-def validate(stage: Usd.Stage, before: dict[str, float | int], mass_change: float = 0.0) -> None:
-    """Check the invariants the project relies on.
+def _articulation_errors(stage: Usd.Stage, expected_root: str) -> list[str]:
+    """Violations of the invariants every robot asset relies on, robot files and composed files alike.
 
-    Args:
-        stage: The written asset.
-        before: :func:`summarize` of the vendor file.
-        mass_change: Change of the total mass made on purpose (:func:`apply_urdf_inertials`) [kg].
+    * one articulation root, on the body ``expected_root`` below the default prim;
+    * no ``PhysicsCollisionGroup`` prim (Isaac Lab's cloner cannot replicate it);
+    * joints target rigid bodies, revolute joints have a valid axis token;
+    * no capsule, cylinder or sphere collider with non-uniform scale (PhysX cannot represent it);
+    * unique body and joint names (Isaac Lab addresses them by name).
 
-    Raises:
-        RuntimeError: If any invariant is violated.
+    The gripper files are not robot assets: they carry no articulation root and are checked by :func:`build_gripper`.
     """
     errors = []
-    default_prim = stage.GetDefaultPrim()
     roots = [str(prim.GetPath()) for prim in stage.Traverse() if prim.HasAPI(UsdPhysics.ArticulationRootAPI)]
-    expected_root = str(default_prim.GetPath().AppendChild(ROOT_LINK_NAME))
-    if roots != [expected_root]:
-        errors.append(f"articulation roots are {roots}, expected ['{expected_root}']")
+    expected_path = str(stage.GetDefaultPrim().GetPath().AppendChild(expected_root))
+    if roots != [expected_path]:
+        errors.append(f"articulation roots are {roots}, expected ['{expected_path}']")
 
     body_names: dict[str, int] = {}
     joint_names: dict[str, int] = {}
@@ -897,8 +989,21 @@ def validate(stage: Usd.Stage, before: dict[str, float | int], mass_change: floa
         duplicates = sorted(name for name, count in names.items() if count > 1)
         if duplicates:
             errors.append(f"duplicate {kind} names: {duplicates}")
+    return errors
 
-    errors += _summary_errors(before, summarize(stage), mass_change)
+
+def validate(stage: Usd.Stage, before: dict[str, float | int], mass_change: float = 0.0) -> None:
+    """Check the invariants the project relies on.
+
+    Args:
+        stage: The written asset.
+        before: :func:`summarize` of the vendor file.
+        mass_change: Change of the total mass made on purpose (:func:`apply_urdf_inertials`) [kg].
+
+    Raises:
+        RuntimeError: If any invariant is violated.
+    """
+    errors = _articulation_errors(stage, ROOT_LINK_NAME) + _summary_errors(before, summarize(stage), mass_change)
     if errors:
         raise RuntimeError("Asset validation failed:\n  - " + "\n  - ".join(errors))
 
@@ -966,10 +1071,16 @@ def build_model(
         f"Took mass, center of mass and inertia of {len(changed)} bodies from the reference URDF"
         f" (total mass {mass_change:+.3f} kg): {', '.join(changed)}."
     )
-    narrowed = apply_core_joint_limits(stage, urdf_root, core_limits)
+    narrowed, widened = apply_core_joint_limits(stage, urdf_root, core_limits, spec.keep_vendor_limits)
     report.patches.append(
         f"Narrowed {len(narrowed)} joint ranges to what the robot's core allows: {', '.join(narrowed) or 'none'}."
     )
+    # only when it happens, so that PROVENANCE.md of a build that widens nothing keeps its text
+    if widened:
+        report.patches.append(
+            f"Widened {len(widened)} joint ranges the vendor file had narrower than the robot allows:"
+            f" {', '.join(widened)}."
+        )
 
     removed = prune_leftovers(stage)
     report.patches.append(
@@ -988,6 +1099,81 @@ def build_model(
     report.output_sha256 = sha256_of(output)
     print(f"[{spec.key}] wrote {output} ({output.stat().st_size / 1e6:.1f} MB) {before}")
     return report
+
+
+GRIPPER_LINK_PREFIX = "ee_"
+"""Prefix of the URDF links that make up the RB grippers (``ee_left``, ``ee_finger_l1``, ...)."""
+
+
+def _gripper_fields(urdf: ElementTree.Element) -> dict[str, dict[str, object]]:
+    """The gripper links (mass, inertial origin, inertia) and the joints whose child is one of them (type, parent,
+    child, origin, axis, limit attributes) of a URDF, keyed by ``"link '<name>'"`` or ``"joint '<name>'"``."""
+    inertials = urdf_inertials(urdf)
+    fields: dict[str, dict[str, object]] = {}
+    for link in urdf.findall("link"):
+        name = link.get("name")
+        if name.startswith(GRIPPER_LINK_PREFIX):
+            mass, origin, tensor = inertials.get(name, (None, None, None))
+            fields[f"link '{name}'"] = {"mass": mass, "inertial origin": origin, "inertia": tensor}
+    for joint in urdf.findall("joint"):
+        child = joint.find("child").get("link")
+        if not child.startswith(GRIPPER_LINK_PREFIX):
+            continue
+        axis, limit = joint.find("axis"), joint.find("limit")
+        fields[f"joint '{joint.get('name')}'"] = {
+            "type": joint.get("type"),
+            "parent": joint.find("parent").get("link"),
+            "child": child,
+            "origin": _urdf_origin(joint.find("origin")),
+            # a URDF joint without <axis> turns about x
+            "axis": np.array((axis.get("xyz") if axis is not None else "1 0 0").split(), dtype=float),
+            "limit": None if limit is None else {key: float(value) for key, value in limit.attrib.items()},
+        }
+    return fields
+
+
+def _same_field(first: object, second: object) -> bool:
+    """Whether two values of :func:`_gripper_fields` agree (numbers to rtol 1e-9, atol 1e-12)."""
+    # an array compared with None would give an array, not a verdict (a link with <inertial> in one URDF only)
+    if first is None or second is None:
+        return first is None and second is None
+    if isinstance(first, str):
+        return first == second
+    if isinstance(first, dict):
+        return first.keys() == second.keys() and all(_same_field(first[key], second[key]) for key in first)
+    return bool(np.allclose(first, second, rtol=1e-9, atol=1e-12))
+
+
+def check_shared_gripper_links(urdfs: dict[str, ElementTree.Element]) -> None:
+    """Require every reference URDF to describe the same RB grippers.
+
+    The gripper assets are built once, from one model's URDF, and composed with both robots; a gripper inertial or
+    joint that differed between the URDFs would put one model's values into the other model's assets.
+
+    Args:
+        urdfs: Parsed reference URDFs by a name used in the messages.
+
+    Raises:
+        RuntimeError: Naming each gripper link or joint, and its field, that differs from the first URDF's.
+    """
+    (first_name, first), *others = ((name, _gripper_fields(urdf)) for name, urdf in urdfs.items())
+    errors = []
+    for name, fields in others:
+        for part in sorted(first.keys() - fields.keys()):
+            errors.append(f"{part} is in {first_name}, not in {name}")
+        for part in sorted(fields.keys() - first.keys()):
+            errors.append(f"{part} is in {name}, not in {first_name}")
+        for part in sorted(first.keys() & fields.keys()):
+            errors += [
+                f"{part}: {field} differs between {first_name} and {name}"
+                for field, value in first[part].items()
+                if not _same_field(value, fields[part][field])
+            ]
+    if errors:
+        raise RuntimeError(
+            "The gripper links differ between the reference URDFs; the shared gripper files cannot follow both:\n  - "
+            + "\n  - ".join(errors)
+        )
 
 
 def build_gripper(spec: GripperSpec, source: Path, output_dir: Path, urdf: Path) -> BuildReport:
@@ -1346,25 +1532,7 @@ def compose_robot_with_grippers(
 
     # validate what was actually written
     written = Usd.Stage.Open(str(output))
-    errors = []
-    roots = [str(prim.GetPath()) for prim in written.Traverse() if prim.HasAPI(UsdPhysics.ArticulationRootAPI)]
-    expected_root = str(written.GetDefaultPrim().GetPath().AppendChild(ROOT_LINK_NAME))
-    if roots != [expected_root]:
-        errors.append(f"articulation roots are {roots}, expected ['{expected_root}']")
-    names: dict[str, int] = {}
-    for prim in written.Traverse():
-        if prim.HasAPI(UsdPhysics.RigidBodyAPI) or prim.IsA(UsdPhysics.Joint):
-            key = ("joint " if prim.IsA(UsdPhysics.Joint) else "body ") + prim.GetName()
-            names[key] = names.get(key, 0) + 1
-        if prim.IsA(UsdPhysics.Joint):
-            joint = UsdPhysics.Joint(prim)
-            for rel in (joint.GetBody0Rel(), joint.GetBody1Rel()):
-                for target in rel.GetTargets():
-                    if not written.GetPrimAtPath(target).HasAPI(UsdPhysics.RigidBodyAPI):
-                        errors.append(f"joint '{prim.GetPath()}' targets non-rigid prim '{target}'")
-    duplicates = sorted(name for name, count in names.items() if count > 1)
-    if duplicates:
-        errors.append(f"duplicate names: {duplicates}")
+    errors = _articulation_errors(written, ROOT_LINK_NAME)
     prismatic = sorted(prim.GetName() for prim in written.Traverse() if prim.IsA(UsdPhysics.PrismaticJoint))
     expected_prismatic = sorted(GRIPPERS[actuated_side].finger_joints) if actuated_side else []
     if prismatic != expected_prismatic:
@@ -1383,8 +1551,8 @@ def compose_robot_with_grippers(
     added_mass = summary["mass"] - summarize(robot_stage)["mass"]
     if abs(added_mass - gripper_mass) > 1e-5:
         errors.append(f"grippers add {added_mass:.6f} kg, expected {gripper_mass:.6f} kg")
-    # ... and the total must match the URDF. The vendor Model M wheels (hub plus rollers) are 3 g
-    # lighter than the URDF wheel links, hence the tolerance.
+    # ... and the total must match the URDF. The vendor Model M wheels (hub plus rollers) are about
+    # 3 g per wheel lighter than the URDF wheel links, 13 g in total, of the 20 g tolerance.
     urdf_mass = sum(float(mass.get("value")) for mass in ElementTree.parse(urdf).getroot().iter("mass"))
     if abs(summary["mass"] - urdf_mass) > 0.02:
         errors.append(f"total mass {summary['mass']} kg differs from the URDF total {urdf_mass:.6f} kg")
@@ -1492,28 +1660,8 @@ def compose_planar_base(spec: ModelSpec, output_dir: Path, urdf: Path) -> BuildR
 
     # validate what was actually written
     written = Usd.Stage.Open(str(output))
-    errors = []
-    roots = [str(prim.GetPath()) for prim in written.Traverse() if prim.HasAPI(UsdPhysics.ArticulationRootAPI)]
-    expected_root = str(written.GetDefaultPrim().GetPath().AppendChild(PLANAR_ROOT_LINK))
-    if roots != [expected_root]:
-        errors.append(f"articulation roots are {roots}, expected ['{expected_root}']")
-    names: dict[str, int] = {}
-    bodies = 0
-    for prim in written.Traverse():
-        if prim.HasAPI(UsdPhysics.RigidBodyAPI):
-            bodies += 1
-        if prim.HasAPI(UsdPhysics.RigidBodyAPI) or prim.IsA(UsdPhysics.Joint):
-            key = ("joint " if prim.IsA(UsdPhysics.Joint) else "body ") + prim.GetName()
-            names[key] = names.get(key, 0) + 1
-        if prim.IsA(UsdPhysics.Joint):
-            joint = UsdPhysics.Joint(prim)
-            for rel in (joint.GetBody0Rel(), joint.GetBody1Rel()):
-                for target in rel.GetTargets():
-                    if not written.GetPrimAtPath(target).HasAPI(UsdPhysics.RigidBodyAPI):
-                        errors.append(f"joint '{prim.GetPath()}' targets non-rigid prim '{target}'")
-    duplicates = sorted(name for name, count in names.items() if count > 1)
-    if duplicates:
-        errors.append(f"duplicate names: {duplicates}")
+    errors = _articulation_errors(written, PLANAR_ROOT_LINK)
+    bodies = sum(1 for prim in written.Traverse() if prim.HasAPI(UsdPhysics.RigidBodyAPI))
     free = sorted(
         prim.GetName()
         for prim in written.Traverse()
@@ -1587,8 +1735,182 @@ def write_provenance(reports: list[BuildReport], output_dir: Path) -> None:
     (output_dir / "PROVENANCE.md").write_text("\n".join(lines))
 
 
-def main() -> None:
-    """Build the requested models."""
+def build_all(models: list[str], output_dir: Path, cache_dir: Path, source_dir: Path | None) -> list[BuildReport]:
+    """Build the robot, gripper and composed assets of ``models`` into ``output_dir``.
+
+    PROVENANCE.md is written only when every model is built, because it describes the whole directory.
+
+    Args:
+        models: Keys of :data:`MODELS` to build.
+        output_dir: Directory for the built assets. Reference URDF copies already there are reused when they
+            match their pin (:func:`fetch_reference_urdf`).
+        cache_dir: Download cache for vendor files.
+        source_dir: Optional local ``assets`` directory of a vendor checkout at the pinned commit.
+
+    Returns:
+        The reports of every written asset, in build order.
+    """
+    reports = []
+    urdfs = {key: fetch_reference_urdf(MODELS[key], output_dir) for key in MODELS}
+    # the grippers are shared by both models and built from Model M's URDF; checked before any asset is written, so a
+    # mismatch leaves the shipped set consistent
+    check_shared_gripper_links({MODELS[key].urdf_output: ElementTree.parse(urdfs[key]).getroot() for key in MODELS})
+    core_limits = {
+        MODELS[key].urdf_output.rsplit("/", 1)[-1]: core_joint_limits(
+            ElementTree.parse(urdfs[key]).getroot(),
+            ElementTree.parse(fetch_core_urdf(MODELS[key], cache_dir)).getroot(),
+        )
+        for key in MODELS
+    }
+    for key in models:
+        spec = MODELS[key]
+        source = fetch_vendor_file(spec.source_file, spec.source_sha256, cache_dir, source_dir)
+        reports.append(
+            build_model(spec, source, output_dir, urdfs[key], core_limits[spec.urdf_output.rsplit("/", 1)[-1]])
+        )
+    for gripper in GRIPPERS.values():
+        source = fetch_vendor_file(gripper.source_file, gripper.source_sha256, cache_dir, source_dir)
+        reports.append(build_gripper(gripper, source, output_dir, urdfs["m"]))
+    write_core_joint_limits(core_limits, output_dir)
+    for key in models:
+        spec = MODELS[key]
+        urdf = urdfs[key]
+        reports.append(compose_robot_with_grippers(spec, output_dir, urdf))
+        reports.append(compose_robot_with_grippers(spec, output_dir, urdf, actuated_side="right"))
+        if key == "a":
+            reports.append(
+                compose_robot_with_grippers(
+                    spec, output_dir, urdf, actuated_side="right", locked_joints=GEAR_LOCKED_JOINTS
+                )
+            )
+        reports.append(compose_planar_base(spec, output_dir, urdf))
+    if sorted(models) == sorted(MODELS):
+        write_provenance(reports, output_dir)
+    else:
+        print("PROVENANCE.md not rewritten because only a subset of the models was built.")
+    return reports
+
+
+CHECK_FAILURES = ("different", "missing", "not built")
+"""Verdicts of :func:`compare_with_shipped` that make ``--check`` fail."""
+
+PROVENANCE_OUTPUT_LINE = "- Output sha256:"
+"""Lines of PROVENANCE.md that hold output hashes; a USD written by another USD version changes only these."""
+
+
+def _is_build_output(relative: str) -> bool:
+    """Whether a file below the asset directory is one :func:`build_all` writes (the reach bank, for one, is not)."""
+    return relative.endswith(".usd") or relative == "PROVENANCE.md" or relative.startswith("urdf/")
+
+
+def _provenance_hashes_match(provenance: Path) -> bool:
+    """Whether every output hash of a PROVENANCE.md is the SHA-256 of the file next to it that its section names."""
+    named = None
+    for line in provenance.read_text().splitlines():
+        if heading := re.match(r"## `([^`]+)`", line):
+            named = provenance.parent / heading.group(1)
+        elif line.startswith(PROVENANCE_OUTPUT_LINE) and (
+            named is None or not named.is_file() or line != f"{PROVENANCE_OUTPUT_LINE} `{sha256_of(named)}`"
+        ):
+            return False
+    return True
+
+
+def _file_verdict(built: Path, shipped: Path, pin: str | None) -> str:
+    """Verdict of one file that exists in both directories (see :func:`compare_with_shipped`)."""
+    built_sha256, shipped_sha256 = sha256_of(built), sha256_of(shipped)
+    if pin is not None:
+        return "pinned" if built_sha256 == shipped_sha256 == pin else "different"
+    if built_sha256 == shipped_sha256:
+        return "identical"
+    if built.suffix == ".usd":
+        # another USD version may write other crate bytes for the same layer; the text form is canonical. A file
+        # that does not open (None) is different.
+        built_layer, shipped_layer = (Sdf.Layer.OpenAsAnonymous(str(path)) for path in (built, shipped))
+        same = bool(built_layer and shipped_layer) and built_layer.ExportToString() == shipped_layer.ExportToString()
+        return "same content" if same else "different"
+    if built.name == "PROVENANCE.md":
+        # its output hashes follow the USD bytes, so they may differ from the build's; they must still be those of the
+        # shipped files, or the record would vouch for files that are not there
+        built_lines, shipped_lines = (
+            [line for line in path.read_text().splitlines() if not line.startswith(PROVENANCE_OUTPUT_LINE)]
+            for path in (built, shipped)
+        )
+        same = built_lines == shipped_lines and _provenance_hashes_match(shipped)
+        return "same content" if same else "different"
+    return "different"
+
+
+def compare_with_shipped(built_dir: Path, shipped_dir: Path, pins: dict[str, str] | None = None) -> dict[str, str]:
+    """Compare a fresh build with the shipped asset directory, file by file.
+
+    Verdicts:
+
+    * ``identical``: same SHA-256;
+    * ``same content``: a USD layer with the same text form, or PROVENANCE.md equal but for its output hashes, which
+      are those of the shipped files;
+    * ``pinned``: a reference URDF copy whose SHA-256 is its pin in both directories;
+    * ``different``;
+    * ``missing``: built, but not in the shipped directory;
+    * ``not built``: a shipped build output (:func:`_is_build_output`) the build did not write.
+
+    Args:
+        built_dir: Directory of the fresh build.
+        shipped_dir: Directory of the shipped assets.
+        pins: Expected SHA-256 of the reference URDF copies by relative path; default: those of :data:`MODELS`.
+
+    Returns:
+        One verdict per relative file path, sorted by path.
+    """
+    pins = {spec.urdf_output: spec.urdf_sha256 for spec in MODELS.values()} if pins is None else pins
+
+    def relative_files(root: Path) -> set[str]:
+        return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+
+    built = relative_files(built_dir)
+    shipped = {name for name in relative_files(shipped_dir) if _is_build_output(name)}
+    verdicts = {}
+    for name in sorted(built | shipped):
+        if name not in shipped:
+            verdicts[name] = "missing"
+        elif name not in built:
+            verdicts[name] = "not built"
+        else:
+            verdicts[name] = _file_verdict(built_dir / name, shipped_dir / name, pins.get(name))
+    return verdicts
+
+
+def check_shipped(output_dir: Path, cache_dir: Path, source_dir: Path | None) -> int:
+    """Rebuild every model into a temporary directory and compare the result with ``output_dir``.
+
+    Nothing is written below ``output_dir``. The temporary directory is seeded with the reference URDF copies of
+    ``output_dir`` that match their pins, so they are not downloaded again.
+
+    Returns:
+        0 when every file is identical, has the same content or is pinned, else 1.
+    """
+    with tempfile.TemporaryDirectory(prefix="rby1_usd_check_") as temporary:
+        build_dir = Path(temporary)
+        for spec in MODELS.values():
+            shipped_urdf = output_dir / spec.urdf_output
+            if shipped_urdf.is_file() and sha256_of(shipped_urdf) == spec.urdf_sha256:
+                (build_dir / spec.urdf_output).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(shipped_urdf, build_dir / spec.urdf_output)
+        build_all(sorted(MODELS), build_dir, cache_dir, source_dir)
+        verdicts = compare_with_shipped(build_dir, output_dir)
+    print(f"\ncompared with {output_dir} (USD {'.'.join(str(part) for part in Usd.GetVersion())}):")
+    for name, verdict in verdicts.items():
+        print(f"{verdict:<12}  {name}")
+    failed = [name for name, verdict in verdicts.items() if verdict in CHECK_FAILURES]
+    if failed:
+        print(f"FAIL: {len(failed)} of {len(verdicts)} files are not the build script's output.")
+        return 1
+    print(f"PASS: the {len(verdicts)} files are the build script's output.")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Build the requested models, or check the shipped assets with ``--check``."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--models", nargs="+", choices=sorted(MODELS), default=sorted(MODELS), help="Models to build.")
     parser.add_argument("--output_dir", type=Path, default=DEFAULT_OUTPUT_DIR, help="Directory for the built assets.")
@@ -1604,64 +1926,31 @@ def main() -> None:
         action="store_true",
         help="Only compose the planar-base variants from assets built earlier. PROVENANCE.md is not rewritten.",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help=(
+            "Rebuild every model into a temporary directory and compare it with --output_dir instead of writing"
+            " there. Exits with 1 when a file differs, is missing or was not built."
+        ),
+    )
+    args = parser.parse_args(argv)
+
+    if args.check:
+        if args.planar_only or set(args.models) != set(MODELS):
+            parser.error("--check rebuilds every model")
+        return check_shipped(args.output_dir, args.cache_dir, args.source_dir)
 
     if args.planar_only:
         for key in args.models:
             spec = MODELS[key]
             compose_planar_base(spec, args.output_dir, fetch_reference_urdf(spec, args.output_dir))
         print("PROVENANCE.md not rewritten: run a full build to record the planar variants.")
-        return
+        return 0
 
-    reports = []
-    urdfs = {key: fetch_reference_urdf(MODELS[key], args.output_dir) for key in MODELS}
-    core_limits = {
-        MODELS[key].urdf_output.rsplit("/", 1)[-1]: core_joint_limits(
-            ElementTree.parse(urdfs[key]).getroot(),
-            ElementTree.parse(fetch_core_urdf(MODELS[key], args.cache_dir)).getroot(),
-        )
-        for key in MODELS
-    }
-    for key in args.models:
-        spec = MODELS[key]
-        source = fetch_vendor_file(spec.source_file, spec.source_sha256, args.cache_dir, args.source_dir)
-        reports.append(
-            build_model(spec, source, args.output_dir, urdfs[key], core_limits[spec.urdf_output.rsplit("/", 1)[-1]])
-        )
-    # the grippers are shared by both models; their links are the same in both URDFs
-    gripper_links = [
-        {name: urdf_inertials(ElementTree.parse(urdfs[key]).getroot())[name] for name in ("ee_right", "ee_left")}
-        for key in MODELS
-    ]
-    if any(
-        not np.allclose(gripper_links[0][name][2], other[name][2]) or gripper_links[0][name][0] != other[name][0]
-        for other in gripper_links[1:]
-        for name in gripper_links[0]
-    ):
-        raise RuntimeError(
-            "The gripper links differ between the reference URDFs; the shared gripper files cannot follow both."
-        )
-    for gripper in GRIPPERS.values():
-        source = fetch_vendor_file(gripper.source_file, gripper.source_sha256, args.cache_dir, args.source_dir)
-        reports.append(build_gripper(gripper, source, args.output_dir, urdfs["m"]))
-    write_core_joint_limits(core_limits, args.output_dir)
-    for key in args.models:
-        spec = MODELS[key]
-        urdf = urdfs[key]
-        reports.append(compose_robot_with_grippers(spec, args.output_dir, urdf))
-        reports.append(compose_robot_with_grippers(spec, args.output_dir, urdf, actuated_side="right"))
-        if key == "a":
-            reports.append(
-                compose_robot_with_grippers(
-                    spec, args.output_dir, urdf, actuated_side="right", locked_joints=GEAR_LOCKED_JOINTS
-                )
-            )
-        reports.append(compose_planar_base(spec, args.output_dir, urdf))
-    if sorted(args.models) == sorted(MODELS):
-        write_provenance(reports, args.output_dir)
-    else:
-        print("PROVENANCE.md not rewritten because only a subset of the models was built.")
+    build_all(args.models, args.output_dir, args.cache_dir, args.source_dir)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
