@@ -165,7 +165,9 @@ class _RobotState:
         self.velocity = velocity
         self.target_position = target_position
         self.torque = torque if torque is not None else np.zeros_like(position)
-        self.odometry = odometry if odometry is not None else np.eye(3)
+        # a robot without wheel odometry sends states without the attribute, not with an empty one
+        if odometry is not None:
+            self.odometry = odometry
 
 
 class _Model:
@@ -295,6 +297,14 @@ class FakeRobot:
         self.time_since_base_command = math.inf
         self.base_slip = 1.0
         """Test hook: fraction of the commanded base motion that is realized (wheel slip)."""
+        self.stuck_joints = np.zeros(n, dtype=bool)
+        """Test hook: joints (robot order) that keep their position whatever is commanded (blocked by an obstacle)."""
+        self.reported_velocity_offset = np.zeros(n)
+        """Test hook: added to the velocity the published states report (robot order) [rad/s]."""
+        self.report_odometry = True
+        """Test hook: ``False`` publishes states without the odometry attribute, as a robot without wheel odometry."""
+        self.model_error: Exception | None = None
+        """Test hook: raised by :meth:`get_dynamics` and :meth:`get_robot_model`, as when the robot has no model."""
 
         self.parameters = {"joint_position_command.cutoff_frequency": "3", "default.acceleration_limit_scaling": "1"}
         self.stored_parameters = dict(self.parameters)
@@ -322,6 +332,25 @@ class FakeRobot:
         self.manager_state = ControlManagerState.State.MajorFault
         self._stop_motion()
 
+    def publish_state(self) -> None:
+        """Send the current state to the state callback now, e.g. right after :meth:`fault`.
+
+        The periodic states come only every few control periods; a test publishes one itself when the runtime
+        has to see a change before it sends its next command.
+        """
+        if self.state_callback is None:
+            return
+        # under joint impedance control the robot reports the measured position as its target
+        target = np.where(self.impedance, self.position, self.trajectory)
+        state = _RobotState(
+            self.position.copy(),
+            self.velocity + self.reported_velocity_offset,
+            target,
+            self.torque.copy(),
+            self.odometry_matrix() if self.report_odometry else None,
+        )
+        self.state_callback(state, ControlManagerState(self.manager_state, self.control_state))
+
     """
     The part of rby1_sdk.Robot the runtime uses.
     """
@@ -340,7 +369,15 @@ class FakeRobot:
         return _RobotInfo(self.model_instance.robot_joint_names, self.model_name)
 
     def get_dynamics(self, urdf_model=""):
+        if self.model_error is not None:
+            raise self.model_error
         return self._dynamics
+
+    def get_robot_model(self):
+        # reached only after get_dynamics failed; the fake keeps no robot description to fall back on
+        if self.model_error is not None:
+            raise self.model_error
+        raise RuntimeError("The fake robot has no robot description.")
 
     def start_state_update(self, callback, rate):
         self.state_callback = callback
@@ -544,6 +581,8 @@ class FakeRobot:
                 self.control_state = ControlManagerState.ControlState.Idle
         if self.control_state != ControlManagerState.ControlState.Executing and self.impedance.any():
             self._step_impedance(dt)
+        if self.stuck_joints.any():
+            self.position[self.stuck_joints] = previous[self.stuck_joints]
         self.velocity = (self.position - previous) / dt
         self._step_base(dt)
 
@@ -551,12 +590,7 @@ class FakeRobot:
             self.state_time += dt
             if self.state_time >= self.state_period - 1.0e-9:
                 self.state_time -= self.state_period
-                # under joint impedance control the robot reports the measured position as its target
-                target = np.where(self.impedance, self.position, self.trajectory)
-                state = _RobotState(
-                    self.position.copy(), self.velocity.copy(), target, self.torque.copy(), self.odometry_matrix()
-                )
-                self.state_callback(state, ControlManagerState(self.manager_state, self.control_state))
+                self.publish_state()
 
 
 class FakeSdk:

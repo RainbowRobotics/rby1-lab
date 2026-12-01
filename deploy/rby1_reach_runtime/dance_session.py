@@ -269,8 +269,17 @@ class DanceSession:
             raise SafetyViolation("not_finite", "The robot state contains values that are not finite.")
         ratio = np.abs(snapshot.velocity[ids]) / speed_limit
         if ratio.max() > 1.0:
-            name = self.contract.joint_names[int(ratio.argmax())]
-            raise SafetyViolation("joint_speed", f"Joint '{name}' moves at {ratio.max():.2f} of its speed limit.")
+            index = int(ratio.argmax())
+            name = self.contract.joint_names[index]
+            # the multiple of the URDF limit, not of the stop threshold: that is what --joint-speed-factor is set in;
+            # speed_limit is joint_speed_factor times the URDF limit, so no division a zero limit could make raise
+            speed = abs(float(snapshot.velocity[ids[index]]))
+            multiple = float(ratio[index]) * safety.joint_speed_factor
+            raise SafetyViolation(
+                "joint_speed",
+                f"Joint '{name}' moves at {speed:.2f} rad/s, {multiple:.2f} of its URDF limit"
+                f" (stop at {safety.joint_speed_factor:.2f}).",
+            )
         if sends and np.all(np.abs(snapshot.reference[ids]) < 100.0):
             error = np.abs(snapshot.reference[ids] - snapshot.position[ids])
             if error.max() > safety.max_tracking_error:

@@ -432,7 +432,8 @@ def reduced_model(urdf: Path) -> tuple[pin.Model, pin.Model]:
     return full, model
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
+    """The command-line options of the retargeter, with their defaults."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--keypoints", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -648,7 +649,12 @@ def main() -> None:
     parser.add_argument(
         "--base-acceleration", type=float, nargs=3, default=(3.0, 3.0, 12.0), help="Base limits ax ay alpha."
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Retarget with the options ``argv`` (the command line if None) and write the motion; returns the exit code."""
+    args = build_parser().parse_args(argv)
     if args.max_twist is None:
         args.max_twist = 1.57 if args.base_yaw == "fixed" else 0.8
 
@@ -1078,7 +1084,8 @@ def main() -> None:
             "warning: the reference leaves the support triangle by more than the policy is expected to recover"
             f" ({report['support']['min_support_margin_cm']} cm, {report['support']['outside_support_s']} s outside)."
         )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

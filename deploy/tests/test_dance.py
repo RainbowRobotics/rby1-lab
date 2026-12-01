@@ -6,7 +6,6 @@
 """Dance stages against the fake robot: what is streamed (body, head and base), when a dance stops, the odometry."""
 
 import json
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,44 +20,42 @@ from rby1_reach_runtime.dance_session import DanceObservationBuilder, DanceOptio
 
 DEPLOY_DIR = Path(__file__).resolve().parents[1]
 MOTION = DEPLOY_DIR.parent / "src/rby1_lab/assets/data/motions/test_groove.npz"
-URDF_PATH = DEPLOY_DIR.parent / "src/rby1_lab/assets/data/robots/rby1/urdf/rby1_m_v1.2.urdf"
 
 
-@pytest.fixture(scope="module")
-def bundle(tmp_path_factory):
-    if not MOTION.is_file():
-        pytest.skip(f"no test motion: {MOTION}")
-    out = tmp_path_factory.mktemp("bundle") / "dance"
-    subprocess.run(
-        [
-            sys.executable,
-            str(DEPLOY_DIR / "tools/make_playback_bundle.py"),
-            "--motion",
-            str(MOTION),
-            "--output",
-            str(out),
-        ],
-        check=True,
-        capture_output=True,
-    )
-    return out
+# the fixtures live in conftest.py, shared with the other dance test modules; these keep this module's names
+@pytest.fixture()
+def bundle(dance_bundle):
+    return dance_bundle
 
 
-@pytest.fixture(scope="module")
-def dynamics_a():
-    rby1_sdk = pytest.importorskip("rby1_sdk")
-    urdf = DEPLOY_DIR.parent / "src/rby1_lab/assets/data/robots/rby1/urdf/rby1_a_v1.2.urdf"
-    return rby1_sdk.dynamics.Robot_24(rby1_sdk.dynamics.load_robot_from_urdf(str(urdf), "base"))
+@pytest.fixture()
+def dynamics_a(dance_dynamics_a):
+    return dance_dynamics_a
 
 
-@pytest.fixture(scope="module")
-def dynamics():
-    rby1_sdk = pytest.importorskip("rby1_sdk")
-    return rby1_sdk.dynamics.Robot_26(rby1_sdk.dynamics.load_robot_from_urdf(str(URDF_PATH), "base"))
+@pytest.fixture()
+def dynamics(dance_dynamics):
+    return dance_dynamics
 
 
-def make_rig(bundle, dynamics, tmp_path, policy=None, confirm=True, model="M", robot_model=None):
-    """A session on a fake robot of ``model``; ``robot_model`` is what the runtime is told (``--robot-model``)."""
+def make_rig(
+    bundle,
+    dynamics,
+    tmp_path,
+    policy=None,
+    confirm=True,
+    model="M",
+    robot_model=None,
+    joint_offset=None,
+    report=None,
+    before_open=None,
+):
+    """A session on a fake robot of ``model``; ``robot_model`` is what the runtime is told (``--robot-model``).
+
+    ``joint_offset`` ({joint name: rad}) moves the robot away from the bundle's default posture before the run;
+    ``confirm`` answers every question (a bool) or is asked them (a callable); ``report`` receives the session's
+    lines besides ``rig.lines``; ``before_open(robot, sdk)`` changes the fake robot before the session connects.
+    """
     contract = load_dance_contract(bundle)
     clock = FakeClock()
     wheels = ("right_wheel", "left_wheel") if model == "A" else ("wheel_fr", "wheel_fl", "wheel_rr", "wheel_rl")
@@ -73,14 +70,26 @@ def make_rig(bundle, dynamics, tmp_path, policy=None, confirm=True, model="M", r
     start = np.zeros(len(joint_names))
     for name, value in zip(contract.joint_names, contract.default_joint_position, strict=False):
         start[joint_names.index(name)] = value
+    for name, offset in (joint_offset or {}).items():
+        start[joint_names.index(name)] += offset
     robot = FakeRobot(clock, dynamics, start, model_name=model)
-    io = DanceRobotIO(FakeSdk(robot), "fake:50051", contract, now=clock.now, sleep=clock.sleep, robot_model=robot_model)
+    sdk = FakeSdk(robot)
+    io = DanceRobotIO(sdk, "fake:50051", contract, now=clock.now, sleep=clock.sleep, robot_model=robot_model)
     lines = []
+
+    def report_line(line):
+        lines.append(line)
+        if report is not None:
+            report(line)
+
+    ask = confirm if callable(confirm) else lambda question: confirm
     session = DanceSession(
-        io, contract, policy, tmp_path, now=clock.now, sleep=clock.sleep, report=lines.append, confirm=lambda q: confirm
+        io, contract, policy, tmp_path, now=clock.now, sleep=clock.sleep, report=report_line, confirm=ask
     )
+    if before_open is not None:
+        before_open(robot, sdk)
     session.open(200.0)
-    return SimpleNamespace(contract=contract, clock=clock, robot=robot, io=io, session=session, lines=lines)
+    return SimpleNamespace(contract=contract, clock=clock, robot=robot, sdk=sdk, io=io, session=session, lines=lines)
 
 
 def streamed(rig):
@@ -430,9 +439,12 @@ def test_smooth_base_reference_streams_each_steps_velocity_with_an_interpolated_
     assert [run["se2_vx"][5], run["se2_vy"][5], run["se2_wz"][5]] == pytest.approx(first, abs=1e-6)
 
 
-def test_speed_check_uses_the_urdf_limits_not_the_command_limits(bundle, tmp_path):
+def test_contract_carries_urdf_and_command_velocity_limits(bundle, tmp_path):
     import shutil
 
+    from rby1_reach_runtime.contract import ContractError
+
+    # the speed check itself runs in test_dance_stops.py::test_joint_speed_stop_uses_the_urdf_limit
     contract = load_dance_contract(bundle)
     # the playback tool writes both; the arms are commanded at their URDF limit, torso and head at 0.9 of it
     arm = list(contract.joint_names).index("right_arm_0")
@@ -455,5 +467,5 @@ def test_speed_check_uses_the_urdf_limits_not_the_command_limits(bundle, tmp_pat
     def too_fast(control):
         control["velocity_limit"][arm] = 1.2 * control["urdf_velocity_limit"][arm]
 
-    with pytest.raises(Exception, match="exceeds the URDF velocity limits"):
+    with pytest.raises(ContractError, match="exceeds the URDF velocity limits"):
         load_dance_contract(rewritten("too_fast", too_fast))

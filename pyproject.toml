@@ -140,11 +140,13 @@ typeCheckingMode = "basic"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Simulator tests are opt-in: run them with `pytest -m integration`.
-addopts = "-ra -m 'not integration'"
+# Simulator and slow tests are opt-in: run them with `pytest -m integration` or `pytest -m slow`.
+# One -m expression: a second -m flag would replace the first.
+addopts = "-ra -m 'not integration and not slow'"
 markers = [
     "unit: test exercises isolated logic and does not launch the simulator",
     "integration: test drives the simulator/scene/environment end-to-end",
+    "slow: test takes seconds to minutes without the simulator (end-to-end retargeting)",
     "smoke: tests for core installation, task, and RL functionality",
     "kitless: test must pass inside the Kit-less container, which has no Isaac Sim runtime",
 ]

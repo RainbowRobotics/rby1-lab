@@ -8,10 +8,15 @@
 The tests run against a real exported bundle. Set ``RBY1_REACH_BUNDLE`` to choose one; otherwise
 the newest directory under ``bundles/`` is used. Tests that need a bundle are skipped without one,
 and tests that need the robot description are skipped outside the rby1_lab repository.
+
+The dance tests use a playback bundle made from the repository's test motion (``dance_bundle``) and the
+Model M and Model A robot models (``dance_dynamics``, ``dance_dynamics_a``).
 """
 
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +29,8 @@ from rby1_reach_runtime.workspace import Workspace
 
 DEPLOY_DIR = Path(__file__).resolve().parents[1]
 URDF_PATH = DEPLOY_DIR.parent / "src/rby1_lab/assets/data/robots/rby1/urdf/rby1_m_v1.2.urdf"
+URDF_PATH_A = DEPLOY_DIR.parent / "src/rby1_lab/assets/data/robots/rby1/urdf/rby1_a_v1.2.urdf"
+DANCE_MOTION = DEPLOY_DIR.parent / "src/rby1_lab/assets/data/motions/test_groove.npz"
 
 
 def _bundle_mode(path: Path) -> str | None:
@@ -106,3 +113,36 @@ def position_bundle(contract):
     """Skip a test that describes the joint position controller when the bundle under test is an impedance one."""
     if contract.controller != "position":
         pytest.skip("describes the joint position controller; the bundle under test runs the impedance controller")
+
+
+@pytest.fixture(scope="session")
+def dance_bundle(tmp_path_factory) -> Path:
+    """Playback bundle (no policy) of the test motion, made by the tool users run."""
+    if not DANCE_MOTION.is_file():
+        pytest.skip(f"no test motion: {DANCE_MOTION}")
+    out = tmp_path_factory.mktemp("dance_bundle") / "dance"
+    tool = DEPLOY_DIR / "tools/make_playback_bundle.py"
+    subprocess.run(
+        [sys.executable, str(tool), "--motion", str(DANCE_MOTION), "--output", str(out)],
+        check=True,
+        capture_output=True,
+    )
+    return out
+
+
+@pytest.fixture(scope="session")
+def dance_dynamics():
+    """Model M robot model, whole body, in the base frame."""
+    rby1_sdk = pytest.importorskip("rby1_sdk")
+    if not URDF_PATH.is_file():
+        pytest.skip(f"robot description not found: {URDF_PATH}")
+    return rby1_sdk.dynamics.Robot_26(rby1_sdk.dynamics.load_robot_from_urdf(str(URDF_PATH), "base"))
+
+
+@pytest.fixture(scope="session")
+def dance_dynamics_a():
+    """Model A robot model, whole body, in the base frame."""
+    rby1_sdk = pytest.importorskip("rby1_sdk")
+    if not URDF_PATH_A.is_file():
+        pytest.skip(f"robot description not found: {URDF_PATH_A}")
+    return rby1_sdk.dynamics.Robot_24(rby1_sdk.dynamics.load_robot_from_urdf(str(URDF_PATH_A), "base"))
