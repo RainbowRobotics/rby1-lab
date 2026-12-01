@@ -4720,6 +4720,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "isaaclab-dev", extra = ["rsl-rl"] },
+    { name = "osqp" },
 ]
 
 [package.optional-dependencies]
@@ -4823,6 +4824,7 @@ requires-dist = [
     { name = "isaaclab-dev", extras = ["video"], marker = "extra == 'video'", editable = "../IsaacLab" },
     { name = "isaaclab-dev", extras = ["viser"], marker = "extra == 'viser'", editable = "../IsaacLab" },
     { name = "isaaclab-dev", extras = ["wandb"], marker = "extra == 'wandb'", editable = "../IsaacLab" },
+    { name = "osqp", specifier = ">=1.0" },
 ]
 provides-extras = ["all", "dev", "importers", "isaacsim", "leapp", "mimic", "ov", "ovphysx", "ovrtx", "rerun", "rl-games", "rlinf", "rsl-rl", "sb3", "skrl", "teleop", "test", "tetrahedralization", "torchrl", "video", "viser", "wandb"]
 

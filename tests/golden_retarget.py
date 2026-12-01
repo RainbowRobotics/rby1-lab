@@ -8,12 +8,14 @@
 The goldens hold the retargeter's output for fixed inputs, written once from a known code state; a later change that
 is not meant to move the output must reproduce every array bit for bit:
 
-* G1: the 63-75 clip with the crisp_v6 arguments and today's defaults (torque limit on);
+* G1: the 63-75 clip with the crisp_v6 arguments and the IK's torque limit on (``--torque-limit``, the default until
+  2026-12-01);
 * G2: the same with ``--no-torque-limit``;
-* G3: the synthetic dancer of :func:`dancer_keypoints` with the default arguments, run from the keypoint file stored
-  next to the goldens (``G3_keypoints.npz``), so a change of the fixture is not taken for a change of the retargeter;
-* G4: the turning 63-75_rot clip with ``--base-yaw follow --hand-frame joint``: the base-yaw follow path on real data
-  and the only golden whose keypoints carry joint rotations (the synthetic dancer has none).
+* G3: the synthetic dancer of :func:`dancer_keypoints` with the default arguments of then, the IK's torque limit on
+  (``--torque-limit``), run from the keypoint file stored next to the goldens (``G3_keypoints.npz``), so a change of
+  the fixture is not taken for a change of the retargeter;
+* G4: the turning 63-75_rot clip with ``--base-yaw follow --hand-frame joint --torque-limit``: the base-yaw follow
+  path on real data and the only golden whose keypoints carry joint rotations (the synthetic dancer has none).
 
 Every golden also runs with :data:`LEGACY_ARGUMENTS`, the switches that restore the defaults the goldens were made
 with where a later package changed them.
@@ -30,13 +32,14 @@ from (``joint_pos_f64``, ``base_pose_f64``): the motion file keeps float32 only.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import sys
 import tempfile
 import time
 from collections.abc import Iterable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -65,15 +68,25 @@ CRISP_V6_ARGUMENTS = (
 )
 """The arguments of upload_63-77_crisp_v6.npz that differ from the defaults (its metadata ``args``)."""
 
-LEGACY_ARGUMENTS = ("--range-margin-fraction", "0")
+LEGACY_ARGUMENTS = (
+    "--range-margin-fraction",
+    "0",
+    "--no-com-wheels",
+    "--arm-frame",
+    "heading",
+    "--no-torque-shaping",
+)
 """Switches that restore the defaults the goldens were made with, where a later package changed them (retarget-6:
-the joint range margin, 0.05 rad on every joint)."""
+the joint range margin, 0.05 rad on every joint; retarget-2: the arm segments in the dancer's heading frame, the
+default up to crisp_v6; torque shaping: the IK's motion as it is) or the owner may change them (retarget-5:
+--com-wheels, off until the owner decides). The torque limit inside the IK, on by default until the shaping stage
+came, is set by each golden: G2 runs without it."""
 
 GOLDENS = {
-    "G1": (CLIP_63_75, (*CRISP_V6_ARGUMENTS, *LEGACY_ARGUMENTS)),
+    "G1": (CLIP_63_75, (*CRISP_V6_ARGUMENTS, "--torque-limit", *LEGACY_ARGUMENTS)),
     "G2": (CLIP_63_75, (*CRISP_V6_ARGUMENTS, "--no-torque-limit", *LEGACY_ARGUMENTS)),
-    "G3": (None, LEGACY_ARGUMENTS),
-    "G4": (CLIP_63_75_ROT, ("--base-yaw", "follow", "--hand-frame", "joint", *LEGACY_ARGUMENTS)),
+    "G3": (None, ("--torque-limit", *LEGACY_ARGUMENTS)),
+    "G4": (CLIP_63_75_ROT, ("--base-yaw", "follow", "--hand-frame", "joint", "--torque-limit", *LEGACY_ARGUMENTS)),
 }
 """Golden name -> (keypoint file, None for the stored synthetic dancer; arguments besides --keypoints/--output).
 
@@ -84,7 +97,7 @@ the tests reads G3's arguments from here.
 VOLATILE_METADATA = frozenset({"keypoints", "args.keypoints", "args.output"})
 """Metadata entries that name where the files were, not what the retargeter computed (dotted paths)."""
 
-FILE_NAME_METADATA = frozenset({"args.urdf"})
+FILE_NAME_METADATA = frozenset({"args.urdf", "torque_limit.gear_ratings_urdf"})
 """Metadata entries that hold an absolute path inside the checkout: compared by file name only, so a worktree or a
 moved checkout passes (a change of the file's content moves the arrays)."""
 
@@ -181,6 +194,8 @@ class RetargetRun:
     """Every array of the written motion file, plus ``joint_pos_f64`` and ``base_pose_f64``."""
     metadata: dict = field(default_factory=dict)
     seconds: float = 0.0
+    output: str = ""
+    """What the retargeter printed (its report, warnings and notes)."""
 
 
 def _load(path: Path) -> dict[str, np.ndarray]:
@@ -208,15 +223,20 @@ def _recording_write_motion(captured: dict[str, np.ndarray]):
 def run_retarget(argv: Iterable[str], output: Path) -> RetargetRun:
     """Run ``retarget_dance.main`` in this process with ``argv`` plus ``--output output`` and load what it wrote."""
     captured: dict[str, np.ndarray] = {}
+    printed = io.StringIO()
     start = time.perf_counter()
-    with _recording_write_motion(captured):
-        exit_code = retarget_dance.main([*argv, "--output", str(output)])
+    try:
+        with _recording_write_motion(captured), redirect_stdout(printed):
+            exit_code = retarget_dance.main([*argv, "--output", str(output)])
+    finally:
+        # passed on as well: the command line and pytest's capture show it as before
+        sys.stdout.write(printed.getvalue())
     seconds = time.perf_counter() - start
     if not captured:
         raise RuntimeError("retarget_dance did not call its module-level write_motion: update run_retarget")
     arrays = _load(output)
     arrays.update(captured)
-    return RetargetRun(exit_code, arrays, json.loads(str(arrays["metadata"])), seconds)
+    return RetargetRun(exit_code, arrays, json.loads(str(arrays["metadata"])), seconds, printed.getvalue())
 
 
 def golden_keypoints(name: str, directory: Path = GOLDEN_DIR) -> Path:

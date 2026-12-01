@@ -21,6 +21,16 @@ if TYPE_CHECKING:
     from .commands_cfg import MotionPhaseCommandCfg
 
 
+def motion_command(env: ManagerBasedRLEnv, command_name: str) -> MotionPhaseCommand:
+    """The environment's :class:`MotionPhaseCommand` named ``command_name``."""
+    return env.command_manager.get_term(command_name)
+
+
+def wrap_angle(angle: torch.Tensor) -> torch.Tensor:
+    """Angles [rad] wrapped into ``[-pi, pi]``."""
+    return torch.atan2(torch.sin(angle), torch.cos(angle))
+
+
 class MotionPhaseCommand(CommandTerm):
     """Plays a reference motion against the episode clock and exposes what the robot should do next.
 
@@ -92,6 +102,16 @@ class MotionPhaseCommand(CommandTerm):
         return self.time >= self.motion.duration
 
     @property
+    def state_time(self) -> torch.Tensor:
+        """Time in the motion of the measured state between steps [s]: one decision before the command time.
+
+        The command updates after the step's reward and termination terms, which therefore see the state's time as
+        the command time; a script that reads the state after ``env.step`` (or after a reset, where the state is
+        the start state) compares it with the reference at this time. Shape is (num_envs,).
+        """
+        return self.time - self._env.step_dt
+
+    @property
     def base_pose(self) -> torch.Tensor:
         """Measured base pose ``(x, y, yaw)`` from the planar joints. Shape is (num_envs, 3)."""
         return self.robot.data.joint_pos.torch[:, self.base_ids]
@@ -135,13 +155,18 @@ class MotionPhaseCommand(CommandTerm):
         self.start_time[env_ids] = start_time
 
     def reference_at(self, times: torch.Tensor) -> dict[str, torch.Tensor]:
-        """Reference joint positions, joint velocities, base pose and base velocity (spawn frame) at ``times``."""
+        """Reference at ``times`` of any shape ``S``.
+
+        Keys: ``joint_pos`` and ``joint_vel`` (S, J), ``base_pose`` and ``base_vel_w`` (spawn frame) (S, 3), and
+        ``keypoints_b`` (base frame) (S, B, 3).
+        """
         motion = self.motion
         return {
             "joint_pos": motion.sample(motion.joint_pos, times),
             "joint_vel": motion.sample(motion.joint_vel, times),
             "base_pose": motion.sample(motion.base_pose, times),
             "base_vel_w": motion.sample(motion.base_vel_w, times),
+            "keypoints_b": motion.sample(motion.keypoints_b, times),
         }
 
     """

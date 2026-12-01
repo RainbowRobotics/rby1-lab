@@ -5,9 +5,9 @@
 
 """Write a synthetic dance-like motion for developing and testing the dance task and runtime.
 
-It stands in for a retargeted choreography until one exists: from the ready pose the robot sways its
-torso, swings and raises its arms in turn and nods on the beat, while the base drives a figure eight
-and turns. Amplitudes and tempo are parameters, so the same script gives a gentle and a dynamic motion.
+It stands in for a retargeted choreography until one exists: from the dance stance (``motion_io.DANCE_STANCE``)
+the robot sways its torso, swings and raises its arms in turn and nods on the beat, while the base drives a figure
+eight and turns. Amplitudes and tempo are parameters, so the same script gives a gentle and a dynamic motion.
 
 .. code-block:: bash
 
@@ -52,7 +52,7 @@ def make_motion(duration: float, fps: float, bpm: float, amplitude: float, path_
     """Joint positions (T, 22) and base pose (T, 3) of the synthetic motion."""
     t = np.arange(int(round(duration * fps)) + 1) / fps
     beat = 2.0 * np.pi * bpm / 60.0
-    # fade in over two beats and out over two beats, so the motion starts and ends at rest in the ready pose
+    # fade in over two beats and out over two beats, so the motion starts and ends at rest in the dance stance
     envelope = smoothstep(t / (120.0 / bpm)) * smoothstep((duration - t) / (120.0 / bpm))
     q = np.tile([DANCE_STANCE.get(name, 0.0) for name in JOINT_NAMES], (len(t), 1))
     index = {name: i for i, name in enumerate(JOINT_NAMES)}

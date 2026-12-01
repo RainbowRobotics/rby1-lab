@@ -259,6 +259,49 @@ def test_keys_of_later_tools_are_accepted(dance_files, tmp_path):
     assert contract.policy.base_velocity_source == "wheel_velocity"
 
 
+def test_contract_with_training_and_assets_blocks_loads(dance_files, tmp_path):
+    """The provenance an export writes since S7 (scripts/export_dance_policy.py): relative ``checkpoint`` and
+    ``motion.source``, and the ``training`` and ``assets`` blocks; the runtime reads none of it."""
+    before = load_dance_contract(export_shaped_bundle(tmp_path / "before", dance_files))
+    difference = {"key": "scene.robot.actuators.arm_wrist.joint_effort_limit", "trained": 70.0, "now": 36.5}
+
+    def with_provenance(raw):
+        raw["checkpoint"] = "logs/rsl_rl/dance_rby1_m/2026-11-19_16-46-25_upload_63-77_crisp_v15/model_900.pt"
+        raw["motion"]["source"] = "src/rby1_lab/assets/data/motions/upload_63-77_crisp_v6.npz"
+        raw["training"] = {
+            "checkpoint": raw["checkpoint"],
+            "checkpoint_sha256": "0" * 64,
+            "run_created_at": "2026-11-19T07:46:25.323837+00:00",
+            "config_sha256": {"env.yaml": "1" * 64, "agent.yaml": "2" * 64},
+            "motion": raw["motion"]["source"],
+            "motion_sha256": "3" * 64,
+            "motion_source": "run",
+            "config_differences": [],
+            "observation_differences": [],
+            "plant_differences": [difference],
+            "warnings": ["a warning"],
+            "isaaclab": "27.0.4",
+            "rsl_rl": "5.5.1",
+        }
+        raw["assets"] = {
+            "usd": "src/rby1_lab/assets/data/robots/rby1/rby1_m_planar.usd",
+            "usd_sha256": "4" * 64,
+            "usd_layers_sha256": {"src/rby1_lab/assets/data/robots/rby1/rby1_m.usd": "5" * 64},
+            "urdf": "src/rby1_lab/assets/data/robots/rby1/urdf/rby1_m_v1.2.urdf",
+            "urdf_sha256": "6" * 64,
+            "provenance": "src/rby1_lab/assets/data/robots/rby1/PROVENANCE.md",
+            "provenance_sha256": "7" * 64,
+        }
+
+    after = load_dance_contract(rewritten(export_shaped_bundle(tmp_path / "after", dance_files), with_provenance))
+    for name in ("joint_names", "rate", "decision_rate", "minimum_time", "max_target_lead", "target_interpolation"):
+        assert getattr(after, name) == getattr(before, name), name
+    for name in ("default_joint_position", "velocity_limit", "urdf_velocity_limit", "acceleration_limit"):
+        np.testing.assert_array_equal(getattr(after, name), getattr(before, name), err_msg=name)
+    assert after.policy.observation_terms == before.policy.observation_terms
+    assert after.raw["training"]["plant_differences"] == [difference]
+
+
 def test_nan_torque_limit_is_refused(dance_files, tmp_path):
     limits = [100.0] * 22
     limits[4] = math.nan

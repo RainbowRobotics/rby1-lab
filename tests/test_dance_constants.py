@@ -373,17 +373,17 @@ def test_playback_tool_matches_the_dance_task(monkeypatch):
     for key in se2_settings:
         assert se2[key] == pytest.approx(getattr(base, key)), key
 
-    # the hold times are the runtime's, not the task's: the policy exporter writes them as literals
+    # the hold times are the runtime's, not the task's: the policy exporter keeps them as module constants
     exporter = ast.parse((DEPLOY_DIR.parent / "scripts" / "export_dance_policy.py").read_text())
-    literals = {
-        key.value: value.value
-        for node in ast.walk(exporter)
-        if isinstance(node, ast.Dict)
-        for key, value in zip(node.keys, node.values, strict=True)
-        if isinstance(key, ast.Constant) and isinstance(value, ast.Constant)
+    constants = {
+        target.id: node.value.value
+        for node in exporter.body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+        for target in node.targets
+        if isinstance(target, ast.Name)
     }
-    assert control["control_hold_time"] == literals["control_hold_time"]
-    assert se2["hold_time"] == literals["hold_time"]
+    assert control["control_hold_time"] == constants["CONTROL_HOLD_TIME"]
+    assert se2["hold_time"] == constants["SE2_HOLD_TIME"]
 
     # a setting added to the tool without a counterpart here would go unchecked
     compared = {"rate", "decision_rate", "joint_names", "control_hold_time", "se2"}
@@ -501,3 +501,74 @@ def test_gravity_is_the_task_gravity():
     link, _ = limit.torques(q, np.zeros(model.nv), np.zeros(model.nv))
     gravity = pin.computeGeneralizedGravity(model, model.createData(), q)[limit.v_index]
     np.testing.assert_allclose(link, gravity, atol=1e-9)
+
+
+@pytest.mark.unit
+def test_runtime_stop_lines_match_the_task_terminations(monkeypatch):
+    monkeypatch.syspath_prepend(str(DEPLOY_DIR))
+    from rby1_reach_runtime.dance_session import DanceSafetyConfig
+
+    safety = DanceSafetyConfig()
+    terminations = RBY1MDanceEnvCfg().terminations
+    # the policy learns to keep the links apart down to the distance at which the runtime stops the robot
+    assert safety.min_link_distance == dance_env_cfg.SELF_COLLISION_TERMINATION
+    assert terminations.self_collision.params["min_distance"] == dance_env_cfg.SELF_COLLISION_TERMINATION
+    # training ends where the robot's controller faults; the runtime stops cleanly before it gets there
+    fault = terminations.controller_tracking_error.params["max_error"]
+    assert fault == pytest.approx(0.2)
+    assert 0.0 < safety.max_tracking_error < fault
+
+
+@pytest.mark.unit
+def test_command_velocity_limits_stay_within_the_urdf_limits():
+    # the runtime refuses a bundle that commands a joint faster than its URDF limit (dance_contract.py)
+    names = _dance_joint_names()
+    commanded = _per_joint(dance_env_cfg.VELOCITY_LIMIT, names)
+    urdf = _per_joint(dance_env_cfg.URDF_VELOCITY_LIMIT, names)
+    assert {name: (commanded[name], urdf[name]) for name in names if commanded[name] > urdf[name]} == {}
+
+
+@pytest.mark.unit
+def test_runtime_wheel_limit_fallbacks_match_the_urdf(monkeypatch):
+    from motion_io import MECANUM_LX_LY, MECANUM_RADIUS
+
+    monkeypatch.syspath_prepend(str(DEPLOY_DIR))
+    from rby1_reach_runtime.dance_session import limit_wheel_speed
+
+    # a bundle that gives a wheel speed limit without the base's dimensions is limited with the URDF's <mobile>
+    # values (tied to motion_io in test_urdf_figures_match_the_tables)
+    limit = {"wheel_speed_limit": dance_env_cfg.WHEEL_SPEED_LIMIT}
+    explicit = {**limit, "mecanum_lever": MECANUM_LX_LY, "wheel_radius": MECANUM_RADIUS}
+    # a translation alone depends on the wheel radius only, a turn on the lever as well
+    for se2 in (np.array([1.2, 0.6, 0.0]), np.array([0.1, 0.0, 6.0])):
+        scaled = limit_wheel_speed(se2, limit)
+        assert not np.allclose(scaled, se2), "the sample must reach the limit"
+        np.testing.assert_allclose(scaled, limit_wheel_speed(se2, explicit), rtol=1e-12)
+
+
+@pytest.mark.unit
+def test_support_carriers_are_the_planar_chain_of_the_asset_builder():
+    from rby1_lab.tasks.dance.mdp.support_reaction import SUPPORT_CARRIER_BODIES
+
+    # the zero-moment point leaves out exactly the bodies the builder adds under the base (1 kg each, as the
+    # task's docstrings say); a renamed or added carrier would otherwise be refused only once Isaac Sim runs
+    builder = sys.modules.get("build_rby1_usd")
+    if builder is None:
+        spec = importlib.util.spec_from_file_location("build_rby1_usd", PROJECT_ROOT / "tools/assets/build_rby1_usd.py")
+        builder = importlib.util.module_from_spec(spec)
+        # its dataclasses look the module up while it runs, as tests/test_assets.py loads it
+        sys.modules["build_rby1_usd"] = builder
+        spec.loader.exec_module(builder)
+    assert (builder.PLANAR_ROOT_LINK, *builder.PLANAR_DUMMY_BODIES) == SUPPORT_CARRIER_BODIES
+    assert builder.PLANAR_DUMMY_MASS == 1.0
+
+
+@pytest.mark.unit
+def test_retarget_clearance_warning_and_reference_gate_share_the_tolerance(monkeypatch):
+    import motion_io
+
+    # the tool puts deploy/ on sys.path when it loads: restored after the test
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    # the retargeter warns below --min-distance less this, check_motion_clearance gates a reference there: one value
+    clearance_tool = _load_by_path(DEPLOY_DIR / "tools" / "check_motion_clearance.py")
+    assert motion_io.CLEARANCE_TOLERANCE == clearance_tool.BARRIER_TOLERANCE

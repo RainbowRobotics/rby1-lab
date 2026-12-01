@@ -19,6 +19,8 @@ authors = [
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "isaaclab-dev[rsl-rl]",
+    # the dance retargeter's torque shaping stage (tools/dance/torque_shaping.py); before, only isaacsim-core pulled it
+    "osqp>=1.0",
 ]
 
 [project.entry-points."isaaclab.tasks"]

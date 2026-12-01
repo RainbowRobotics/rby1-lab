@@ -191,10 +191,79 @@ def test_dance_outcomes_are_documented():
 
 
 def test_evaluation_and_export_name_the_motion():
-    # without the override the scripts use the task's default motion, not the one the checkpoint learned
-    override = "env.commands.motion.motion_file="
+    # the scripts run the motion the checkpoint learned; another one, or other control settings, stop them
+    override, escape = "env.commands.motion.motion_file=", "--allow-config-mismatch"
     rows = [line for line in PIPELINE.read_text(encoding="utf-8").splitlines() if re.match(r"\| (8|9)\. ", line)]
-    assert len(rows) == 2 and all(override in row for row in rows)
+    assert len(rows) == 2 and override in rows[0] and escape in rows[0]
+    # a report belongs to a bundle when these agree
+    assert all(key in rows[1] for key in ("checkpoint_sha256", "motion_sha256", "assets.usd_sha256"))
     for script in ("evaluate_dance.py", "export_dance_policy.py"):
         docstring = ast.get_docstring(ast.parse((PROJECT_ROOT / "scripts" / script).read_text(encoding="utf-8")))
-        assert override in docstring and "test_groove_stance.npz" in docstring, script
+        assert override in docstring and escape in docstring and "test_groove_stance.npz" in docstring, script
+
+
+TORQUE_TABLE = ("<!-- torque-table:begin -->", "<!-- torque-table:end -->")
+TORQUE_COLUMNS = ("URDF effort", "repeated rating", "current limit", "drive torque", "dance sim effort")
+"""Numeric columns of the torque table in ``docs/dance_pipeline.md``, after the group and member columns."""
+
+
+def torque_table() -> dict[str, list[str]]:
+    """Rows of the torque table between its markers, by drive group: the cells after the group cell."""
+    text = PIPELINE.read_text(encoding="utf-8")
+    start, end = (text.index(marker) for marker in TORQUE_TABLE)
+    rows = {}
+    for line in text[start:end].splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        match = re.fullmatch(r"`(\w+)`", cells[0])
+        if match:
+            assert match.group(1) not in rows, f"torque table: group {match.group(1)} has two rows"
+            rows[match.group(1)] = cells[1:]
+    return rows
+
+
+def test_documented_torque_table_matches_the_code():
+    import sys
+
+    sys.path.insert(0, str(PROJECT_ROOT / "tools" / "dance"))
+    import motion_io
+    import retarget_dance
+
+    from rby1_lab.assets import rby1_drive_data
+    from rby1_lab.assets.robots import RBY1_M_PLANAR_DANCE_CFG
+
+    rows = torque_table()
+    assert set(rows) == set(rby1_drive_data.DRIVE_GROUPS), "the torque table needs one row per drive group"
+    for group, cells in rows.items():
+        documented = [float(cell) for cell in cells[1 : 1 + len(TORQUE_COLUMNS)]]
+        members = [name for name in motion_io.JOINT_NAMES if rby1_drive_data.drive_group(name) == group]
+        for name in members:
+            code = (
+                motion_io.torque_limit(name),
+                motion_io.repeated_peak_torque(name),
+                rby1_drive_data.CURRENT_LIMIT_A[group],
+                motion_io.drive_peak_torque(name),
+                RBY1_M_PLANAR_DANCE_CFG.actuators[group].joint_effort_limit,
+            )
+            for column, value, expected in zip(TORQUE_COLUMNS, documented, code, strict=True):
+                assert value == pytest.approx(expected), (
+                    f"torque table {group} ({name}) {column}: {value} != {expected}"
+                )
+    # the defaults the section states: shaping on, the IK's limit off, one margin for both and the verdict
+    section_text = section(PIPELINE.read_text(encoding="utf-8"), "### 토크 한계 두 가지")
+    defaults = retarget_dance.build_parser().parse_args(["--keypoints", "k", "--output", "o"])
+    assert defaults.torque_shaping and not defaults.torque_limit
+    assert defaults.torque_margin == motion_io.TORQUE_MARGIN == 0.15
+    for text in ("`--torque-shaping`(기본 켬)", "`--torque-limit`(기본 끔)", "`--torque-margin 0.15`"):
+        assert text in section_text, f"the torque section must say {text}"
+    # and the shaping stage's stop rules
+    import torque_shaping
+
+    settings = torque_shaping.ShapingSettings()
+    rules = (
+        f"최대 {settings.max_iterations}회",
+        f"{settings.stall_programs}회 동안 최고비가 {settings.stall_improvement:g} 넘게 내려가지 않음",
+        f"시간 예산 {settings.max_seconds:g} s",
+        f"[0, {1.0 - settings.pad:g})",
+    )
+    for text in rules:
+        assert text in section_text, f"the torque section must say {text}"

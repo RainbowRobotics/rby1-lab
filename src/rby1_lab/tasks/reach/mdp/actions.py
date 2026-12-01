@@ -168,6 +168,56 @@ class ReferenceJointPositionAction(JointPositionAction):
         """The velocity of the generated trajectory. Shape is (num_envs, action_dim)."""
         return self._ref_vel
 
+    @property
+    def joint_names(self) -> list[str]:
+        """Names of the commanded joints, in action order."""
+        return list(self._joint_names)
+
+    @property
+    def joint_ids(self) -> torch.Tensor | slice:
+        """Indices of the commanded joints in the articulation, in action order.
+
+        ``slice(None)`` when the term commands every joint of the articulation in its order; either form indexes
+        the articulation's joint tensors. The term's own index tensor: do not modify it.
+        """
+        return self._joint_ids
+
+    @property
+    def velocity_limit(self) -> torch.Tensor:
+        """Velocity limit of the generator per commanded joint [rad/s]. Shape is (action_dim,).
+
+        A view of the term's own tensor (one value may serve all joints), not a copy, since terms read it on every
+        step: do not modify it.
+        """
+        return self._velocity_limit.expand(self.action_dim)
+
+    @property
+    def acceleration_limit(self) -> torch.Tensor:
+        """Acceleration limit of the generator per commanded joint [rad/s^2]. Shape is (action_dim,).
+
+        A view of the term's own tensor (one value may serve all joints), not a copy, since terms read it on every
+        step: do not modify it.
+        """
+        return self._acceleration_limit.expand(self.action_dim)
+
+    @property
+    def position_limits(self) -> torch.Tensor:
+        """Soft joint limits ``(lower, upper)`` the commanded positions are clipped to [rad].
+
+        Shape is (num_envs, action_dim, 2). The term's own tensor: do not modify it.
+        """
+        return self._limits
+
+    @property
+    def measured_joint_pos(self) -> torch.Tensor:
+        """Measured positions of the commanded joints [rad]. Shape is (num_envs, action_dim)."""
+        return self._asset.data.joint_pos.torch[:, self._joint_ids]
+
+    @property
+    def measured_joint_vel(self) -> torch.Tensor:
+        """Measured velocities of the commanded joints [rad/s]. Shape is (num_envs, action_dim)."""
+        return self._asset.data.joint_vel.torch[:, self._joint_ids]
+
     """
     Operations.
     """

@@ -8,6 +8,11 @@
 urdfdom cannot parse ``<capsule>``, so Pinocchio's URDF loader drops the robot's collision shapes. They
 are the shapes the robot's own model (rby1-sdk) uses for its self-collision check, so they are read here
 and built as Coal capsules on the frames of their links.
+
+What the shapes cover (Model M v1.2): 17 capsules on torso_0-2, torso_4-5 and arm_0-5 of each arm. The
+``link_*_arm_5`` capsule (radius 7.5 cm, on the arm_6 axis) holds arm_6 and the closed gripper, which have none of
+their own. The head, the base and torso_3 have no capsule: nothing keeps an arm off them
+(:func:`links_without_capsule`).
 """
 
 from __future__ import annotations
@@ -20,19 +25,44 @@ import numpy as np
 import pinocchio as pin
 from scipy.spatial.transform import Rotation
 
-MOVING_PREFIXES = ("link_right_arm_", "link_left_arm_", "link_head_")
-"""Links whose collisions with the rest of the robot are avoided (the torso does not touch itself)."""
+ARM_PREFIXES = ("link_right_arm_", "link_left_arm_")
+"""The links of each arm: a model without a capsule on either arm leaves that arm unprotected."""
+
+MOVING_PREFIXES = (*ARM_PREFIXES, "link_head_")
+"""Links whose capsules are paired with the rest of the robot (the torso does not touch itself). The URDF has no capsule
+on the head links, so the head prefix makes no pair today: it is here for a head shape."""
+
+
+def _capsule_collisions(link: ElementTree.Element) -> list[ElementTree.Element]:
+    """The ``<collision>`` elements of a URDF link whose geometry is a capsule."""
+    return [c for c in link.findall("collision") if c.find("geometry/capsule") is not None]
+
+
+def links_without_capsule(urdf: Path, prefixes: tuple[str, ...] = MOVING_PREFIXES) -> list[str]:
+    """Links of the URDF whose names start with one of ``prefixes`` and that have no capsule, sorted by name.
+
+    These links are not kept clear by the self-collision barrier unless another capsule holds them: on Model M v1.2
+    ``link_*_arm_6`` lies inside the ``link_*_arm_5`` capsule, the head links inside none.
+    """
+    root = ElementTree.parse(urdf).getroot()
+    return sorted(
+        link.get("name")
+        for link in root.findall("link")
+        if link.get("name", "").startswith(prefixes) and not _capsule_collisions(link)
+    )
 
 
 def build_collision_model(model: pin.Model, urdf: Path) -> tuple[pin.GeometryModel, list[str]]:
     """Capsules of the URDF on the frames of ``model``, and pairs between moving links and the others.
 
     Pairs of links that share a joint are skipped, as in the robot's check.
+
+    Raises:
+        ValueError: An arm has no capsule on any of its links in ``model``: the barrier could not keep it clear.
     """
     geometry = pin.GeometryModel()
     root = ElementTree.parse(urdf).getroot()
     parent_of = {j.find("child").get("link"): j.find("parent").get("link") for j in root.findall("joint")}
-    links = []
     for link in root.findall("link"):
         name = link.get("name")
         if not model.existFrame(name):
@@ -50,8 +80,14 @@ def build_collision_model(model: pin.Model, urdf: Path) -> tuple[pin.GeometryMod
             shape = coal.Capsule(float(capsule.get("radius")), float(capsule.get("length")))
             placement = frame.placement * local
             geometry.addGeometryObject(pin.GeometryObject(f"{name}_{k}", frame.parentJoint, frame_id, placement, shape))
-            links.append(name)
     names = [g.name.rsplit("_", 1)[0] for g in geometry.geometryObjects]
+    # before the first frame: without shapes an arm would pass through the torso unnoticed
+    bare = [prefix for prefix in ARM_PREFIXES if not any(name.startswith(prefix) for name in names)]
+    if bare:
+        raise ValueError(
+            f"{urdf} has no <capsule> collision on the {' and '.join(bare)} links: the self-collision barrier cannot"
+            f" keep {'that arm' if len(bare) == 1 else 'the arms'} clear"
+        )
     pairs = []
     for i, a in enumerate(names):
         for j in range(i + 1, len(names)):

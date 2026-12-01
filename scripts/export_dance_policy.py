@@ -7,19 +7,29 @@
 
 The bundle holds ``contract.json`` (schema 4), the reference motion, the network as NumPy weights and
 ONNX, and a trace of one deterministic episode. Before the bundle is written the script checks that
-the exported network reproduces the rsl_rl actions of the trace and that the runtime's observation
+both exported backends reproduce the rsl_rl actions of the trace and that the runtime's observation
 builder reproduces the simulation's observations from the robot state the runtime has (joint
 targets, odometry and its finite-difference velocity are replaced by the simulation's base state).
+A NaN anywhere fails these checks, and so does a task that decides at another rate than 10 Hz, streams
+joints and base at different rates or clips actions: the runtime does neither.
 
-Name the motion the checkpoint was trained on with ``env.commands.motion.motion_file=<absolute path of the npz>``:
-without it the bundle gets the task's default, the synthetic ``test_groove_stance.npz``, and the parity checks
-still pass. The contract's ``motion.source`` names the file that was used.
+Before the simulation starts, the checkpoint is checked against the configuration its run recorded
+(``params/env.yaml``, ``params/agent.yaml``; :func:`rby1_lab.tasks.dance.rollout.require_training_config`).
+Without a motion override the bundle gets the motion the checkpoint was trained on; an override
+(``env.commands.motion.motion_file=<npz>``) must have the same content. Other control, action or
+observation-term settings than training stop the export, naming the keys; ``--allow-config-mismatch
+KEY,KEY`` (or ``all``) exports anyway. Differences of the simulation (drives, USD, physics) and of
+observation parameters are printed and kept in the contract's ``training`` block, which also holds the checkpoint's
+and the configuration files' sha256; the ``assets`` block holds those of the robot's USD layers, its
+URDF and their provenance notes. ``checkpoint`` and ``motion.source`` are paths relative to the project.
+A checkpoint copied out of its run (no ``params/env.yaml`` next to it) needs a named motion and
+``--allow-config-mismatch run_config``: the task's default, the synthetic ``test_groove_stance.npz``, would
+otherwise be bundled.
 
 .. code-block:: bash
 
     uv run --extra isaacsim python scripts/export_dance_policy.py \
-        --checkpoint logs/rsl_rl/dance_rby1_m/<run>/model_799.pt \
-        env.commands.motion.motion_file=<absolute path of the npz>
+        --checkpoint logs/rsl_rl/dance_rby1_m/<run>/model_900.pt
 """
 
 import argparse
@@ -34,6 +44,14 @@ parser.add_argument(
 )
 parser.add_argument("--trace_steps", type=int, default=100, help="Decisions recorded in the trace.")
 parser.add_argument("--overwrite", action="store_true")
+parser.add_argument(
+    "--allow-config-mismatch",
+    "--allow_config_mismatch",
+    dest="allow_config_mismatch",
+    default="",
+    metavar="KEYS",
+    help="Export although these settings (comma-separated keys, or 'all') differ from the checkpoint's training run.",
+)
 add_launcher_args(parser)
 args_cli, overrides = parser.parse_known_args()
 
@@ -59,7 +77,20 @@ from isaaclab_rl.rsl_rl import (  # noqa: E402
 from isaaclab_tasks.utils import resolve_task_config  # noqa: E402
 
 import rby1_lab.tasks  # noqa: F401, E402
-from rby1_lab.policy_export import fold_normalization, write_onnx  # noqa: E402
+from rby1_lab.policy_export import (  # noqa: E402
+    fold_normalization,
+    max_abs_error,
+    require_parity,
+    require_runtime_rates,
+    write_onnx,
+)
+from rby1_lab.tasks.dance.mdp.capsules import DEFAULT_URDF  # noqa: E402
+from rby1_lab.tasks.dance.rollout import (  # noqa: E402
+    asset_record,
+    prepare_rollout_cfg,
+    project_path,
+    require_training_config,
+)
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_DIR / "deploy"))
@@ -70,18 +101,38 @@ from rby1_reach_runtime.policy import NumpyPolicy, OnnxPolicy  # noqa: E402
 
 RUNTIME_TERMS = ("phase", "reference_joints", "base_pose_error", "base_velocity", "reference_base_velocity", "actions")
 
+CONTROL_HOLD_TIME = 1.0
+"""``control.control_hold_time`` [s], the hold time of the joint commands' SDK command header (``dance_io.py``): a
+setting of the robot's command stream that the task does not simulate."""
+
+SE2_HOLD_TIME = 0.3
+"""``control.se2.hold_time`` [s], the hold time of the base commands' SDK command header (``dance_io.py``): a setting of
+the robot's command stream that the task does not simulate."""
+
 
 def main() -> None:
     env_cfg, agent_cfg = resolve_task_config(
         args_cli.task, "rsl_rl_cfg_entry_point", play_mode=True, overrides=overrides
     )
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
-    env_cfg.scene.num_envs = 1
-    env_cfg.observations.policy.enable_corruption = False
-    env_cfg.observations.policy.base_pose_error.params["drift_std"] = 0.0
-    env_cfg.events.reset_to_reference.params.update({"random_start": False, "joint_position_noise": 0.0})
-    env_cfg.episode_length_s = 1.0e4
     checkpoint = Path(args_cli.checkpoint).resolve()
+    # on the configuration as the command line left it; it also selects the run's motion
+    training = require_training_config(
+        checkpoint, env_cfg, agent_cfg, overrides=overrides, allow=args_cli.allow_config_mismatch
+    )
+    # from the configuration, so that a task the runtime cannot run fails before the simulator starts
+    jcfg, bcfg = env_cfg.actions.joints, env_cfg.actions.base
+    clips = {
+        "agent clip_actions": agent_cfg.clip_actions,
+        "actions.joints.clip": jcfg.clip,
+        "actions.base.clip": bcfg.clip,
+    }
+    if clipped := [name for name, clip in clips.items() if clip is not None]:
+        raise RuntimeError(f"The runtime does not clip actions; the task clips with {', '.join(clipped)}.")
+    require_runtime_rates(env_cfg.sim.dt * env_cfg.decimation, jcfg.stream_rate, bcfg.stream_rate)
+    env_cfg.scene.num_envs = 1
+    prepare_rollout_cfg(env_cfg, agent_cfg, whole_motion=False)
+    env_cfg.observations.policy.base_pose_error.params["drift_std"] = 0.0
     output = Path(
         args_cli.output or PROJECT_DIR / "deploy" / "bundles" / f"dance_{checkpoint.parent.name}_{checkpoint.stem}"
     )
@@ -89,6 +140,8 @@ def main() -> None:
         raise FileExistsError(f"{output} exists; pass --overwrite.")
 
     with launch_simulation(env_cfg, args_cli):
+        # USD once Kit runs, which brings its own pxr; before the trace, so that a failure costs no rollout
+        assets = asset_record(env_cfg, DEFAULT_URDF)
         env = RslRlVecEnvWrapper(gym.make(args_cli.task, cfg=env_cfg), clip_actions=agent_cfg.clip_actions)
         runner = create_rsl_rl_runner(env, agent_cfg)
         runner.load(str(checkpoint))
@@ -100,14 +153,13 @@ def main() -> None:
         sizes = [math.prod(shape) for shape in base_env.observation_manager.group_obs_term_dim["policy"]]
         if tuple(base_env.action_manager.active_terms) != ("joints", "base"):
             raise RuntimeError("The runtime expects the action terms ('joints', 'base').")
-        if agent_cfg.clip_actions is not None:
-            raise RuntimeError("The runtime does not clip actions.")
         command = base_env.command_manager.get_term("motion")
         joints = base_env.action_manager.get_term("joints")
         base = base_env.action_manager.get_term("base")
+        jcfg, bcfg = joints.cfg, base.cfg
         robot = command.robot
-        if base_env.step_dt * 10.0 - 1.0 > 1e-6:
-            raise RuntimeError("The runtime decides at 10 Hz.")
+        # the decision period the environment really has
+        require_runtime_rates(base_env.step_dt, jcfg.stream_rate, bcfg.stream_rate)
 
         # -- trace of one deterministic episode with the rsl_rl policy
         trace = {
@@ -134,16 +186,15 @@ def main() -> None:
         normalizer = getattr(policy, "obs_normalizer", None)
         eps = float(getattr(normalizer, "eps", 0.0))
         weights, biases = fold_normalization(state_dict, eps, env.num_actions)
-        joint_names = list(joints._joint_names)
-        default = robot.data.default_joint_pos.torch[0, joints._joint_ids].cpu().numpy()
-        velocity = joints._velocity_limit.expand(len(joint_names)).cpu().numpy()
+        joint_names = joints.joint_names
+        default = robot.data.default_joint_pos.torch[0, joints.joint_ids].cpu().numpy()
+        velocity = joints.velocity_limit.cpu().numpy()
         import isaaclab.utils.string as string_utils
 
         from rby1_lab.tasks.dance.config.rby1.dance_env_cfg import URDF_VELOCITY_LIMIT
 
         urdf_velocity = np.asarray(string_utils.resolve_matching_names_values(URDF_VELOCITY_LIMIT, joint_names)[2])
-        acceleration = joints._acceleration_limit.expand(len(joint_names)).cpu().numpy()
-        jcfg, bcfg = joints.cfg, base.cfg
+        acceleration = joints.acceleration_limit.cpu().numpy()
         if not isinstance(jcfg.scale, float):
             raise RuntimeError("The runtime expects one joint action scale.")
 
@@ -160,9 +211,9 @@ def main() -> None:
             "schema_version": 4,
             "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "task": args_cli.task,
-            "checkpoint": str(checkpoint),
+            "checkpoint": project_path(checkpoint),
             "robot": {"model": "m"},
-            "motion": {"file": "motion.npz", "source": str(command.motion.path)},
+            "motion": {"file": "motion.npz", "source": project_path(command.motion.path)},
             "control": {
                 "rate": float(jcfg.stream_rate),
                 "decision_rate": 1.0 / base_env.step_dt,
@@ -173,14 +224,14 @@ def main() -> None:
                 "acceleration_limit": acceleration.round(6).tolist(),
                 "minimum_time": jcfg.minimum_time,
                 "cutoff_frequency": jcfg.cutoff_frequency,
-                "control_hold_time": 1.0,
+                "control_hold_time": CONTROL_HOLD_TIME,
                 "max_target_lead": jcfg.max_target_lead,
                 "target_interpolation": "smooth" if getattr(jcfg, "smooth_targets", False) else "hold",
                 "se2": {
                     "velocity_limit": list(bcfg.velocity_limit),
                     "acceleration_limit": list(bcfg.acceleration_limit),
                     "minimum_time": bcfg.minimum_time,
-                    "hold_time": 0.3,
+                    "hold_time": SE2_HOLD_TIME,
                     "reference_interpolation": "smooth" if getattr(bcfg, "smooth_reference", False) else "hold",
                     "wheel_speed_limit": bcfg.wheel_speed_limit,
                     "wheel_radius": bcfg.wheel_radius,
@@ -197,6 +248,8 @@ def main() -> None:
                 "action": {"joint_scale": jcfg.scale, "base_scale": list(bcfg.scale)},
             },
             "sha256": {name: hashlib.sha256((staging / name).read_bytes()).hexdigest() for name in files},
+            "training": training,
+            "assets": assets,
         }
         (staging / "contract.json").write_text(json.dumps(contract, indent=2) + "\n")
 
@@ -207,19 +260,22 @@ def main() -> None:
             ("numpy", NumpyPolicy(staging / "policy.npz")),
             ("onnxruntime", OnnxPolicy(staging / "policy.onnx")),
         ):
-            error = max(
-                float(np.abs(backend(o) - a).max()) for o, a in zip(trace["observation"], trace["action"], strict=False)
-            )
-            parity[f"{name}_action_max_error"] = error
+            # both backends return one reused buffer: copy each row before the next call
+            exported = np.stack([backend(o).copy() for o in trace["observation"]])
+            parity[f"{name}_action_max_error"] = max_abs_error(exported, trace["action"])
         builder = DanceObservationBuilder(loaded, loaded.load_motion())
-        obs_error = 0.0
-        for k in range(len(trace["observation"])):
-            last = trace["action"][k - 1] if k > 0 else np.zeros(env.num_actions)
-            built = builder.build(
-                float(trace["time"][k]), trace["base_pose"][k].astype(np.float64), trace["base_velocity_b"][k], last
-            )
-            obs_error = max(obs_error, float(np.abs(built - trace["observation"][k]).max()))
-        parity["observation_max_error"] = obs_error
+        built = np.stack(
+            [
+                builder.build(
+                    float(trace["time"][k]),
+                    trace["base_pose"][k].astype(np.float64),
+                    trace["base_velocity_b"][k],
+                    trace["action"][k - 1] if k > 0 else np.zeros(env.num_actions),
+                ).copy()
+                for k in range(len(trace["observation"]))
+            ]
+        )
+        parity["observation_max_error"] = max_abs_error(built, trace["observation"])
         # the runtime must stream targets and base commands the way the environment did
         interpolation = {
             "target_interpolation": "smooth" if getattr(jcfg, "smooth_targets", False) else "hold",
@@ -232,8 +288,7 @@ def main() -> None:
                 )
         parity.update(interpolation)
         print(json.dumps(parity, indent=1))
-        if parity["numpy_action_max_error"] > 1e-4 or parity["observation_max_error"] > 1e-3:
-            raise RuntimeError(f"Parity check failed: {parity}")
+        require_parity(parity)
         contract["parity"] = parity
         (staging / "contract.json").write_text(json.dumps(contract, indent=2) + "\n")
         shutil.rmtree(output, ignore_errors=True)

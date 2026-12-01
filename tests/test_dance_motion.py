@@ -467,6 +467,62 @@ def test_base_link_inertial_comes_from_the_urdf():
 
 
 @pytest.mark.unit
+def test_fixed_part_holds_the_base_and_the_wheels():
+    import pinocchio as pin
+    from motion_io import DEFAULT_URDF, JOINT_NAMES, base_inertial, fixed_part_inertial, load_floating_model
+    from retarget_dance import reduced_model
+
+    full, model = reduced_model(DEFAULT_URDF)
+    mass, com = fixed_part_inertial(model)
+    base_mass, base_com = base_inertial()
+    wheels = [full.inertias[full.getJointId(name)].mass for name in ("wheel_fr", "wheel_fl", "wheel_rr", "wheel_rl")]
+    # the retargeter's model locks the wheels onto the base link: 89.660 kg and four wheels of 2.544 kg
+    assert mass == pytest.approx(base_mass + sum(wheels), abs=1e-9) and mass == pytest.approx(99.837, abs=1e-3)
+    assert com[0] == pytest.approx(-0.0484, abs=1e-4)
+    # in the model with the wheels as joints the root holds the base link alone
+    full_mass, full_com = fixed_part_inertial(full)
+    assert full_mass == pytest.approx(base_mass, abs=1e-9)
+    np.testing.assert_allclose(full_com, base_com, atol=1e-12)
+    # the upper body (Pinocchio's center of mass leaves the root out) plus the fixed part is the free-base model's
+    q = pin.neutral(model)
+    q[[model.joints[model.getJointId(name)].idx_q for name in JOINT_NAMES]] = _stance(1)[0]
+    upper_mass = pin.computeTotalMass(model)
+    whole = (upper_mass * pin.centerOfMass(model, model.createData(), q) + mass * com) / (upper_mass + mass)
+    floating = load_floating_model()
+    q_floating = pin.neutral(floating)
+    q_floating[[floating.joints[floating.getJointId(name)].idx_q for name in JOINT_NAMES]] = _stance(1)[0]
+    np.testing.assert_allclose(whole, pin.centerOfMass(floating, floating.createData(), q_floating), atol=1e-9)
+
+
+@pytest.mark.unit
+def test_dance_stance_statics_are_pinned():
+    import pinocchio as pin
+    from motion_io import JOINT_NAMES, load_floating_model, repeated_peak_torque, support_edge_distances, torque_limit
+
+    # the statics of the dance stance on the measured-mass URDF (2026-12-01), the figures the docstrings of
+    # motion_io.DANCE_STANCE and COM_TARGET_X are to quote (173 kg; torso_1 150 of 647 N*m; COM 5.9 cm ahead, 13.4 cm
+    # from the slanted edges; 1.7 N*m per mm): a URDF change that moves them fails here
+    model = load_floating_model()
+    data = model.createData()
+    q = pin.neutral(model)
+    q[[model.joints[model.getJointId(name)].idx_q for name in JOINT_NAMES]] = _stance(1)[0]
+    torso_1 = abs(pin.computeGeneralizedGravity(model, data, q)[model.joints[model.getJointId("torso_1")].idx_v])
+    com = pin.centerOfMass(model, data, q)
+    assert pin.computeTotalMass(model) == pytest.approx(173.0, abs=0.1)
+    assert torso_1 == pytest.approx(150.0, abs=2.0)
+    assert (torque_limit("torso_1"), repeated_peak_torque("torso_1")) == (647.0, 333.0)
+    assert com[0] == pytest.approx(0.059, abs=0.001)
+    assert 100.0 * support_edge_distances(com[:2]).min() == pytest.approx(13.4, abs=0.3)
+    # what holding the center of mass further forward costs torso_1 [N*m per mm], leaning the body above it a little
+    index = model.joints[model.getJointId("torso_1")]
+    leaned = q.copy()
+    leaned[index.idx_q] += 1e-4
+    lean_torque = abs(pin.computeGeneralizedGravity(model, data, leaned)[index.idx_v])
+    lean_com = pin.centerOfMass(model, data, leaned)[0]
+    assert abs(lean_torque - torso_1) / abs(1000.0 * (lean_com - com[0])) == pytest.approx(1.70, abs=0.01)
+
+
+@pytest.mark.unit
 def test_link_torques_of_a_still_robot_are_its_gravity_torques():
     import pinocchio as pin
     from motion_io import JOINT_NAMES, link_torques, load_floating_model, load_model

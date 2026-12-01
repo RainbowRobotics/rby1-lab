@@ -31,6 +31,10 @@ if TYPE_CHECKING:
 GRAVITY = 9.81
 """Gravitational acceleration [m/s^2]."""
 
+SUPPORT_CARRIER_BODIES = ("base_root", "base_dummy_x", "base_dummy_y")
+"""Bodies of the planar joint chain that carries ``base`` in the dance assets (``tools/assets/build_rby1_usd.py``),
+1 kg each. They stand in for the floor, so the support wrench does not carry them."""
+
 
 @configclass
 class SupportReactionSensorCfg(JointWrenchSensorCfg):
@@ -49,6 +53,62 @@ class SupportReactionSensorCfg(JointWrenchSensorCfg):
     """Length of the moving average over the kept steps, at most ``history_steps``. The wrench of one physics
     step carries the solver's step-to-step ripple; an average over the whole environment step hides peaks
     that last a few tens of milliseconds."""
+
+
+class StepHistory:
+    """The last ``length`` samples of a per-environment signal, kept in a ring buffer and read oldest first.
+
+    Every environment writes on the same step, so one cursor serves all of them. :meth:`clear` zeroes the samples of
+    some environments: until they have written ``length`` new ones, the missing steps read as zero.
+    """
+
+    def __init__(self, num_envs: int, length: int, width: int, device: str | torch.device = "cpu"):
+        if length < 1 or width < 1:
+            raise ValueError(f"A step history needs a positive length and width, got {length} and {width}.")
+        self._buffer = torch.zeros(num_envs, length, width, device=device)
+        self._cursor = 0
+
+    @property
+    def length(self) -> int:
+        """Number of samples kept."""
+        return self._buffer.shape[1]
+
+    @property
+    def ordered(self) -> torch.Tensor:
+        """The kept samples, oldest first, shape ``(num_envs, length, width)``. A new tensor."""
+        return torch.roll(self._buffer, -self._cursor, dims=1)
+
+    def write(self, *blocks: torch.Tensor) -> None:
+        """Store one sample of every environment, replacing the oldest.
+
+        Args:
+            blocks: Parts of the sample, shape ``(num_envs, w_i)`` each, that fill its ``width`` columns in order;
+                passing parts spares the caller a concatenation on every step.
+
+        Raises:
+            ValueError: The parts do not add up to ``width`` columns; the history is left as it was.
+        """
+        width = self._buffer.shape[-1]
+        # checked before any copy: a refused sample must not leave a partial one in the oldest slot
+        columns = sum(block.shape[-1] for block in blocks)
+        if columns != width:
+            raise ValueError(f"A sample needs {width} columns, got {columns}.")
+        slot = self._buffer[:, self._cursor]
+        start = 0
+        for block in blocks:
+            stop = start + block.shape[-1]
+            slot[:, start:stop] = block
+            start = stop
+        self._cursor = (self._cursor + 1) % self.length
+
+    def clear(self, env_ids: Sequence[int] | torch.Tensor | slice | None = None) -> None:
+        """Zero the samples of these environments (all with None)."""
+        if env_ids is None:
+            env_ids = slice(None)
+        elif not isinstance(env_ids, slice | torch.Tensor):
+            # a tuple index would address one environment's sample slot instead of several environments
+            env_ids = torch.as_tensor(list(env_ids), dtype=torch.long, device=self._buffer.device)
+        self._buffer[env_ids] = 0.0
 
 
 def sliding_means(history: torch.Tensor, window: int) -> torch.Tensor:
@@ -109,11 +169,39 @@ def support_edge_distances(point: torch.Tensor, polygon: Sequence[tuple[float, f
     return ((point.unsqueeze(-2) - start) * normal).sum(dim=-1)
 
 
-def _support_mass(env: ManagerBasedRLEnv, sensor: SupportReactionSensor, asset: Articulation):
+def support_load_index(
+    body_names: Sequence[str], body_name: str = "base", carriers: Sequence[str] = SUPPORT_CARRIER_BODIES
+) -> int:
+    """Index of the supported link in the articulation's bodies; it and every body after it are its load.
+
+    The zero-moment point weighs the bodies from this index on, so only the ``carriers`` may come before it. That
+    every body after it hangs from it is not checked: it would not hold if a carrier held another body as well.
+
+    Args:
+        body_names: Bodies of the articulation, in its order.
+        body_name: The link that takes the support wrench.
+        carriers: Bodies allowed before it, left out of the load.
+
+    Raises:
+        ValueError: The link is missing, or another body comes before it and would be left out of the load.
+    """
+    names = list(body_names)
+    if body_name not in names:
+        raise ValueError(f"The articulation has no body {body_name!r} to take the support wrench.")
+    index = names.index(body_name)
+    others = [name for name in names[:index] if name not in carriers]
+    if others:
+        raise ValueError(
+            f"Bodies {others} come before {body_name!r} and would be left out of the supported mass;"
+            f" only the carriers {tuple(carriers)} may."
+        )
+    return index
+
+
+def _support_mass(sensor: SupportReactionSensor, asset: Articulation):
     """Mass [kg], shape ``(N,)``, and center of mass in the base frame [m], shape ``(N, 3)``, of the base's load."""
-    base_id = getattr(env, "_dance_support_base_id", None)
-    if base_id is None:
-        base_id = env._dance_support_base_id = asset.find_bodies(sensor.cfg.body_name)[0][0]
+    # checked on every call: a rebuilt asset with another body order would otherwise weigh the wrong bodies silently
+    base_id = support_load_index(asset.body_names, sensor.cfg.body_name)
     mass = asset.data.body_mass.torch[:, base_id:]
     total = mass.sum(dim=1)
     com_w = torch.sum(asset.data.body_com_pos_w.torch[:, base_id:] * mass.unsqueeze(-1), dim=1) / total.unsqueeze(-1)
@@ -129,12 +217,13 @@ def support_zmp_windows(
     """Zero-moment points of the robot [m] in the frame of its base link, one per moving window, shape ``(N, K, 2)``.
 
     Uses the wrenches of the windows of the scene's :class:`SupportReactionSensor`, oldest first, and the
-    center of mass of the sensor's link and every link after it. The links before it must be the massless
-    chain that carries the base and nothing else. Every window uses the center of mass at the time of the
-    call, which moves little over the steps the sensor keeps.
+    center of mass of the sensor's link and every link after it. The bodies before it may only be the planar
+    chain that carries the base (:data:`SUPPORT_CARRIER_BODIES`, 1 kg each), which is left out; see
+    :func:`support_load_index`. Every window uses the center of mass at the time of the call, which moves little
+    over the steps the sensor keeps.
     """
     sensor: SupportReactionSensor = env.scene[(sensor_cfg or SceneEntityCfg("support_reaction")).name]
     asset: Articulation = env.scene[(asset_cfg or SceneEntityCfg("robot")).name]
-    total, com_b = _support_mass(env, sensor, asset)
+    total, com_b = _support_mass(sensor, asset)
     wrench = sensor.window_means
     return zero_moment_point(wrench[..., :3], wrench[..., 3:], com_b.unsqueeze(1), total.unsqueeze(1))

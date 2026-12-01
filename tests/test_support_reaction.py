@@ -119,3 +119,94 @@ def test_balance_reward_is_bounded_and_falls_with_the_square_of_the_shortfall():
     )
     score = bounded_margin_score(distances, margin=0.05, max_distance=0.10)
     torch.testing.assert_close(score, torch.tensor([1.0, 0.75, 0.0]))
+
+
+PLANAR_BODIES = ("base_root", "base_dummy_x", "base_dummy_y", "base", "link_torso_0", "wheel_fr_link")
+"""Body order of the planar dance assets: the chain that carries the base, then the base and what hangs from it."""
+
+
+@pytest.mark.unit
+def test_support_load_index_rejects_unexpected_bodies_before_the_base():
+    from rby1_lab.tasks.dance.mdp.support_reaction import support_load_index
+
+    assert support_load_index(PLANAR_BODIES) == 3
+    # a wheel ahead of the base would be left out of the load the floor carries
+    reordered = ("base_root", "wheel_fr_link", "base_dummy_x", "base_dummy_y", "base", "link_torso_0")
+    with pytest.raises(ValueError, match="wheel_fr_link"):
+        support_load_index(reordered)
+    with pytest.raises(ValueError, match="no body 'base'"):
+        support_load_index(("base_root", "link_torso_0"))
+
+
+@pytest.mark.unit
+def test_zmp_weighs_the_base_and_the_bodies_after_it():
+    from types import SimpleNamespace
+
+    from rby1_lab.tasks.dance.mdp.support_reaction import support_zmp_windows
+
+    def tensor(value):
+        return SimpleNamespace(torch=torch.tensor(value))
+
+    # the carriers sit far off to the side: weighed with the load, they would pull the point toward them
+    com_w = [[[5.0, 5.0, 0.0]] * 3 + [[1.1, 2.0, 0.3], [0.9, 2.2, 0.9], [1.0, 2.0, 0.1]]]
+    asset = SimpleNamespace(
+        body_names=list(PLANAR_BODIES),
+        data=SimpleNamespace(
+            body_mass=tensor([[1.0, 1.0, 1.0, 60.0, 30.0, 10.0]]),
+            body_com_pos_w=tensor(com_w),
+            body_pos_w=tensor([[[0.0, 0.0, 0.0]] * 3 + [[1.0, 2.0, 0.0]] * 3]),
+            body_quat_w=tensor([[[0.0, 0.0, 0.0, 1.0]] * 6]),  # identity, (x, y, z, w)
+        ),
+    )
+    # at rest: no wrench in any window
+    sensor = SimpleNamespace(cfg=SimpleNamespace(body_name="base"), window_means=torch.zeros(1, 2, 6))
+    env = SimpleNamespace(scene={"support_reaction": sensor, "robot": asset})
+    zmp = support_zmp_windows(env)
+    load_com = (60.0 * torch.tensor([0.1, 0.0]) + 30.0 * torch.tensor([-0.1, 0.2])) / 100.0
+    torch.testing.assert_close(zmp, load_com.expand(1, 2, 2))
+    asset.body_names = ["base_root", "wheel_fr_link", "base_dummy_x", "base_dummy_y", "base", "link_torso_0"]
+    with pytest.raises(ValueError, match="wheel_fr_link"):
+        support_zmp_windows(env)
+
+
+@pytest.mark.unit
+def test_step_history_is_oldest_first_and_clears_one_environment():
+    from rby1_lab.tasks.dance.mdp.support_reaction import StepHistory
+
+    history = StepHistory(num_envs=2, length=3, width=4)
+    for step in range(5):
+        sample = torch.tensor([[step, 10.0 * step]]).repeat(2, 1) + torch.tensor([[0.0], [100.0]])
+        # the force and torque of the sensor come as two parts of one sample
+        history.write(sample[:, :1].repeat(1, 2), sample[:, 1:].repeat(1, 2))
+    ordered = history.ordered
+    assert ordered.shape == (2, 3, 4)
+    torch.testing.assert_close(ordered[0, :, 0], torch.tensor([2.0, 3.0, 4.0]))
+    torch.testing.assert_close(ordered[1, :, 3], torch.tensor([120.0, 130.0, 140.0]))
+    history.clear([0])
+    assert not history.ordered[0].any()
+    torch.testing.assert_close(history.ordered[1], ordered[1])
+    # a cleared environment reads zero for the steps it has not made since
+    history.write(torch.ones(2, 4))
+    torch.testing.assert_close(history.ordered[0, :, 0], torch.tensor([0.0, 0.0, 1.0]))
+    # a sample of the wrong width is refused whole: nothing of it lands in the oldest slot
+    before = history.ordered
+    with pytest.raises(ValueError, match="needs 4 columns, got 3"):
+        history.write(torch.full((2, 3), 7.0))
+    with pytest.raises(ValueError, match="needs 4 columns, got 5"):
+        history.write(torch.full((2, 3), 7.0), torch.full((2, 2), 7.0))
+    torch.testing.assert_close(history.ordered, before)
+    # environment ids as a tuple clear those environments, as a list does
+    history.clear((0, 1))
+    assert not history.ordered.any()
+
+
+@pytest.mark.unit
+def test_step_history_windows_are_those_of_the_samples_in_time_order():
+    from rby1_lab.tasks.dance.mdp.support_reaction import StepHistory
+
+    # the moving windows of a full history are those of the samples in time order
+    history = StepHistory(num_envs=1, length=4, width=6)
+    samples = torch.arange(36.0).reshape(6, 1, 6)
+    for sample in samples:
+        history.write(sample)
+    torch.testing.assert_close(sliding_means(history.ordered, 2), sliding_means(samples[2:].transpose(0, 1), 2))

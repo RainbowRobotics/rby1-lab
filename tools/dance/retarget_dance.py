@@ -13,8 +13,12 @@ result respects them while keeping the timing:
 
 * ``link_torso_5`` takes the orientation of the dancer's chest (relative to the pelvis heading) and its
   height change, which the robot makes by bending its torso;
-* elbows and wrists go where the dancer's arm segments point, measured in the chest frame and scaled
-  to the robot's segment lengths, from the robot's own shoulders. The shoulder roll is kept below
+* elbows and wrists go where the dancer's arm segments point, scaled to the robot's segment lengths, from the robot's
+  own shoulders. Her segments relative to her chest are set relative to the robot's chest (``--arm-frame chest``,
+  default), so the arms turn with the torso twist; ``--arm-frame heading`` (the motions up to crisp_v6) takes them in
+  her heading frame, which keeps their directions relative to the base while torso_5 twists. Metadata
+  ``arm_direction_error_deg`` measures both against her segments in her chest frame, over every frame and over the
+  frames turned 10 degrees or more. The shoulder roll is kept below
   ``--shoulder-roll-limit`` so that the shoulder does not turn over. The arms follow faster than the body
   (``--arm-task-gain``, ``--arm-smoothing``) so that the hits of the dance stay sharp, and by the arm joints
   alone (``--arm-joints-only``): a torso that chases the wrists pays for it in torso torque and balance;
@@ -35,13 +39,46 @@ result respects them while keeping the timing:
   ``--hand-frame joint`` takes the body model's forearm joint frame instead, which is defined there;
 * the base follows the dancer's path without turning (``--base-yaw fixed``, default); torso_5 turns the chest
   where the dancer faces, up to ``--max-twist`` (``--base-yaw follow`` turns the base with the pelvis instead);
-* a self-collision barrier on the URDF's capsules (the shapes of the robot's own check) keeps arms and
-  head ``--min-distance`` away from the rest of the robot; tracking gives way where they would meet.
+* a self-collision barrier on the URDF's capsules (the shapes of the robot's own check) keeps the arms
+  ``--min-distance`` away from the torso and from each other; tracking gives way where they would meet. The
+  ``link_*_arm_5`` capsule holds arm_6 and the closed gripper; the head, the base and torso_3 have no capsule and are
+  not protected (metadata ``self_collision``, ``collision_model.links_without_capsule``). Where the barrier cannot be
+  kept within the joint limits it is dropped for that step, last of all the constraints (:func:`solve_step`), and the
+  retargeter warns;
+* the torques: a stage after the IK (``--torque-shaping``, default on, :mod:`torque_shaping`) moves the torso and arm
+  joints the least so that every joint's link torque stays within ``1 - --torque-margin`` of its gear's momentary
+  rating (URDF effort) and its drive torque within that of the drive's current-limit torque, under both acceleration
+  estimates of the motion check, keeping the IK's speed, acceleration and position limits and its clearance (metadata
+  ``torque_shaping``; the per-frame figures in the metadata are those of the shaped motion). It takes seconds at the
+  default margin and at most :attr:`torque_shaping.ShapingSettings.max_seconds` (120 s), and prints its progress to
+  stderr. ``--torque-limit`` (off by default) bounds the torques inside each IK step instead; its rows are approximate
+  (:class:`JointTorqueLimit`). The drive tables are Model M v1.2's whatever ``--urdf``.
+
+The motion is written whatever its checks find; the checks and the retargeter's own warnings are printed, and
+``--strict`` turns any of them into exit status 1.
 
 .. code-block:: bash
 
     uv run python tools/dance/retarget_dance.py --keypoints ../rby1_dance_gemx/keypoints/<clip>.npz \
         --output src/rby1_lab/assets/data/motions/<clip>.npz
+
+From Python, the stages of :func:`main` (which adds the printed report, the warnings and the exit status); the options
+are the command line's. ``tools/dance`` is not a package, so it goes on the path first (from the repository root):
+
+.. code-block:: python
+
+    import sys
+
+    sys.path.insert(0, "tools/dance")
+    from motion_io import write_motion
+    from retarget_dance import build_parser, dancer_reference, motion_metadata, solve
+
+    args = build_parser().parse_args(["--keypoints", "<clip>.npz", "--output", "<motion>.npz"])
+    reference = dancer_reference(args)  # the dancer's targets, per output frame
+    joint_pos, base_pose, diagnostics = solve(args, reference)  # IK and torque shaping, per-frame figures
+    metadata = motion_metadata(args, reference, diagnostics)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    write_motion(args.output, args.rate, joint_pos, base_pose, metadata, urdf=args.urdf)
 """
 
 from __future__ import annotations
@@ -50,7 +87,9 @@ import argparse
 import json
 import math
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pink
@@ -63,11 +102,12 @@ from scipy.ndimage import gaussian_filter1d
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from collision_model import build_collision_model  # noqa: E402
+from collision_model import build_collision_model, links_without_capsule  # noqa: E402
 
 # limit_base_path and DANCE_STANCE live in motion_io (shared with make_test_motion); imported by name here, so
 # retarget_dance.limit_base_path and retarget_dance.DANCE_STANCE keep working
 from motion_io import (  # noqa: E402
+    CLEARANCE_TOLERANCE,
     COM_TARGET_X,
     DANCE_STANCE,
     DEFAULT_URDF,
@@ -83,6 +123,7 @@ from motion_io import (  # noqa: E402
     drive_parameters,
     drive_peak_torque,
     drive_torque,
+    fixed_part_inertial,
     joint_range_margins,
     limit_base_path,
     load_model,
@@ -91,6 +132,7 @@ from motion_io import (  # noqa: E402
     verdict_messages,
     write_motion,
 )
+from torque_shaping import ShapingSettings, shape_torques  # noqa: E402
 
 SIDES = {"right": "Right", "left": "Left"}
 
@@ -197,7 +239,9 @@ class JointMotionLimit(Limit):
 
     The velocity toward a position limit is bounded by the speed from which the joint can still stop
     before it, ``sqrt(2 a d)``, and the velocity change per step by ``a dt``. Where the two disagree (the
-    joint is already too fast toward its limit) braking wins, so the box is never empty.
+    joint is already too fast toward its limit) braking wins at either limit, so the box is never empty: the step
+    then changes the velocity by more than ``a dt`` (``braking_wins``; the retargeter counts such steps in
+    ``motion_limit_conflict_steps``).
     """
 
     def __init__(self, model: pin.Model, ids: list[int], acceleration: np.ndarray, braking: np.ndarray):
@@ -210,17 +254,22 @@ class JointMotionLimit(Limit):
         self.braking = braking[self.v_index]
         self.nv = model.nv
         self.v_prev = np.zeros(model.nv)
+        self.braking_wins = np.zeros(len(self.v_index), dtype=bool)
+        """Joints whose last box was set by braking over the acceleration bound."""
 
     def compute_qp_inequalities(self, q: np.ndarray, dt: float):
         a, v_prev = self.acceleration, self.v_prev[self.v_index]
         room_up = np.maximum(self.upper - q[self.q_index], 0.0)
         room_down = np.maximum(q[self.q_index] - self.lower, 0.0)
         b = self.braking
-        high = np.minimum(np.minimum(self.velocity, np.sqrt(2.0 * b * room_up)), room_up / dt)
-        low = -np.minimum(np.minimum(self.velocity, np.sqrt(2.0 * b * room_down)), room_down / dt)
-        high = np.minimum(high, v_prev + a * dt)
-        low = np.maximum(low, v_prev - a * dt)
-        low = np.minimum(low, high)  # braking wins over the acceleration bound
+        high_b = np.minimum(np.minimum(self.velocity, np.sqrt(2.0 * b * room_up)), room_up / dt)
+        low_b = -np.minimum(np.minimum(self.velocity, np.sqrt(2.0 * b * room_down)), room_down / dt)
+        high_a, low_a = v_prev + a * dt, v_prev - a * dt
+        # where the boxes miss each other the joint is too fast toward a limit: braking wins at both limits alike (the
+        # intersection where they meet; the two cases exclude each other)
+        high = np.where(high_a < low_b, low_b, np.minimum(high_b, high_a))
+        low = np.where(low_a > high_b, high_b, np.maximum(low_b, low_a))
+        self.braking_wins = (high_a < low_b) | (low_a > high_b)
         selector = np.zeros((len(self.v_index), self.nv))
         selector[np.arange(len(self.v_index)), self.v_index] = 1.0
         return np.vstack([selector, -selector]), np.concatenate([high * dt, -low * dt])
@@ -237,20 +286,29 @@ class JointTorqueLimit(Limit):
     * the drive delivers at most its current-limit torque, which also turns the rotor and overcomes friction:
       the link torque plus rotor inertia times acceleration plus friction.
 
-    The torques at constant velocity (gravity, base, velocity terms) are exact; their change over the step counts
-    each joint's own acceleration only (the diagonal of the mass matrix).
+    The rows are approximate. The torques at constant velocity (gravity, base, velocity terms) are exact while the base
+    does not turn: the base enters as a linear acceleration only, so with ``--base-yaw follow`` its yaw rate and yaw
+    acceleration are left out (the retargeter warns). Their change over the step counts each joint's own acceleration
+    only (the diagonal of the mass matrix), so the written motion can exceed ``1 - margin`` in the motion check: on the
+    63-75 clip with the crisp_v6 arguments and ``--range-margin-fraction 0`` (golden G1) margin 0.15 left right_arm_3
+    at 1.015 of its drive limit, 0.3 at 0.885 (2026-11-29, the same on 2026-12-01). The motion's own check (metadata
+    ``feasibility``) is what counts.
 
     Whichever is lower binds; on arm_3 and torso_3-5 that is the drive. The margin is what the controller keeps to
-    correct errors: a drive held at its current limit falls behind and then overshoots (robot 1.60, 2026-11-24).
+    correct errors: a drive held at its current limit falls behind and then overshoots (robot 1.60, 2026-11-24). The
+    gear ratings come from ``urdf``, the drive tables are Model M v1.2's (``motion_io.DRIVE_*``) for any URDF.
+
+    Off by default since 2026-12-01 (``--torque-limit``): the torque shaping stage after the IK (:mod:`torque_shaping`)
+    holds the margin on the whole motion with the full inverse dynamics, and moves the dance less doing it.
     """
 
-    def __init__(self, model: pin.Model, ids: list[int], names: list[str], margin: float):
+    def __init__(self, model: pin.Model, ids: list[int], names: list[str], margin: float, urdf: Path = DEFAULT_URDF):
         # an own copy: its gravity is tilted with the base's acceleration
         self.model = pin.Model(model)
         self.data = self.model.createData()
         self.v_index = np.array([model.joints[i].idx_v for i in ids])
         scale = 1.0 - margin
-        self.gear = scale * np.array([torque_limit(name) for name in names])
+        self.gear = scale * np.array([torque_limit(name, urdf) for name in names])
         self.drive = scale * np.array([drive_peak_torque(name) for name in names])
         # looked up once: an IK step only evaluates motion_io's drive formula, the one the motion checks use
         self.rotor, self.coulomb, self.viscous = drive_parameters(names)
@@ -288,6 +346,179 @@ class JointTorqueLimit(Limit):
         G = np.vstack([rows, -rows, drive_rows, -drive_rows]) * dt**2
         h = np.concatenate([g_high, g_low, d_high, d_low]) * dt**2
         return G, h
+
+
+RETARGET_REVISION = 2
+"""Metadata ``retarget_revision`` of the motions this retargeter writes; files without it are revision 1. Revision 2:
+an infeasible IK step gives up the torque limit before the collision barrier, braking wins at both position limits,
+the torque limit takes the base acceleration of the frame the step starts from, the arm targets follow the chest by
+default (``--arm-frame``, metadata ``arm_frame``)."""
+
+MOTION_LIMIT_STEP_TOLERANCE = 1e-5
+"""How far a step's joint displacement may go past ``--acceleration`` before the step counts in
+``motion_limit_conflict_steps`` [rad]: ten times the QP solver's primal tolerance (DAQP, 1e-6 on the displacement),
+which alone reads 1.002 times the limit at 5 rad/s^2."""
+
+BASE_ROTATION_WARNING_RATE = 0.1
+"""Peak base yaw rate above which the retargeter warns that its torque limit leaves the base's rotation out [rad/s]."""
+
+LISTED_STEP_TIMES = 20
+"""Times [s] of the dropped-barrier and relaxed-torque steps the metadata lists (the first ones)."""
+
+
+def solve_step(
+    configuration: pink.Configuration,
+    tasks: list,
+    dt: float,
+    motion_limit: Limit,
+    torque_limit: Limit | None,
+    barriers: list,
+    solve=pink.solve_ik,
+    where: str = "this step",
+) -> tuple[np.ndarray, str]:
+    """One IK step under the joint motion limits, the torque limit and the collision barrier, and what it gave up.
+
+    A step whose constraints cannot all be met is solved again with fewer, in this order: the torque limit relaxed
+    (tag ``torque``), then the barrier dropped (``barrier``), then both (``barrier+torque``). Clearance is the last to
+    go: a relaxed torque is an approximate bound the motion check judges afterwards, a dropped barrier lets links
+    collide. The joint motion limits are always kept. Without a torque limit there are two attempts.
+
+    Returns:
+        The joint velocity of the step and its tag, ``''`` when nothing was given up.
+
+    Raises:
+        RuntimeError: Not even the joint motion limits alone have a solution; ``where`` names the step.
+    """
+    if torque_limit is None:
+        attempts = (([motion_limit], barriers, ""), ([motion_limit], None, "barrier"))
+    else:
+        both = [motion_limit, torque_limit]
+        attempts = (
+            (both, barriers, ""),
+            ([motion_limit], barriers, "torque"),
+            (both, None, "barrier"),
+            ([motion_limit], None, "barrier+torque"),
+        )
+    failure = None
+    for limits, step_barriers, tag in attempts:
+        try:
+            velocity = solve(
+                configuration, tasks, dt, "daqp", limits=limits, barriers=step_barriers, safety_break=False
+            )
+        except pink.exceptions.NoSolutionFound as error:
+            failure = error
+            continue
+        return velocity, tag
+    raise RuntimeError(f"No IK solution at {where}, even with the joint motion limits alone.") from failure
+
+
+def _step_times(times: list[float], steps: int) -> str:
+    """The listed times of ``steps`` steps in a warning, ``1.23, 1.24 s`` (``...`` where the metadata lists only the
+    first ones)."""
+    listed = ", ".join(f"{t:g}" for t in times)
+    return f"{listed}{', ...' if steps > len(times) else ''} s"
+
+
+def retarget_warnings(metadata: dict, min_distance: float) -> list[str]:
+    """What the retargeting gave up or could not model, one ``warning [name]: ...`` line each, from its metadata.
+
+    ``barrier_dropped``, ``clearance`` (below ``min_distance`` less :data:`motion_io.CLEARANCE_TOLERANCE`),
+    ``torque_relaxed``, ``motion_limit_conflict``, ``base_rotation`` (the torque limit on a turning base) and
+    ``torque_shaping`` (the shaping stage did not reach its target). The motion's checks (joint ranges, speeds, torques,
+    support) are the verdict's (``motion_io.verdict_messages``); both count for ``--strict``. Keys a file of an older
+    revision lacks count as nothing found.
+    """
+    lines = []
+    distance, pair = metadata.get("min_link_distance_m"), metadata.get("closest_link_pair")
+    closest = f"{distance} m ({pair} at {metadata.get('min_link_distance_at_s')} s)"
+    dropped, relaxed = metadata.get("barrier_dropped_steps", 0), metadata.get("torque_limit_relaxed_steps", 0)
+    if dropped > 0:
+        lines.append(
+            f"warning [barrier_dropped]: the collision barrier was dropped in {dropped} IK step(s) at"
+            f" {_step_times(metadata.get('barrier_dropped_at_s', []), dropped)}: the joint motion limits could not be"
+            f" met with it. Links came down to {closest}; --min-distance asked {min_distance} m."
+        )
+    if distance is not None and distance < min_distance - CLEARANCE_TOLERANCE:
+        lines.append(
+            f"warning [clearance]: links came down to {closest}, below --min-distance {min_distance} m less the"
+            f" {CLEARANCE_TOLERANCE} m the barrier lets through."
+        )
+    if relaxed > 0:
+        lines.append(
+            f"warning [torque_relaxed]: the torque limit was relaxed in {relaxed} IK step(s) at"
+            f" {_step_times(metadata.get('torque_limit_relaxed_at_s', []), relaxed)}: the joint motion limits could"
+            " not be met with it (the collision barrier was kept, except in the steps warning [barrier_dropped] names);"
+            " the torque check of the motion shows what the torques reach."
+        )
+    if metadata.get("motion_limit_conflict_steps", 0) > 0:
+        peak = metadata.get("motion_limit_conflict_peak", {})
+        peaks = ", ".join(f"{joint} {ratio:g}" for joint, ratio in peak.items())
+        braking = metadata.get("motion_limit_braking_steps", 0)
+        lines.append(
+            "warning [motion_limit_conflict]: the joint velocity changed faster than --acceleration in"
+            f" {metadata['motion_limit_conflict_steps']} step(s), {braking} of them braking before a position limit (in"
+            f" the others the QP's solution went past its bound); peak per joint, times the limit: {peaks}."
+        )
+    torque = metadata.get("torque_limit", {})
+    if torque.get("enabled") and torque.get("peak_base_yaw_rate_rad_s", 0.0) > BASE_ROTATION_WARNING_RATE:
+        lines.append(
+            "warning [base_rotation]: the torque limit does not model the base's rotation (peak"
+            f" {torque['peak_base_yaw_rate_rad_s']:.1f} rad/s, {torque['peak_base_yaw_acceleration_rad_s2']:.0f}"
+            " rad/s^2): its bounds hold only while the base does not turn."
+        )
+    shaping = metadata.get("torque_shaping", {})
+    if shaping.get("enabled") and shaping.get("status") == "not_held":
+        worst = shaping.get("worst_ratio", {})
+        returned = shaping.get("returned_iteration", 0)
+        reached = ", ".join(f"{name.replace('_', '-')} {values[returned]:g}" for name, values in worst.items())
+        lines.append(
+            "warning [torque_shaping]: torque shaping did not bring the torques within"
+            f" {shaping.get('target_ratio')} of their ratings ({shaping.get('stop_reason')},"
+            f" {shaping.get('iterations')} program(s), slack"
+            f" {shaping.get('slack_used')}); the motion written reaches {reached} (the motion check shows the joints)."
+        )
+    return lines
+
+
+def shaping_summary(block: dict, joints: int = 5) -> dict:
+    """The printed part of metadata ``torque_shaping``: status, programs, the worst ratio of each acceleration estimate
+    before and after, the joints moved the most [deg] and what it cost."""
+    if not block.get("enabled"):
+        return {"enabled": False}
+    returned = block["returned_iteration"]
+    moved = sorted(block["max_change_deg"].items(), key=lambda kv: -kv[1])[:joints]
+    return {
+        "status": block["status"],
+        "iterations": block["iterations"],
+        "worst_ratio": {name: [values[0], values[returned]] for name, values in block["worst_ratio"].items()},
+        "max_change_deg": dict(moved),
+        "frames_changed": block["frames_changed"],
+        "slack_used": block["slack_used"],
+        "runtime_s": block["runtime_s"],
+    }
+
+
+def shaping_progress_line(event: dict, settings: ShapingSettings) -> str:
+    """One line of the torque shaping stage's progress (``shape_torques``' ``progress`` events): a program can take a
+    minute at deep margins, and the retargeter would look stuck without it."""
+    if event["iteration"] == 0:
+        budget = "" if settings.max_seconds is None else f" within {settings.max_seconds:g} s"
+        return (
+            f"torque shaping: {_ratio_text(event['worst_ratio'])} against a target of {settings.target:g};"
+            f" at most {settings.max_iterations} program(s){budget}"
+        )
+    head = (
+        f"torque shaping: program {event['iteration']} (trust region {event['trust_region']:.4g} rad) at"
+        f" {event['seconds']:.1f} s:"
+    )
+    if event["worst_ratio"] is None:
+        return f"{head} solver stopped ({event['qp_status']}), no motion"
+    verdict = "taken" if event["accepted"] else "limits broken" if not event["limits_held"] else "peak not lower"
+    return f"{head} {_ratio_text(event['worst_ratio'])}, {verdict}"
+
+
+def _ratio_text(worst_ratio: dict[str, float]) -> str:
+    return ", ".join(f"{name.replace('_', '-')} {value:.3f}" for name, value in worst_ratio.items())
 
 
 def limb_frame(shoulder: np.ndarray, elbow: np.ndarray, wrist: np.ndarray) -> np.ndarray:
@@ -355,6 +586,68 @@ def point_frame(configuration, frame_name: str, direction: np.ndarray) -> np.nda
     if sin < 1e-9:
         return rotation
     return pin.exp3(axis / sin * math.atan2(sin, cos)) @ rotation
+
+
+ARM_SEGMENTS = ("upper_arm", "forearm")
+"""Arm segments of metadata ``arm_direction_error_deg``: shoulder to elbow, elbow to wrist."""
+
+TURNED_TWIST_DEG = 10.0
+"""Torso twist [deg] from which metadata ``arm_direction_error_deg`` counts a frame as turned (its ``turned`` entry):
+the two choices of ``--arm-frame`` set arm targets this far apart there, which a mean over every frame dilutes."""
+
+
+def robot_arm_directions(transform: Callable[[str], pin.SE3], chest_rotation0: np.ndarray) -> np.ndarray:
+    """Unit vectors ``(2, 2, 3)`` of the robot's upper arm and forearm (sides in :data:`SIDES` order), chest frame.
+
+    The chest frame is ``link_torso_5`` turned back by its rotation in the dance stance, ``chest_rotation0``: forward,
+    left and up there, the axes of the dancer's chest frame (:func:`anatomical_frame`). The segments join the points
+    the arm targets are set for: shoulder (``link_*_arm_1``), elbow (``link_*_arm_3``) and wrist center
+    (``link_*_arm_6``). ``transform`` gives a frame's pose in the base frame, e.g.
+    ``pink.Configuration.get_transform_frame_to_world``.
+    """
+    chest = transform("link_torso_5").rotation @ chest_rotation0.T
+    directions = np.empty((len(SIDES), len(ARM_SEGMENTS), 3))
+    for j, side in enumerate(SIDES):
+        shoulder, elbow, wrist = (transform(f"link_{side}_arm_{i}").translation for i in (1, 3, 6))
+        # row vectors times the chest rotation: each segment in the chest frame
+        directions[j] = np.stack([elbow - shoulder, wrist - elbow]) @ chest
+    return directions / np.linalg.norm(directions, axis=-1, keepdims=True)
+
+
+def angle_between_deg(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Angle [deg] between the vectors along the last axis of ``a`` and ``b``; atan2 keeps small angles exact."""
+    return np.degrees(np.arctan2(np.linalg.norm(np.cross(a, b), axis=-1), np.sum(a * b, axis=-1)))
+
+
+def arm_direction_error_summary(robot: np.ndarray, dancer: np.ndarray, rate: float, twist: np.ndarray) -> dict:
+    """Metadata ``arm_direction_error_deg`` from the robot's and the dancer's arm directions ``(T, 2, 2, 3)``.
+
+    Per side and segment (:data:`ARM_SEGMENTS`), the mean over every frame and the worst one-second mean of the angle
+    between the robot's segment in its chest frame (:func:`robot_arm_directions`) and hers in her chest frame at the
+    same frame, and ``turned``: the mean over the frames whose torso twist ``twist`` (``(T,)`` [rad], the clipped
+    heading lag torso_5 takes up) is :data:`TURNED_TWIST_DEG` or more, and how many there are (mean ``None`` without
+    one). It does not depend on ``--arm-frame``: the twist ``heading`` leaves out shows here, besides how far the
+    arms trail her.
+    """
+    error = angle_between_deg(robot, dancer)
+    window_frames = min(int(round(rate)), len(error))
+    window = np.full(window_frames, 1.0 / window_frames)
+    turned = np.abs(twist) >= math.radians(TURNED_TWIST_DEG)
+    turned_frames = int(turned.sum())
+    return {
+        side: {
+            segment: {
+                "mean": round(float(error[:, j, i].mean()), 2),
+                "worst_second": round(float(np.convolve(error[:, j, i], window, mode="valid").max()), 2),
+                "turned": {
+                    "mean": round(float(error[turned, j, i].mean()), 2) if turned_frames else None,
+                    "frames": turned_frames,
+                },
+            }
+            for i, segment in enumerate(ARM_SEGMENTS)
+        }
+        for j, side in enumerate(SIDES)
+    }
 
 
 class JointsOnlyFrameTask(FrameTask):
@@ -447,30 +740,55 @@ def build_parser() -> argparse.ArgumentParser:
         metavar=("TORSO", "ARM", "HEAD"),
         help="Joint acceleration limits of the result [rad/s^2]; the same values the robot controller is commanded"
         " with (training env, playback bundle). Below about 20/40 they conflict with the collision barrier on fast"
-        " motions (the IK then drops the barrier for that step; the URDF's 5/10 does on this choreography), and"
-        " with the sharp arms of --arm-task-gain 0.1 the arms need 80.",
+        " motions (the IK then drops the barrier for that step and warns, barrier_dropped_steps; the URDF's 5/10 does"
+        " on this choreography), and with the sharp arms of --arm-task-gain 0.1 the arms need 80. Braking before a"
+        " position limit may exceed them (motion_limit_conflict_steps, warned).",
     )
     parser.add_argument(
         "--torque-limit",
         action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Also bound each joint's torque by what its gear (momentary peak, URDF effort) and its drive (current"
+        " limit, with rotor and friction) allow, whichever is lower (motion_io.DRIVE_PEAK_TORQUE), inside each IK"
+        " step. Approximate: each joint's row counts its own acceleration only and the base as not turning, so the"
+        " written motion's torque check can land above 1 - --torque-margin (see JointTorqueLimit). Off by default"
+        " since 2026-12-01 (on before): --torque-shaping holds the margin on the whole motion.",
+    )
+    parser.add_argument(
+        "--torque-shaping",
+        action=argparse.BooleanOptionalAction,
         default=True,
-        help="Keep each joint's torque within what its gear (momentary peak, URDF effort) and its drive (current"
-        " limit, with rotor and friction) allow, whichever is lower (motion_io.DRIVE_PEAK_TORQUE).",
+        help="After the IK, move the torso and arm joints the least so that every joint's link and drive torque stay"
+        " within 1 - --torque-margin of the gear's momentary rating and the drive's current-limit torque, under both"
+        " acceleration estimates of the motion check, keeping the IK's speed, acceleration and position limits and"
+        " its clearance (tools/dance/torque_shaping.py, metadata torque_shaping). Where it cannot, it warns"
+        " (warning [torque_shaping]). On the 63-75 clip with the crisp_v6 arguments it brought 1.22 down to 0.84 in"
+        " under a second and moved the arms by 0.47 degrees at most, the torso by 0.03 (2026-12-01). Deeper margins"
+        " take longer: about a minute at 0.3, and the stage stops after 120 s (at 0.5 with nothing reached). Its"
+        " progress goes to stderr."
+        " --no-torque-shaping writes the IK's motion as it is.",
     )
     parser.add_argument(
         "--torque-margin",
         type=float,
-        # the limiter's knob starts at the check's acceptance margin, motion_io.TORQUE_MARGIN (a test ties the two)
+        # the knob starts at the check's acceptance margin, motion_io.TORQUE_MARGIN (a test ties the two)
         default=0.15,
-        help="Fraction of the torque limits kept free for the controller's corrections [-]. The written motion is"
-        " judged with motion_io.TORQUE_MARGIN, whatever this is.",
+        help="Fraction of the torque limits kept free for the controller's corrections [-], by --torque-shaping and"
+        " --torque-limit alike; in [0, 0.99) with --torque-shaping. The written motion is judged with"
+        " motion_io.TORQUE_MARGIN, whatever this is. On the 63-75 clip with the crisp_v6 arguments and"
+        " --range-margin-fraction 0 (golden G1) --torque-limit with 0.15 left right_arm_3 at 1.015 of its drive limit"
+        " in that check, with 0.3 at 0.885 (2026-11-29).",
     )
     parser.add_argument(
         "--strict",
         action="store_true",
         help="Exit with status 1 when the written motion fails a check (joint ranges, URDF speeds, gear and drive"
         " torque ratings) or warns (torque margin, support, the 95 %% range the task and runtime clamp to, core"
-        " ranges); the motion is written either way and the checks are printed (motion_io.feasibility_verdict).",
+        " ranges), or when the retargeting warns: collision barrier dropped, clearance below --min-distance less"
+        " motion_io.CLEARANCE_TOLERANCE, torque limit relaxed, braking beyond --acceleration, torque limit on a"
+        " turning base, torque shaping short of its target. The motion is written either way and every warning is"
+        " printed (motion_io.feasibility_verdict, retarget_warnings); 'note:' lines do not count. Without --strict the"
+        " exit status is 0 whatever the checks find.",
     )
     parser.add_argument(
         "--barrier-gain",
@@ -529,7 +847,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=COM_TARGET_X,
         help="Where the whole robot's center of mass is held, ahead of the base origin [m]. The point of the support"
-        " triangle that is equally far from its edges is at 0.092; torso_1 pays 1.6 N*m per millimeter for it.",
+        " triangle that is equally far from its edges is at 0.092; torso_1 pays 1.7 N*m per millimeter for it.",
+    )
+    parser.add_argument(
+        "--com-wheels",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Count the four wheels (10.2 kg) in the center of mass held at --com-target-x and reported as com_x_m, as"
+        " the support check does. Off (the motions made so far): the base link alone, which holds the whole robot's"
+        " center of mass about 3.7 mm behind the target and costs torso_1 about 6 N*m less (metadata"
+        " com_includes_wheels).",
     )
     parser.add_argument(
         "--com-lateral-scale", type=float, default=0.1, help="Scale of --com-cost sideways, where hip sway moves it."
@@ -573,7 +900,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.1,
         help="--task-gain of the elbow, wrist and hand tasks: the arms follow with a time constant of dt / gain."
-        " Above about 0.12 the reaction of the stopping arms exceeds the torque of torso_1.",
+        " Above about 0.12 the reaction of the stopping arms exceeded the torque of torso_1 (with its 270 N*m limit"
+        " of 2026-11-12).",
     )
     parser.add_argument(
         "--elbow-cost",
@@ -614,6 +942,17 @@ def build_parser() -> argparse.ArgumentParser:
         " dancer's pelvis and torso_5 takes up only its lag.",
     )
     parser.add_argument(
+        "--arm-frame",
+        choices=("chest", "heading"),
+        default="chest",
+        help="chest: the dancer's arm segments relative to her chest are reproduced relative to the robot's chest; the"
+        " arms turn with the torso twist (torso_5). heading (the motions up to crisp_v6): the segments are taken in"
+        " her heading frame and keep those directions relative to the base while torso_5 twists, so with --base-yaw"
+        " fixed a dancer who faces away from the camera turns the robot's chest but not its arms. Metadata arm_frame"
+        " (a file without it was made with heading); arm_direction_error_deg measures either against her segments in"
+        " her chest frame, over every frame and over the frames turned 10 degrees or more ('turned').",
+    )
+    parser.add_argument(
         "--max-twist",
         type=float,
         default=None,
@@ -632,7 +971,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--min-distance",
         type=float,
         default=0.04,
-        help="Clearance kept between links [m]; the controller lag carries arms closer than planned.",
+        help="Clearance kept between links [m]; the controller lag carries arms closer than planned. The soft barrier"
+        " lets a motion come up to motion_io.CLEARANCE_TOLERANCE closer (warned beyond that). The robot-side gate,"
+        " deploy/tools/check_motion_clearance, asks the same but never less than 3.8 cm: below 0.04 a motion that"
+        " passes --strict here can fail there.",
     )
     parser.add_argument(
         "--base-velocity",
@@ -653,20 +995,72 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Retarget with the options ``argv`` (the command line if None) and write the motion; returns the exit code."""
-    parser = build_parser()
-    args = parser.parse_args(argv)
+class OptionError(ValueError):
+    """Option values the retargeter cannot run with that the parser does not catch (ranges, margins, the URDF's
+    capsules); :func:`main` reports one as a usage error, exit status 2."""
+
+
+def resolve_options(args: argparse.Namespace) -> argparse.Namespace:
+    """Check the options that need more than their type and fill in the defaults that depend on other options
+    (--max-twist), in ``args``; returns ``args``. A second call changes nothing.
+
+    Raises:
+        OptionError: --range-margin-fraction outside [0, 0.5), or --torque-margin outside what --torque-shaping holds.
+    """
     if not 0.0 <= args.range_margin_fraction < 0.5:
-        parser.error(f"--range-margin-fraction must be in [0, 0.5), got {args.range_margin_fraction}")
+        raise OptionError(f"--range-margin-fraction must be in [0, 0.5), got {args.range_margin_fraction}")
+    # the stage bounds its torque rows at 1 - margin - pad: from there on OSQP refuses the program, after the whole IK
+    highest_margin = 1.0 - ShapingSettings.pad
+    if args.torque_shaping and not 0.0 <= args.torque_margin < highest_margin:
+        raise OptionError(
+            f"--torque-margin must be in [0, {highest_margin:g}) with --torque-shaping, got {args.torque_margin}"
+        )
     if args.max_twist is None:
         args.max_twist = 1.57 if args.base_yaw == "fixed" else 0.8
+    return args
 
+
+def dancer_reference(args: argparse.Namespace) -> SimpleNamespace:
+    """What the robot is to follow, taken from the dancer's keypoints (``args.keypoints``) at the output rate: the
+    first stage of :func:`main`, before :func:`solve`. Of the robot only its base limits enter.
+
+    ``args`` are the retargeter's options, e.g. ``build_parser().parse_args([...])``; they are checked and completed
+    first, in place (:func:`resolve_options`).
+
+    Returns:
+        A namespace whose arrays have one row per output frame (``num_frames``, the held last pose included):
+
+        * ``keypoint_metadata``: the keypoint file's metadata; ``clip``: the frames of the clip without the pose held
+          for --settle-time, which her reference values (medians, heights) are taken over;
+        * ``heading`` (T,): her pelvis heading in the keypoint frame [rad, unwrapped, smoothed]; ``heading_zero``: the
+          heading the base path is taken relative to (the camera's with --base-yaw fixed, her first one with follow);
+        * ``dancer_base`` (T, 3): her pelvis path (times --path-scale) and heading relative to that [m, m, rad];
+          ``base_pose`` (T, 3): the robot base's, within its speed, acceleration and wheel limits (yaw 0 with fixed);
+        * ``yaw_lag`` (T,): the heading the base does not take [rad]; ``twist`` (T,): that within --max-twist, which
+          torso_5 takes up;
+        * ``chest_rotation``, ``head_rotation`` (T, 3, 3): the targets of the robot's chest and head relative to the
+          base, turned by the twist (the chest rolls with her pelvis with --chest-roll-source pelvis);
+          ``chest_height`` (T,) and ``chest_height_ref``: her chest height and its 80th percentile over the clip [m];
+        * ``hip_sway`` (T,) [m], ``pelvis_roll`` and ``pelvis_pitch`` (T,) [rad]: around their medians over the clip;
+        * ``arm_frame`` (T, 3, 3): the frame her arm segments are carried onto the robot's chest from (--arm-frame);
+          ``segments``: per side, her upper arm and forearm (T, 3) in her heading frame, from the arm keypoints
+          (--arm-smoothing) [m]; ``segment_lengths``: per side, her median upper-arm and forearm lengths over the
+          clip, which the robot's arm targets are scaled by, from the body keypoints (--smoothing), not the arm
+          keypoints of ``segments`` [m]; ``arm_directions`` (T, 2, 2, 3): her segments as unit vectors
+          in her chest frame (sides in :data:`SIDES` order, segments :data:`ARM_SEGMENTS`);
+        * ``hand_in_forearm``: per side, her hand (wrist to middle knuckle) in her forearm's frame (T, 3);
+          ``hand_frame``: which frame that is (metadata ``hand_frame``).
+
+    Raises:
+        OptionError: See :func:`resolve_options`.
+    """
+    # before the keypoints are read: a margin the shaping stage cannot hold would fail only after the whole IK
+    resolve_options(args)
     keypoints, names, source = load_keypoints(args.keypoints, args.rate, args.smoothing, args.settle_time)
     idx = {n: i for i, n in enumerate(names)}
     arm_keypoints = load_keypoints(args.keypoints, args.rate, args.arm_smoothing, args.settle_time)[0]
     joint = lambda name: keypoints[:, idx[name]]  # noqa: E731
-    num_frames, dt = len(keypoints), 1.0 / args.rate
+    num_frames = len(keypoints)
     # the clip without the held last pose: what the dancer's reference values (medians, heights) are taken over
     clip = slice(0, num_frames - int(round(round(args.settle_time * source["fps"]) / source["fps"] * args.rate)))
 
@@ -730,8 +1124,33 @@ def main(argv: list[str] | None = None) -> int:
             frames = continuous_forearm_frames(arm, fore, hand, args.min_elbow_flexion)
             hand_in_forearm[side] = np.einsum("tji,tj->ti", frames, knuckle - hand)
 
-    lag = rot_z(np.clip(yaw_lag, -args.max_twist, args.max_twist))
-    chest_r = lag @ anatomical_frame(local("Neck1") - local("Spine1"), local("LeftArm") - local("RightArm"))
+    twist = np.clip(yaw_lag, -args.max_twist, args.max_twist)
+    lag = rot_z(twist)
+    # the dancer's chest in her heading frame; turned by the twist it is the robot chest's target relative to the base
+    chest_anat = anatomical_frame(local("Neck1") - local("Spine1"), local("LeftArm") - local("RightArm"))
+    chest_r = lag @ chest_anat
+    # the frame her arm segments are taken in before solve carries them onto the robot's chest: her chest, or her chest
+    # turned by the twist, which cancels the robot chest's twist and leaves the segments as they are in her heading
+    # frame (--arm-frame heading)
+    arm_r = chest_anat if args.arm_frame == "chest" else chest_r
+    # her upper arm and forearm (T, 3) per side in her heading frame, from the less smoothed arm keypoints
+    segments = {}
+    for side, human in SIDES.items():
+        her_shoulder, her_elbow, her_wrist = (local_arm(f"{human}{name}") for name in ("Arm", "ForeArm", "Hand"))
+        segments[side] = (her_elbow - her_shoulder, her_wrist - her_elbow)
+    # and as unit vectors (T, 2, 2, 3) in her chest frame: what arm_direction_error_deg compares the robot's with
+    dancer_arm_directions = np.stack(
+        [np.stack([np.einsum("tji,tj->ti", chest_anat, s) for s in segments[side]], axis=1) for side in SIDES], axis=1
+    )
+    dancer_arm_directions /= np.linalg.norm(dancer_arm_directions, axis=-1, keepdims=True)
+    # her segment lengths over the clip, which the robot's arm targets are scaled by
+    segment_lengths = {
+        side: (
+            np.median(np.linalg.norm(local(f"{human}ForeArm") - local(f"{human}Arm"), axis=1)[clip]),
+            np.median(np.linalg.norm(local(f"{human}Hand") - local(f"{human}ForeArm"), axis=1)[clip]),
+        )
+        for side, human in SIDES.items()
+    }
     head_up = local("HeadEnd") - local("Neck2")
     eyes = 0.5 * (local("LeftEye") + local("RightEye"))
     head_r = lag @ anatomical_frame(head_up, np.cross(head_up, eyes - local("Head")))
@@ -758,8 +1177,85 @@ def main(argv: list[str] | None = None) -> int:
             ]
         )
 
+    return SimpleNamespace(
+        keypoint_metadata=source,
+        num_frames=num_frames,
+        clip=clip,
+        heading=yaw_h,
+        heading_zero=yaw_zero,
+        dancer_base=dancer_base,
+        base_pose=base_pose,
+        yaw_lag=yaw_lag,
+        twist=twist,
+        chest_rotation=chest_target_r,
+        chest_height=chest_height,
+        chest_height_ref=chest_height_ref,
+        head_rotation=head_r,
+        hip_sway=hip_sway,
+        pelvis_roll=pelvis_roll,
+        pelvis_pitch=pelvis_pitch,
+        arm_frame=arm_r,
+        segments=segments,
+        segment_lengths=segment_lengths,
+        arm_directions=dancer_arm_directions,
+        hand_in_forearm=hand_in_forearm,
+        hand_frame=hand_frame,
+    )
+
+
+def solve(
+    args: argparse.Namespace, reference: SimpleNamespace, *, progress: Callable[[str], None] | None = None
+) -> tuple[np.ndarray, np.ndarray, dict]:
+    """The robot's joint motion for the dancer's reference of :func:`dancer_reference`: the second stage of
+    :func:`main`.
+
+    Converges on the first frame, takes one IK step per output frame (:func:`solve_step`) and, with --torque-shaping,
+    shapes the torques of the whole motion (:func:`torque_shaping.shape_torques`); every per-frame figure is then
+    measured again on the shaped motion, so the diagnostics describe the motion returned.
+
+    Args:
+        args: The options the reference was made with; checked again first (:func:`resolve_options`), as a caller may
+            have changed them since.
+        reference: The dancer's reference.
+        progress: Called with each progress line of the torque shaping stage (a program can take a minute); None
+            keeps the stage quiet.
+
+    Returns:
+        The joint positions (T, 22) in :data:`motion_io.JOINT_NAMES` order [rad]; the base pose (T, 3) they go with,
+        a copy of ``reference.base_pose`` (the IK does not move the base); and the diagnostics, a dict of arrays with
+        one row per frame:
+
+        * ``clearance_m`` (T,): the distance of the closest capsule pair [m]; ``closest_pair`` (T,): its index in
+          ``collision_pairs``;
+        * ``com_x_m`` (T,): the center of mass ahead of the base origin [m] (the wheels with --com-wheels);
+        * ``wrist_target_m``, ``elbow_target_m`` (T, 2, 3): each frame's own arm targets in the base frame [m], set
+          when it was the look-ahead frame of a step; NaN on frames 1 .. arm lead - 1, which never are (the arm lead
+          is ``round(1 / --arm-task-gain) - 1`` frames); ``wrist_error_m``, ``elbow_error_m`` (T, 2): how far
+          ``link_*_arm_6`` and ``link_*_arm_3`` are from them [m], NaN on the frames without them;
+        * ``arm_directions`` (T, 2, 2, 3): the robot's upper arms and forearms in its chest frame
+          (:func:`robot_arm_directions`);
+        * ``step_tag`` (T,): what the frame's IK step gave up (:func:`solve_step`; ``''`` nothing);
+        * ``motion_limit_conflict`` (T,): the step changed a joint velocity faster than --acceleration;
+          ``motion_limit_braking`` (T,): braking before a position limit set the bound of one of those joints;
+          ``motion_limit_excess`` (T, 22): each such joint's velocity change over --acceleration * dt, 0 for the
+          others;
+
+        and, of the run: ``arm_ratios`` (per side, the robot's upper arm and forearm over hers), ``collision_pairs``,
+        ``collision_shapes``, ``links_without_capsule`` (:func:`collision_model.links_without_capsule`) and
+        ``torque_shaping`` (metadata ``torque_shaping``). Sides are in :data:`SIDES` order.
+
+    Raises:
+        OptionError: See :func:`resolve_options`; or the margins leave a joint no range, or the URDF has no capsules
+            on an arm.
+        RuntimeError: An IK step has no solution even with the joint motion limits alone.
+    """
+    # before the IK: a margin the shaping stage cannot hold would fail only after it
+    resolve_options(args)
+    num_frames, dt = reference.num_frames, 1.0 / args.rate
+    base_pose = reference.base_pose
+
     # -- robot
-    full, model = reduced_model(args.urdf)
+    _, model = reduced_model(args.urdf)
     data = model.createData()
     q0 = pin.neutral(model)
     pin.framesForwardKinematics(model, data, q0)
@@ -775,10 +1271,9 @@ def main(argv: list[str] | None = None) -> int:
     pin.framesForwardKinematics(model, data, q0)
     head_link0 = data.oMf[frame("link_head_2")].rotation.copy()
     ratios = {}
-    for side, human in SIDES.items():
+    for side in SIDES:
         shoulder, elbow, wrist = (data.oMf[frame(f"link_{side}_arm_{k}")].translation for k in (1, 3, 6))
-        upper_h = np.median(np.linalg.norm(local(f"{human}ForeArm") - local(f"{human}Arm"), axis=1)[clip])
-        fore_h = np.median(np.linalg.norm(local(f"{human}Hand") - local(f"{human}ForeArm"), axis=1)[clip])
+        upper_h, fore_h = reference.segment_lengths[side]
         ratios[side] = (np.linalg.norm(elbow - shoulder) / upper_h, np.linalg.norm(wrist - elbow) / fore_h)
 
     # limits: margin inside the position limits, scaled velocity limits
@@ -802,7 +1297,7 @@ def main(argv: list[str] | None = None) -> int:
     # margins this wide leave a joint no range, and the IK would run on inverted bounds
     for name, i in zip(JOINT_NAMES, q_index, strict=True):
         if model.lowerPositionLimit[i] > model.upperPositionLimit[i]:
-            parser.error(
+            raise OptionError(
                 f"{name} has no range left inside --limit-margin {args.limit_margin}, --range-margin-fraction"
                 f" {args.range_margin_fraction} and --shoulder-roll-limit {args.shoulder_roll_limit}"
             )
@@ -829,10 +1324,11 @@ def main(argv: list[str] | None = None) -> int:
             args.braking[0] if name.startswith("torso") else args.braking[1] if "arm" in name else args.braking[2]
         )
     acceleration_limit = JointMotionLimit(model, ids, acceleration, braking)
-    limits = [acceleration_limit]
-    torque_limit_ = JointTorqueLimit(model, ids, list(JOINT_NAMES), args.torque_margin) if args.torque_limit else None
-    if torque_limit_ is not None:
-        limits.append(torque_limit_)
+    torque_limit_ = None
+    if args.torque_limit:
+        torque_limit_ = JointTorqueLimit(model, ids, list(JOINT_NAMES), args.torque_margin, urdf=args.urdf)
+        if Path(args.urdf).resolve() != DEFAULT_URDF.resolve():
+            print(f"note: gear ratings from {args.urdf}; drive tables are Model M v1.2's (motion_io.DRIVE_*)")
     # the base's acceleration in its own frame: the links feel it like gravity
     base_velocity = np.gradient(base_pose, dt, axis=0)
     base_acceleration_w = np.gradient(base_velocity[:, :2], dt, axis=0)
@@ -848,7 +1344,11 @@ def main(argv: list[str] | None = None) -> int:
     q = q_stance.copy()
     q = np.clip(q, model.lowerPositionLimit, model.upperPositionLimit)
     ready = q.copy()
-    collision_model, collision_pairs = build_collision_model(model, args.urdf)
+    try:
+        collision_model, collision_pairs = build_collision_model(model, args.urdf)
+    except ValueError as error:
+        raise OptionError(str(error)) from error
+    unprotected = links_without_capsule(args.urdf)
     configuration = pink.Configuration(
         model, data, q, collision_model=collision_model, collision_data=pin.GeometryData(collision_model)
     )
@@ -901,10 +1401,13 @@ def main(argv: list[str] | None = None) -> int:
     wrist_posture = JointPostureTask(wrist_rows, cost=args.wrist_posture_cost)
     wrist_posture.set_target(ready)
     # whole-robot center of mass toward the middle of the support triangle: the upper body has to carry its share.
-    # Pinocchio's fixed-base model leaves the root link out of its center of mass, so the base link's mass and
-    # center of mass come from the URDF and the upper body's target is set to put the whole robot's where it belongs
+    # Pinocchio's fixed-base model leaves its root out of the center of mass, so the fixed part's mass and center of
+    # mass are added and the upper body's target is set to put the whole robot's where it belongs. With --com-wheels
+    # the fixed part is the reduced model's root, the base link and the four locked wheels (99.8 kg), as in the
+    # support check; without it the URDF's base link alone (89.7 kg), as the motions made before 2026-12: their whole
+    # center of mass sits about 3.7 mm behind --com-target-x
     upper_mass = pin.computeTotalMass(model)
-    base_mass, base_com = base_inertial(args.urdf)
+    base_mass, base_com = fixed_part_inertial(model) if args.com_wheels else base_inertial(args.urdf)
     base_com = base_com[:2]
     support_center = np.array([args.com_target_x, 0.0])
     com_target = np.zeros(3)
@@ -934,34 +1437,37 @@ def main(argv: list[str] | None = None) -> int:
     if args.hip_roll_gain > 0 or args.hip_pitch_gain > 0:
         tasks.append(hip_angle_task)
 
-    wrist_targets = [dict() for _ in range(num_frames)]
-    elbow_targets = [dict() for _ in range(num_frames)]
+    # each frame's own arm targets, set when it is the look-ahead frame of a step
+    wrist_target = np.full((num_frames, len(SIDES), 3), np.nan)
+    elbow_target = np.full_like(wrist_target, np.nan)
 
     def set_targets(k: int, arm_k: int) -> None:
         """Targets of the body tasks at frame ``k`` and of the arm tasks at frame ``arm_k``."""
-        rotation = chest_target_r[k] @ torso_link0.rotation
+        rotation = reference.chest_rotation[k] @ torso_link0.rotation
         position = torso_link0.translation.copy()
-        position[2] += args.height_gain * (chest_height[k] - chest_height_ref)
+        position[2] += args.height_gain * (reference.chest_height[k] - reference.chest_height_ref)
         torso_task.set_target(pin.SE3(rotation, position))
         hip = hip_link0.copy()
-        hip[1] += args.hip_sway_gain * hip_sway[k]
+        hip[1] += args.hip_sway_gain * reference.hip_sway[k]
         hip_task.set_target(pin.SE3(np.eye(3), hip))
-        tilt = pin.rpy.rpyToMatrix(args.hip_roll_gain * pelvis_roll[k], args.hip_pitch_gain * pelvis_pitch[k], 0.0)
+        tilt = pin.rpy.rpyToMatrix(
+            args.hip_roll_gain * reference.pelvis_roll[k], args.hip_pitch_gain * reference.pelvis_pitch[k], 0.0
+        )
         hip_angle_task.set_target(pin.SE3(hip_rotation0 @ tilt, np.zeros(3)))
-        head_task.set_target(pin.SE3(head_r[k] @ head_link0, np.zeros(3)))
-        # arm segments in the dancer's chest frame, mapped onto the robot's current chest frame
+        head_task.set_target(pin.SE3(reference.head_rotation[k] @ head_link0, np.zeros(3)))
+        # arm segments in the dancer's arm frame (--arm-frame), mapped onto the robot's current chest frame
         robot_chest = configuration.get_transform_frame_to_world("link_torso_5").rotation @ torso_link0.rotation.T
-        to_robot = robot_chest @ chest_r[arm_k].T
-        for side, human in SIDES.items():
+        to_robot = robot_chest @ reference.arm_frame[arm_k].T
+        for j, side in enumerate(SIDES):
             shoulder = configuration.get_transform_frame_to_world(f"link_{side}_arm_1").translation
-            upper = to_robot @ (local_arm(f"{human}ForeArm")[arm_k] - local_arm(f"{human}Arm")[arm_k])
-            fore = to_robot @ (local_arm(f"{human}Hand")[arm_k] - local_arm(f"{human}ForeArm")[arm_k])
+            upper = to_robot @ reference.segments[side][0][arm_k]
+            fore = to_robot @ reference.segments[side][1][arm_k]
             elbow = shoulder + ratios[side][0] * upper
             wrist = elbow + ratios[side][1] * fore
             elbow_tasks[side].set_target(pin.SE3(np.eye(3), elbow))
             wrist_tasks[side].set_target(pin.SE3(np.eye(3), wrist))
-            wrist_targets[arm_k][side] = wrist
-            elbow_targets[arm_k][side] = elbow
+            wrist_target[arm_k, j] = wrist
+            elbow_target[arm_k, j] = elbow
             # the dancer's wrist bend: her hand in the frame of her forearm, carried onto the robot's forearm as it
             # is now, so the bend is reproduced even where the arm itself is off
             robot_forearm = limb_frame(
@@ -969,7 +1475,7 @@ def main(argv: list[str] | None = None) -> int:
                 configuration.get_transform_frame_to_world(f"link_{side}_arm_3").translation,
                 configuration.get_transform_frame_to_world(f"link_{side}_arm_6").translation,
             )
-            hand = robot_forearm @ hand_in_forearm[side][arm_k]
+            hand = robot_forearm @ reference.hand_in_forearm[side][arm_k]
             hand_tasks[side].set_target(pin.SE3(point_frame(configuration, f"ee_{side}", hand), np.zeros(3)))
 
     # converge on the first frame (not recorded), then one bounded step per output frame
@@ -988,77 +1494,164 @@ def main(argv: list[str] | None = None) -> int:
         set_targets(0, 0)
     solution = np.zeros((num_frames, len(JOINT_NAMES)))
     clearance = np.zeros(num_frames)
+    closest_pair = np.zeros(num_frames, dtype=int)
     com_x = np.zeros(num_frames)
-    infeasible = 0
-    torque_relaxed = 0
-    wrist_error = np.zeros((num_frames, 2))
-    elbow_error = np.zeros((num_frames, 2))
+    step_tag = [""] * num_frames
+    conflict = np.zeros(num_frames, dtype=bool)
+    braking_won = np.zeros(num_frames, dtype=bool)
+    excess = np.zeros((num_frames, len(acceleration_limit.v_index)))
+    wrist_error = np.zeros((num_frames, len(SIDES)))
+    elbow_error = np.zeros((num_frames, len(SIDES)))
+    arm_directions = np.zeros_like(reference.arm_directions)
+
+    def measure_frame(k: int) -> None:
+        """The per-frame figures of frame ``k`` from the configuration as it is: center of mass, clearance, arm
+        directions and arm target errors. The IK loop measures each frame it solves; after torque shaping every frame
+        is measured again, so the figures describe the motion returned."""
+        com_x[k] = (upper_mass * pin.centerOfMass(model, data, configuration.q)[0] + base_mass * base_com[0]) / (
+            upper_mass + base_mass
+        )
+        distances = [r.min_distance for r in configuration.collision_data.distanceResults]
+        closest_pair[k] = int(np.argmin(distances))
+        clearance[k] = distances[closest_pair[k]]
+        arm_directions[k] = robot_arm_directions(configuration.get_transform_frame_to_world, torso_link0.rotation)
+        for j, side in enumerate(SIDES):
+            # against the target of this frame (set when it was the look-ahead frame), not the look-ahead target; NaN
+            # on a frame without one
+            wrist_error[k, j] = np.linalg.norm(
+                configuration.get_transform_frame_to_world(f"link_{side}_arm_6").translation - wrist_target[k, j]
+            )
+            elbow_error[k, j] = np.linalg.norm(
+                configuration.get_transform_frame_to_world(f"link_{side}_arm_3").translation - elbow_target[k, j]
+            )
+
     # the first-order follow lags by about dt / gain: aim at the keypoints that far ahead
     lead = int(round(1.0 / args.task_gain)) - 1
     arm_lead = int(round(1.0 / arm_gain)) - 1
     for k in range(num_frames):
         set_targets(min(k + lead, num_frames - 1), min(k + arm_lead, num_frames - 1))
         if torque_limit_ is not None:
-            torque_limit_.base_acceleration = base_acceleration_b[k]
-        try:
-            velocity = pink.solve_ik(
-                configuration, tasks, dt, "daqp", limits=limits, barriers=barriers, safety_break=False
-            )
-        except pink.exceptions.NoSolutionFound:
-            # the collision barrier or the joint limits can demand more than the acceleration bound allows;
-            # clearance and limits win, the step is counted
-            # where the collision barrier cannot be met within the joint limits, the joints brake and the
-            # step goes without it; the clearance of the result is checked afterwards
-            try:
-                velocity = pink.solve_ik(configuration, tasks, dt, "daqp", limits=limits, safety_break=False)
-            except pink.exceptions.NoSolutionFound:
-                # braking before a position limit can need more torque than the bound leaves: the limits win
-                velocity = pink.solve_ik(configuration, tasks, dt, "daqp", limits=limits[:1], safety_break=False)
-                torque_relaxed += 1
-            infeasible += 1
+            # the step starts from frame k - 1 (the converged first pose for frame 0): that frame's base acceleration
+            torque_limit_.base_acceleration = base_acceleration_b[max(k - 1, 0)]
+        velocity, step_tag[k] = solve_step(
+            configuration, tasks, dt, acceleration_limit, torque_limit_, barriers, where=f"frame {k} ({k * dt:.2f} s)"
+        )
+        # a velocity change beyond --acceleration: braking before a position limit won over it (JointMotionLimit), or
+        # the QP's solution missed its bound by more than the solver's tolerance
+        change = np.abs(velocity - acceleration_limit.v_prev)[acceleration_limit.v_index]
+        bound = acceleration_limit.acceleration * dt
+        over = (change - bound) * dt > MOTION_LIMIT_STEP_TOLERANCE
+        if over.any():
+            conflict[k] = True
+            braking_won[k] = acceleration_limit.braking_wins[over].any()
+            excess[k, over] = change[over] / bound[over]
         acceleration_limit.v_prev = velocity
         if torque_limit_ is not None:
             torque_limit_.v_prev = velocity
         smooth.set_last_integration(velocity, dt)
         configuration.integrate_inplace(velocity, dt)
         solution[k] = configuration.q[q_index]
-        com_x[k] = (upper_mass * pin.centerOfMass(model, data, configuration.q)[0] + base_mass * base_com[0]) / (
-            upper_mass + base_mass
-        )
-        clearance[k] = min(r.min_distance for r in configuration.collision_data.distanceResults)
-        for j, side in enumerate(SIDES):
-            # against the target of this frame (set when it was the look-ahead frame), not the look-ahead target
-            target = wrist_targets[k].get(side, wrist_tasks[side].transform_target_to_world.translation)
-            wrist_error[k, j] = np.linalg.norm(
-                configuration.get_transform_frame_to_world(f"link_{side}_arm_6").translation - target
-            )
-            target = elbow_targets[k].get(side, elbow_tasks[side].transform_target_to_world.translation)
-            elbow_error[k, j] = np.linalg.norm(
-                configuration.get_transform_frame_to_world(f"link_{side}_arm_3").translation - target
-            )
+        measure_frame(k)
 
-    window = np.full(min(int(round(args.rate)), num_frames), 1.0 / min(int(round(args.rate)), num_frames))
-    metadata = {
+    torque_shaping = {"enabled": False}
+    if args.torque_shaping:
+        shaping_settings = ShapingSettings(margin=args.torque_margin)
+
+        def progress_line(event: dict) -> None:
+            progress(shaping_progress_line(event, shaping_settings))
+
+        shaped, report = shape_torques(
+            solution,
+            base_pose,
+            args.rate,
+            # the limits the IK kept: shrunk ranges, scaled speeds, --acceleration (JOINT_NAMES order, as ids)
+            lower=acceleration_limit.lower,
+            upper=acceleration_limit.upper,
+            velocity_limit=acceleration_limit.velocity,
+            acceleration_limit=acceleration_limit.acceleration,
+            model=model,
+            collision_model=collision_model,
+            min_distance=args.min_distance,
+            settings=shaping_settings,
+            urdf=args.urdf,
+            progress=None if progress is None else progress_line,
+        )
+        torque_shaping = {"enabled": True, **report}
+        if not np.array_equal(shaped, solution):
+            solution = shaped
+            for k in range(num_frames):
+                q_frame = configuration.q.copy()
+                q_frame[q_index] = solution[k]
+                configuration.update(q_frame)
+                measure_frame(k)
+
+    diagnostics = {
+        "clearance_m": clearance,
+        "closest_pair": closest_pair,
+        "com_x_m": com_x,
+        "wrist_target_m": wrist_target,
+        "elbow_target_m": elbow_target,
+        "wrist_error_m": wrist_error,
+        "elbow_error_m": elbow_error,
+        "arm_directions": arm_directions,
+        "step_tag": np.array(step_tag),
+        "motion_limit_conflict": conflict,
+        "motion_limit_braking": braking_won,
+        "motion_limit_excess": excess,
+        "arm_ratios": ratios,
+        "collision_pairs": collision_pairs,
+        "collision_shapes": len(collision_model.geometryObjects),
+        "links_without_capsule": unprotected,
+        "torque_shaping": torque_shaping,
+    }
+    # a copy: editing the returned pose must not change the reference that motion_metadata measures the base against
+    return solution, base_pose.copy(), diagnostics
+
+
+def motion_metadata(args: argparse.Namespace, reference: SimpleNamespace, diagnostics: dict) -> dict:
+    """The metadata :func:`main` writes with the motion, from the options, the dancer's reference and the diagnostics
+    of :func:`solve` (:func:`motion_io.write_motion` adds the motion's own check, ``feasibility``)."""
+    dt = 1.0 / args.rate
+    clearance, com_x = diagnostics["clearance_m"], diagnostics["com_x_m"]
+    # frames 1 .. arm_lead - 1 never get arm targets of their own (frame 0's are set before the first step, the
+    # look-ahead starts at arm_lead): their error would be against another frame's target
+    measured = ~np.isnan(diagnostics["wrist_target_m"][:, 0, 0])
+    wrist_error, elbow_error = diagnostics["wrist_error_m"][measured], diagnostics["elbow_error_m"][measured]
+    window_frames = min(int(round(args.rate)), len(wrist_error))
+    window = np.full(window_frames, 1.0 / window_frames)
+    base_yaw_rate = np.gradient(reference.base_pose, dt, axis=0)[:, 2]
+    worst_frame = int(clearance.argmin())
+    # times of the steps that gave something up (solve_step tags), from Python ints: numpy's round differs
+    torque_relaxed_at = [round(k * dt, 2) for k, tag in enumerate(diagnostics["step_tag"]) if "torque" in tag]
+    barrier_dropped_at = [round(k * dt, 2) for k, tag in enumerate(diagnostics["step_tag"]) if "barrier" in tag]
+    conflict_peak = diagnostics["motion_limit_excess"].max(axis=0)
+    collision_pairs = diagnostics["collision_pairs"]
+    return {
         "source": "retarget_dance.py",
         "keypoints": str(args.keypoints.resolve()),
-        "keypoint_metadata": source,
+        "keypoint_metadata": reference.keypoint_metadata,
         "args": {k: str(v) for k, v in vars(args).items()},
-        "base_path_deviation_m": round(float(np.linalg.norm(dancer_base[:, :2] - base_pose[:, :2], axis=1).max()), 3),
-        "base_yaw_lag_rad_max": round(float(np.abs(yaw_lag).max()), 3),
-        "dancer_heading_at_start_deg": round(float(np.degrees(yaw_h[0] - yaw_zero)), 1),
-        "arm_ratios": {s: [round(float(r), 3) for r in v] for s, v in ratios.items()},
+        "base_path_deviation_m": round(
+            float(np.linalg.norm(reference.dancer_base[:, :2] - reference.base_pose[:, :2], axis=1).max()), 3
+        ),
+        "base_yaw_lag_rad_max": round(float(np.abs(reference.yaw_lag).max()), 3),
+        "dancer_heading_at_start_deg": round(float(np.degrees(reference.heading[0] - reference.heading_zero)), 1),
+        "arm_ratios": {s: [round(float(r), 3) for r in v] for s, v in diagnostics["arm_ratios"].items()},
         "min_link_distance_m": round(float(clearance.min()), 4),
         "com_x_m": {
             "mean": round(float(com_x.mean()), 4),
             "min": round(float(com_x.min()), 4),
             "max": round(float(com_x.max()), 4),
         },
-        "infeasible_ik_steps": infeasible,
-        "torque_limit_relaxed_steps": torque_relaxed,
-        "hand_frame": hand_frame,
+        # steps whose constraints could not all be met (solve_step)
+        "infeasible_ik_steps": int(np.count_nonzero(diagnostics["step_tag"] != "")),
+        "torque_limit_relaxed_steps": len(torque_relaxed_at),
+        "hand_frame": reference.hand_frame,
+        # over the frames with a target of their own (``frames``)
         "wrist_target_error_m": {
             "mean": round(float(wrist_error.mean()), 4),
             "p95": round(float(np.percentile(wrist_error, 95)), 4),
+            "frames": int(measured.sum()),
         },
         # per arm, and the worst second of it: an arm that stops following shows here, not in the clip's mean
         "arm_target_error_m": {
@@ -1071,9 +1664,72 @@ def main(argv: list[str] | None = None) -> int:
             }
             for j, side in enumerate(SIDES)
         },
+        # the center of mass held and reported (com_x_m) counts the wheels (--com-wheels)
+        "com_includes_wheels": args.com_wheels,
+        "barrier_dropped_steps": len(barrier_dropped_at),
+        "barrier_dropped_at_s": barrier_dropped_at[:LISTED_STEP_TIMES],
+        "torque_limit_relaxed_at_s": torque_relaxed_at[:LISTED_STEP_TIMES],
+        # steps whose velocity changed faster than --acceleration allows, and those of them where braking before a
+        # position limit set the bound (the others: the QP's solution missed it)
+        "motion_limit_conflict_steps": int(np.count_nonzero(diagnostics["motion_limit_conflict"])),
+        "motion_limit_braking_steps": int(np.count_nonzero(diagnostics["motion_limit_braking"])),
+        # largest velocity change of a step over --acceleration * dt, per joint that went beyond it
+        "motion_limit_conflict_peak": {
+            JOINT_NAMES[i]: round(float(conflict_peak[i]), 3)
+            for i in np.argsort(-conflict_peak, kind="stable")
+            if conflict_peak[i] > 0.0
+        },
+        "min_link_distance_at_s": round(worst_frame * dt, 2),
+        "closest_link_pair": collision_pairs[diagnostics["closest_pair"][worst_frame]],
+        # what the barrier keeps clear: links of the arms and the head without a capsule are not, unless another
+        # capsule holds them (the link_*_arm_5 capsule holds arm_6 and the closed gripper)
+        "self_collision": {
+            "shapes": diagnostics["collision_shapes"],
+            "pairs": len(collision_pairs),
+            "moving_links_without_shape": diagnostics["links_without_capsule"],
+        },
+        "torque_limit": {
+            "enabled": args.torque_limit,
+            "margin": args.torque_margin,
+            "target_ratio": round(1.0 - args.torque_margin, 6) if args.torque_limit else 1.0,
+            "gear_ratings_urdf": str(args.urdf) if args.torque_limit else None,
+            # its torques take the base's linear acceleration only (JointTorqueLimit)
+            "base_rotation_modelled": False,
+            "peak_base_yaw_rate_rad_s": round(float(np.abs(base_yaw_rate).max()), 3),
+            "peak_base_yaw_acceleration_rad_s2": round(float(np.abs(np.gradient(base_yaw_rate, dt)).max()), 3),
+        },
+        "retarget_revision": RETARGET_REVISION,
+        # what the arm segments were taken in (--arm-frame; a file without it was made with 'heading')
+        "arm_frame": args.arm_frame,
+        # every frame, the robot's arms at frame k against hers at frame k, not against a target
+        "arm_direction_error_deg": arm_direction_error_summary(
+            diagnostics["arm_directions"], reference.arm_directions, args.rate, reference.twist
+        ),
+        # the stage after the IK (--torque-shaping); a file without it was not shaped
+        "torque_shaping": diagnostics["torque_shaping"],
     }
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Retarget with the options ``argv`` (the command line if None) and write the motion; returns the exit code.
+
+    The stages: :func:`dancer_reference`, :func:`solve`, :func:`motion_metadata` and ``motion_io.write_motion``; main
+    adds the printed report, the warnings and the exit status.
+    """
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        reference = dancer_reference(args)
+        solution, base_pose, diagnostics = solve(
+            args, reference, progress=lambda line: print(line, file=sys.stderr, flush=True)
+        )
+    except OptionError as error:
+        parser.error(str(error))
+    num_frames, dt = len(solution), 1.0 / args.rate
+    metadata = motion_metadata(args, reference, diagnostics)
+    warnings_ = retarget_warnings(metadata, args.min_distance)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    report = write_motion(args.output, args.rate, solution, base_pose, metadata, full, args.urdf)
+    report = write_motion(args.output, args.rate, solution, base_pose, metadata, urdf=args.urdf)
     print(f"wrote {args.output} ({num_frames} frames, {dt * (num_frames - 1):.2f} s)")
     worst = sorted(report["peak_speed_ratio"].items(), key=lambda kv: -kv[1])[:5]
     print(
@@ -1083,26 +1739,43 @@ def main(argv: list[str] | None = None) -> int:
                 "base_yaw_lag_rad_max": metadata["base_yaw_lag_rad_max"],
                 "min_link_distance_m": metadata["min_link_distance_m"],
                 "com_x_m": metadata["com_x_m"],
-                "infeasible_ik_steps": infeasible,
+                "infeasible_ik_steps": metadata["infeasible_ik_steps"],
                 "wrist_target_error_m": metadata["wrist_target_error_m"],
                 "arm_target_error_m": metadata["arm_target_error_m"],
                 "limit_violations": report["limit_violations"],
                 "support": report["support"],
-                "torque_limit_relaxed_steps": torque_relaxed,
+                "torque_limit_relaxed_steps": metadata["torque_limit_relaxed_steps"],
                 "torque": report["torque"],
                 "drive_torque_over_current_limit": report["drive_torque_over_current_limit"],
                 "peak_speed_ratio": dict(worst),
                 "peak_base_velocity": report["peak_base_velocity"],
                 "peak_base_acceleration": report["peak_base_acceleration"],
                 "verdict": report["verdict"],
+                "barrier_dropped_steps": metadata["barrier_dropped_steps"],
+                "motion_limit_conflict_steps": metadata["motion_limit_conflict_steps"],
+                "min_link_distance_at_s": metadata["min_link_distance_at_s"],
+                "closest_link_pair": metadata["closest_link_pair"],
+                "arm_frame": args.arm_frame,
+                "arm_direction_error_deg": metadata["arm_direction_error_deg"],
+                "torque_shaping": shaping_summary(metadata["torque_shaping"]),
             },
             indent=1,
         )
     )
-    for line in verdict_messages(report):
+    for line in [*verdict_messages(report), *warnings_]:
         print(line)
+    collision = metadata["self_collision"]
+    if collision["moving_links_without_shape"]:
+        print(
+            f"note: the self-collision barrier ({collision['shapes']} capsules, {collision['pairs']} pairs) has no"
+            f" shape on {', '.join(collision['moving_links_without_shape'])}: those links are kept clear only inside"
+            " another link's capsule (Model M v1.2: link_*_arm_6 and the closed gripper inside link_*_arm_5; the head"
+            " is not)."
+        )
     # exit status 0 unless --strict (owner decision 2026-12-01): scripts that chain on it keep working
-    return verdict_exit_status(report["verdict"], strict=True) if args.strict else 0
+    if not args.strict:
+        return 0
+    return 1 if warnings_ else verdict_exit_status(report["verdict"], strict=True)
 
 
 if __name__ == "__main__":

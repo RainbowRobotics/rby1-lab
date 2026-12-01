@@ -146,6 +146,12 @@ with it may touch that soft limit: the float32 motion file (1.1e-7 rad) and the 
 narrower than the URDF's) put it a few 1e-7 rad past, so a check against the soft limit needs a tolerance of about
 1e-6 rad."""
 
+CLEARANCE_TOLERANCE = 0.002
+"""How far below its ``--min-distance`` a retargeted motion's link clearance may come before the retargeter warns [m].
+The collision barrier is soft: links approach the distance at a finite gain and a step can cross it a little (crisp_v6
+keeps 3.98 cm for 4 cm). ``deploy/tools/check_motion_clearance.BARRIER_TOLERANCE`` gates references with the same
+value (a test keeps them equal; deploy keeps its own literal because it is installed alone on a UPC)."""
+
 ##
 # Feasibility verdict of a motion (check_motion, feasibility_verdict)
 ##
@@ -300,6 +306,18 @@ def base_inertial(urdf: Path = DEFAULT_URDF) -> tuple[float, np.ndarray]:
     origin = inertial.find("origin")
     com = np.array([float(v) for v in (origin.get("xyz") if origin is not None else "0 0 0").split()])
     return float(inertial.find("mass").get("value")), com
+
+
+def fixed_part_inertial(model: pin.Model) -> tuple[float, np.ndarray]:
+    """Mass [kg] and center of mass (3,) [m, base frame] of what a fixed-base model holds rigidly at its root.
+
+    Pinocchio keeps the root link's inertia, and that of every link fixed to it, in ``model.inertias[0]`` and leaves it
+    out of ``computeTotalMass`` and ``centerOfMass``. In the retargeter's reduced model (the wheels locked) that is the
+    ``base`` link and the four wheels, 99.8 kg; in :func:`load_model`'s model the base link alone
+    (:func:`base_inertial`).
+    """
+    inertia = model.inertias[0]
+    return float(inertia.mass), np.array(inertia.lever)
 
 
 def joint_limits(model: pin.Model, names=JOINT_NAMES) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -496,7 +514,7 @@ DRIVE_FRICTION = {
 COULOMB_VELOCITY = 0.02
 """Joint speed over which the drives' Coulomb friction turns from one sign to the other [rad/s]: the friction is
 ``coulomb * tanh(velocity / COULOMB_VELOCITY)``, a smooth sign, so a torque constraint linearised in the velocity
-(the planned torque shaping stage) has a derivative at rest."""
+(the torque shaping stage, ``tools/dance/torque_shaping.py``) has a derivative at rest."""
 
 
 def joint_value(table: dict, name: str):
@@ -736,10 +754,25 @@ def link_torques(
     """
     data = model.createData()
     v_index = [model.joints[model.getJointId(name)].idx_v for name in JOINT_NAMES]
+    q, velocity, acceleration = floating_motion(model, fps, joint_pos, base_pose, joint_acceleration)
+    return np.stack([pin.rnea(model, data, q[t], velocity[t], acceleration[t])[v_index] for t in range(len(q))])
+
+
+def floating_motion(
+    model: pin.Model,
+    fps: float,
+    joint_pos: np.ndarray,
+    base_pose: np.ndarray,
+    joint_acceleration: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Configurations (T, nq), velocities and accelerations (T, nv) of a free-base model following a motion: the
+    states :func:`link_torques` takes the inverse dynamics at, with ``joint_acceleration`` (T, 22) in place of the
+    motion's joint accelerations as there. The torque shaping stage linearises the torques at these states."""
     q, velocity, acceleration = _floating_motion(model, fps, joint_pos, base_pose)
     if joint_acceleration is not None:
+        v_index = [model.joints[model.getJointId(name)].idx_v for name in JOINT_NAMES]
         acceleration[:, v_index] = joint_acceleration
-    return np.stack([pin.rnea(model, data, q[t], velocity[t], acceleration[t])[v_index] for t in range(len(q))])
+    return q, velocity, acceleration
 
 
 TORQUE_ESTIMATORS = ("post_check", "one_step")
