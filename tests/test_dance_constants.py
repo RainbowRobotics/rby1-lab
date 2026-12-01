@@ -6,16 +6,64 @@
 """Values the dance task and the robot runtime keep apart and must agree on.
 
 The runtime is installed on the robot's UPC on its own, so it keeps its own literals; these tests tie them to the
-task's. The runtime is imported from ``deploy/`` without the robot SDK.
+task's. The runtime is imported from ``deploy/`` without the robot SDK. The drive data of the tools and the simulated
+actuators comes from one module, ``rby1_lab.assets.rby1_drive_data``; these tests tie its users to it.
 """
 
+import importlib.util
+import json
+import re
+import subprocess
+import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
+from isaaclab.utils.string import resolve_matching_names_values
+
+from rby1_lab.assets import rby1_drive_data
+from rby1_lab.assets.robots import RBY1_M_PLANAR_DANCE_CFG
+from rby1_lab.tasks.dance.config.rby1 import dance_env_cfg
 from rby1_lab.tasks.dance.config.rby1.dance_env_cfg import RBY1MDanceEnvCfg
 
-DEPLOY_DIR = Path(__file__).resolve().parents[1] / "deploy"
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEPLOY_DIR = PROJECT_ROOT / "deploy"
+TOOLS_DANCE_DIR = PROJECT_ROOT / "tools" / "dance"
+V15_CONTRACT = DEPLOY_DIR / "bundles" / "dance_upload_63-77_crisp_v15" / "contract.json"
+
+sys.path.insert(0, str(TOOLS_DANCE_DIR))
+
+DANCE_GROUPS_PENDING_DRIVE_DATA = {
+    "arm_wrist_roll": frozenset({"armature", "friction", "dynamic_friction", "viscous_friction", "joint_effort_limit"}),
+    "head": frozenset({"joint_effort_limit"}),
+}
+"""Dance actuator groups that keep the values of ``RBY1_M_PLANAR_CFG`` until the drive data is applied with the next
+retraining (arm_6 in the units of the corrected torque constant, head 38.5 N*m), with the fields in which they differ
+from the drive tables. Their effort limits are above the drive's current limit until then; a group that takes the
+drive data must leave this table."""
+
+ARM6_TORQUE_CONSTANT = 0.0414
+"""Corrected core torque constant of the arm_6 drive [N*m/A] (core dev 4cea75c)."""
+
+ARM6_OLD_TORQUE_CONSTANT = 0.0837
+"""arm_6 torque constant of the cores before it [N*m/A], the units of the Model A identification."""
+
+ARM6_GEAR_RATIO = 200.0
+"""Gear ratio of the arm_6 roll drive."""
+
+URDF_EFFORT = {
+    "torso_lower": 647.0,
+    "torso_upper": 232.3,
+    "arm_shoulder": 110.0,
+    "arm_elbow": 54.0,
+    "arm_wrist": 31.0,
+    "arm_wrist_roll": 31.0,
+    "head": 31.0,
+}
+"""URDF effort of each group in ``rby1_m_v1.2.urdf`` (rby1-sdk measured-mass URDF), the gear's momentary peak
+rating that the retargeting and the motion checks limit to: a change of the URDF must be checked against the drive
+tables."""
 
 
 @pytest.mark.unit
@@ -29,3 +77,427 @@ def test_runtime_base_stops_match_the_training_terminations(monkeypatch):
     safety = DanceSafetyConfig()
     assert safety.max_base_position_error == termination["max_position_error"]
     assert safety.max_base_yaw_error == termination["max_yaw_error"]
+
+
+def _load_by_path(path: Path):
+    """A deployment tool as a module, loaded from its file (the tools are scripts, not a package)."""
+    spec = importlib.util.spec_from_file_location(f"_tool_{path.stem}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _per_joint(table: dict, names) -> dict[str, object]:
+    """Value of each named joint in a table keyed by joint name patterns, resolved the way the dance task does."""
+    _, matched, values = resolve_matching_names_values(table, list(names))
+    return dict(zip(matched, values, strict=True))
+
+
+def _dance_joint_names() -> tuple[str, ...]:
+    from motion_io import JOINT_NAMES
+
+    return JOINT_NAMES
+
+
+@pytest.mark.unit
+@pytest.mark.kitless
+def test_drive_data_imports_without_isaac_lab():
+    # the retargeting tools and the checks run without Isaac Lab: an import of it here would make them need it
+    code = "\n".join(
+        (
+            "import json, sys",
+            f"sys.path.insert(0, {str(TOOLS_DANCE_DIR)!r})",
+            "import rby1_lab.assets.rby1_drive_data",
+            "import motion_io",
+            "heavy = {'isaaclab', 'isaacsim', 'omni', 'torch', 'warp'}",
+            "print(json.dumps(sorted(m for m in sys.modules if m.split('.')[0] in heavy)))",
+        )
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=120)
+    assert json.loads(result.stdout.splitlines()[-1]) == []
+
+
+@pytest.mark.unit
+def test_dance_actuators_are_the_drive_tables():
+    actuators = dict(RBY1_M_PLANAR_DANCE_CFG.actuators)
+    # a group name that is misspelt on either side cannot be skipped silently
+    assert set(rby1_drive_data.DRIVE_GROUPS) == set(actuators) - {"base_planar"}
+    names = _dance_joint_names()
+    for group in rby1_drive_data.DRIVE_GROUPS:
+        cfg = actuators[group]
+        driven = {name for name in names if any(re.fullmatch(expr, name) for expr in cfg.joint_names_expr)}
+        assert driven == {name for name in names if rby1_drive_data.drive_group(name) == group}, group
+        built = {
+            "armature": cfg.armature,
+            "friction": cfg.friction,
+            "dynamic_friction": cfg.dynamic_friction,
+            "viscous_friction": cfg.viscous_friction,
+            "joint_effort_limit": cfg.joint_effort_limit,
+        }
+        tables = {
+            "armature": rby1_drive_data.ROTOR_INERTIA[group],
+            "friction": rby1_drive_data.COULOMB_FRICTION[group],
+            "dynamic_friction": rby1_drive_data.COULOMB_FRICTION[group],
+            "viscous_friction": rby1_drive_data.VISCOUS_FRICTION[group],
+            "joint_effort_limit": rby1_drive_data.DANCE_EFFORT_LIMIT[group],
+        }
+        # the fields a pending group keeps must still differ, so the table cannot go stale; every other field is equal
+        differing = {field for field in built if built[field] != tables[field]}
+        pending = DANCE_GROUPS_PENDING_DRIVE_DATA.get(group, frozenset())
+        assert differing == pending, f"{group}: update DANCE_GROUPS_PENDING_DRIVE_DATA if it takes the drive data now"
+
+
+@pytest.mark.unit
+def test_arm6_drive_data_is_in_the_corrected_torque_constant_units():
+    from rby1_lab.assets.robots import RBY1_M_PLANAR_CFG
+
+    # user decision 2026-12-01: the Model A identification, which the general profile keeps in the old core units,
+    # scaled to the corrected torque constant
+    identified = RBY1_M_PLANAR_CFG.actuators["arm_wrist_roll"]
+    scale = ARM6_TORQUE_CONSTANT / ARM6_OLD_TORQUE_CONSTANT
+    group = "arm_wrist_roll"
+    assert rby1_drive_data.ROTOR_INERTIA[group] == pytest.approx(identified.armature * scale, abs=5e-3)
+    assert rby1_drive_data.COULOMB_FRICTION[group] == pytest.approx(identified.friction * scale, abs=5e-3)
+    assert rby1_drive_data.VISCOUS_FRICTION[group] == pytest.approx(identified.viscous_friction * scale, abs=5e-3)
+    peak = rby1_drive_data.CURRENT_LIMIT_A[group] * ARM6_TORQUE_CONSTANT * ARM6_GEAR_RATIO
+    assert rby1_drive_data.DRIVE_PEAK_TORQUE[group] == pytest.approx(peak, abs=0.05)
+    assert rby1_drive_data.DANCE_EFFORT_LIMIT[group] == rby1_drive_data.DRIVE_PEAK_TORQUE[group]
+
+
+@pytest.mark.unit
+def test_motion_io_tables_come_from_the_drive_data():
+    import motion_io
+
+    # one module object: the fallback import path of motion_io must not load a second copy
+    assert motion_io.rby1_drive_data is rby1_drive_data
+    by_group = {
+        "REPEATED_PEAK_TORQUE": rby1_drive_data.REPEATED_PEAK_TORQUE,
+        "DRIVE_PEAK_TORQUE": rby1_drive_data.DRIVE_PEAK_TORQUE,
+        "DRIVE_ROTOR_INERTIA": rby1_drive_data.ROTOR_INERTIA,
+    }
+    for name in motion_io.JOINT_NAMES:
+        group = rby1_drive_data.drive_group(name)
+        for table, values in by_group.items():
+            assert motion_io.joint_value(getattr(motion_io, table), name) == values[group], (table, name)
+        friction = (rby1_drive_data.COULOMB_FRICTION[group], rby1_drive_data.VISCOUS_FRICTION[group])
+        assert motion_io.joint_value(motion_io.DRIVE_FRICTION, name) == friction, name
+        assert motion_io.repeated_peak_torque(name) == rby1_drive_data.REPEATED_PEAK_TORQUE[group]
+        assert motion_io.drive_peak_torque(name) == rby1_drive_data.DRIVE_PEAK_TORQUE[group]
+
+
+@pytest.mark.unit
+def test_simulated_effort_limits_stay_under_the_drive_limits():
+    peak, effort = rby1_drive_data.DRIVE_PEAK_TORQUE, rby1_drive_data.DANCE_EFFORT_LIMIT
+    for group in rby1_drive_data.DRIVE_GROUPS:
+        # the controller's gravity compensation spends its share of the drive's current
+        left = peak[group] - rby1_drive_data.GRAVITY_SHARE.get(group, 0.0)
+        assert effort[group] <= peak[group], group
+        assert abs(effort[group] - left) <= 0.01 * peak[group], group
+    actuators = RBY1_M_PLANAR_DANCE_CFG.actuators
+    above = {group for group in rby1_drive_data.DRIVE_GROUPS if actuators[group].joint_effort_limit > peak[group]}
+    # only the groups that wait for their drive data, and each of them, so the named table cannot go stale
+    assert above == set(DANCE_GROUPS_PENDING_DRIVE_DATA)
+
+
+@pytest.mark.unit
+def test_command_limits_are_the_same_everywhere():
+    import retarget_dance
+
+    names = _dance_joint_names()
+    assert dance_env_cfg.VELOCITY_LIMIT is rby1_drive_data.VELOCITY_LIMIT
+    assert dance_env_cfg.ACCELERATION_LIMIT is rby1_drive_data.ACCELERATION_LIMIT
+    env_cfg = RBY1MDanceEnvCfg()
+    joints, base = env_cfg.actions.joints, env_cfg.actions.base
+    ready = _per_joint(RBY1_M_PLANAR_DANCE_CFG.init_state.joint_pos, ("base_x", "base_y", "base_yaw", *names))
+    expected = {
+        "velocity_limit": _per_joint(joints.velocity_limit, names),
+        "urdf_velocity_limit": _per_joint(dance_env_cfg.URDF_VELOCITY_LIMIT, names),
+        "acceleration_limit": _per_joint(joints.acceleration_limit, names),
+        "default_joint_position": {name: ready[name] for name in names},
+    }
+    assert expected["velocity_limit"] == _per_joint(rby1_drive_data.VELOCITY_LIMIT, names)
+    assert expected["acceleration_limit"] == _per_joint(rby1_drive_data.ACCELERATION_LIMIT, names)
+
+    # the playback bundle tool keeps its own copy (it is installed on the UPC without the task)
+    control = _load_by_path(DEPLOY_DIR / "tools" / "make_playback_bundle.py").control_block()
+    assert tuple(control["joint_names"]) == names
+    for key, values in expected.items():
+        assert dict(zip(control["joint_names"], control[key], strict=True)) == pytest.approx(values), key
+    assert control["rate"] == joints.stream_rate == dance_env_cfg.STREAM_RATE
+    assert control["decision_rate"] == pytest.approx(1.0 / (dance_env_cfg.PHYSICS_DT * dance_env_cfg.DECIMATION))
+    assert control["minimum_time"] == joints.minimum_time
+    assert control["cutoff_frequency"] == joints.cutoff_frequency
+    assert control["max_target_lead"] == joints.max_target_lead
+    se2 = control["se2"]
+    assert se2["velocity_limit"] == list(base.velocity_limit) == list(dance_env_cfg.BASE_VELOCITY_LIMIT)
+    assert se2["acceleration_limit"] == list(base.acceleration_limit) == list(dance_env_cfg.BASE_ACCELERATION_LIMIT)
+    assert se2["wheel_speed_limit"] == pytest.approx(base.wheel_speed_limit) == dance_env_cfg.WHEEL_SPEED_LIMIT
+    assert se2["wheel_radius"] == base.wheel_radius
+    assert se2["mecanum_lever"] == base.mecanum_lever
+    assert se2["minimum_time"] == base.minimum_time
+
+    # the retargeter's default acceleration limits (torso, arm, head) are the commanded ones
+    torso, arm, head = retarget_dance.build_parser().get_default("acceleration")
+    by_part = {"torso": torso, "arm": arm, "head": head}
+    retarget = {name: by_part[next(part for part in by_part if part in name)] for name in names}
+    assert retarget == expected["acceleration_limit"]
+
+
+@pytest.mark.unit
+def test_shipped_v15_contract_has_the_task_command_limits():
+    if not V15_CONTRACT.is_file():
+        pytest.skip(f"{V15_CONTRACT} is not in this checkout")
+    contract = json.loads(V15_CONTRACT.read_text())["control"]
+    names = _dance_joint_names()
+    joints = RBY1MDanceEnvCfg().actions.joints
+    expected = {
+        "velocity_limit": _per_joint(joints.velocity_limit, names),
+        "urdf_velocity_limit": _per_joint(dance_env_cfg.URDF_VELOCITY_LIMIT, names),
+        "acceleration_limit": _per_joint(joints.acceleration_limit, names),
+    }
+    # the contract lists the joints in articulation order, its values as the float32 tensors held them
+    for key, values in expected.items():
+        assert dict(zip(contract["joint_names"], contract[key], strict=True)) == pytest.approx(values, abs=1e-6), key
+    control = _load_by_path(DEPLOY_DIR / "tools" / "make_playback_bundle.py").control_block()
+    # every value the bundle tool writes today; a key added after v15 is not in its contract
+    for key in (set(control) & set(contract)) - {"joint_names", "se2"}:
+        if isinstance(control[key], list):
+            today = dict(zip(control["joint_names"], control[key], strict=True))
+            assert dict(zip(contract["joint_names"], contract[key], strict=True)) == pytest.approx(today, abs=1e-6), key
+        else:
+            assert contract[key] == pytest.approx(control[key]), key
+    for key, value in control["se2"].items():
+        assert contract["se2"][key] == pytest.approx(value), key
+
+
+@pytest.mark.unit
+def test_urdf_figures_match_the_tables():
+    from xml.etree import ElementTree
+
+    from motion_io import DEFAULT_URDF, MECANUM_LX_LY, MECANUM_RADIUS, effort_limits
+
+    names = _dance_joint_names()
+    root = ElementTree.parse(DEFAULT_URDF).getroot()
+    limits = {joint.get("name"): joint.find("limit") for joint in root.findall("joint")}
+    velocity = {name: float(limits[name].get("velocity")) for name in names}
+    assert velocity == pytest.approx(_per_joint(dance_env_cfg.URDF_VELOCITY_LIMIT, names), abs=1e-4)
+    efforts = effort_limits(DEFAULT_URDF)
+    for name in names:
+        group = rby1_drive_data.drive_group(name)
+        assert efforts[name] == URDF_EFFORT[group], name
+        # the gear's repeated rating is below its momentary one, which the drive can deliver
+        assert rby1_drive_data.REPEATED_PEAK_TORQUE[group] < efforts[name] <= rby1_drive_data.DRIVE_PEAK_TORQUE[group]
+    # <mobile params="Lx Ly wheel_radius">
+    lx, ly, radius = (float(value) for value in root.find("mobile").get("params").split())
+    base = RBY1MDanceEnvCfg().actions.base
+    assert lx + ly == pytest.approx(MECANUM_LX_LY) == base.mecanum_lever
+    assert radius == MECANUM_RADIUS == base.wheel_radius
+
+
+@pytest.mark.unit
+def test_runtime_analysis_uses_the_drive_current_limits():
+    analysis = _load_by_path(DEPLOY_DIR / "tools" / "analyze_dance_run.py")
+    if not hasattr(analysis, "DRIVE_CURRENT_LIMIT"):
+        pytest.skip("analyze_dance_run.py has no DRIVE_CURRENT_LIMIT table yet")
+    for name in _dance_joint_names():
+        current = next(value for pattern, value in analysis.DRIVE_CURRENT_LIMIT.items() if re.search(pattern, name))
+        assert current == rby1_drive_data.CURRENT_LIMIT_A[rby1_drive_data.drive_group(name)], name
+
+
+@pytest.mark.unit
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "REVIEW.md:268: the default training motion test_groove_stance.npz has torso_2 at 23.6 rad/s^2 against the"
+        " commanded 20; regenerating it changes the training default (owner decision), then remove this marker"
+    ),
+)
+def test_default_training_motion_keeps_to_the_commanded_acceleration():
+    names = _dance_joint_names()
+    with np.load(dance_env_cfg.MOTION_FILE) as data:
+        dof_names = [str(name) for name in data["dof_names"]]
+        fps = float(data["fps"])
+        positions = data["dof_positions"].astype(np.float64)[:, [dof_names.index(name) for name in names]]
+    # interior second differences: the controller's reference generator follows at most the commanded acceleration
+    peak = np.abs(np.diff(positions, 2, axis=0)).max(axis=0) * fps**2
+    limits = _per_joint(dance_env_cfg.ACCELERATION_LIMIT, names)
+    assert {name: round(float(p), 1) for name, p in zip(names, peak, strict=True) if p > limits[name]} == {}
+
+
+@pytest.mark.unit
+def test_playback_tool_matches_the_dance_task(monkeypatch):
+    import ast
+    import importlib.util
+
+    from isaaclab.utils.string import resolve_matching_names_values
+
+    from rby1_lab.tasks.dance.config.rby1 import dance_env_cfg
+
+    # the playback tool is installed on the UPC without the task, so it keeps its own copy of the task's settings
+    monkeypatch.syspath_prepend(str(DEPLOY_DIR))
+    spec = importlib.util.spec_from_file_location("_playback_tool", DEPLOY_DIR / "tools" / "make_playback_bundle.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    control = tool.control_block()
+    names = control["joint_names"]
+
+    def by_name(table: dict) -> dict:
+        # every pattern must name a joint (the ready pose also names the base's); every joint needs a value
+        _, matched, values = resolve_matching_names_values(table, [*names, "base_x", "base_y", "base_yaw"])
+        found = {name: value for name, value in zip(matched, values, strict=True) if name in names}
+        assert set(found) == set(names), sorted(set(names) - set(found))
+        return found
+
+    env_cfg = RBY1MDanceEnvCfg()
+    joints, base = env_cfg.actions.joints, env_cfg.actions.base
+    by_name(dict.fromkeys(joints.joint_names, 0.0))
+    per_joint = {
+        "velocity_limit": by_name(joints.velocity_limit),
+        "urdf_velocity_limit": by_name(dance_env_cfg.URDF_VELOCITY_LIMIT),
+        "acceleration_limit": by_name(joints.acceleration_limit),
+        "default_joint_position": by_name(env_cfg.scene.robot.init_state.joint_pos),
+    }
+    for key, values in per_joint.items():
+        assert dict(zip(names, control[key], strict=True)) == pytest.approx(values), key
+    joint_settings = ("minimum_time", "cutoff_frequency", "max_target_lead")
+    se2_lists = ("velocity_limit", "acceleration_limit")
+    se2_settings = ("wheel_speed_limit", "wheel_radius", "mecanum_lever", "minimum_time")
+    assert control["rate"] == joints.stream_rate == base.stream_rate
+    assert control["decision_rate"] == pytest.approx(1.0 / (env_cfg.sim.dt * env_cfg.decimation))
+    for key in joint_settings:
+        assert control[key] == getattr(joints, key), key
+    se2 = control["se2"]
+    for key in se2_lists:
+        assert se2[key] == list(getattr(base, key)), key
+    for key in se2_settings:
+        assert se2[key] == pytest.approx(getattr(base, key)), key
+
+    # the hold times are the runtime's, not the task's: the policy exporter writes them as literals
+    exporter = ast.parse((DEPLOY_DIR.parent / "scripts" / "export_dance_policy.py").read_text())
+    literals = {
+        key.value: value.value
+        for node in ast.walk(exporter)
+        if isinstance(node, ast.Dict)
+        for key, value in zip(node.keys, node.values, strict=True)
+        if isinstance(key, ast.Constant) and isinstance(value, ast.Constant)
+    }
+    assert control["control_hold_time"] == literals["control_hold_time"]
+    assert se2["hold_time"] == literals["hold_time"]
+
+    # a setting added to the tool without a counterpart here would go unchecked
+    compared = {"rate", "decision_rate", "joint_names", "control_hold_time", "se2"}
+    assert set(control) == {*compared, *per_joint, *joint_settings}
+    assert set(se2) == {"hold_time", *se2_lists, *se2_settings}
+
+
+@pytest.mark.unit
+def test_retarget_torque_limit_counts_the_drive_data_of_the_checks():
+    import motion_io
+    from retarget_dance import JointTorqueLimit, reduced_model
+
+    # the retargeter's in-IK torque limit and the motion checks must bound the same drive torque
+    names = list(motion_io.JOINT_NAMES)
+    _, model = reduced_model(motion_io.DEFAULT_URDF)
+    limit = JointTorqueLimit(model, [model.getJointId(name) for name in names], names, margin=0.0)
+    checks = dict(zip(("rotor", "coulomb", "viscous"), motion_io.drive_parameters(names), strict=True))
+    tables = {
+        "rotor": rby1_drive_data.ROTOR_INERTIA,
+        "coulomb": rby1_drive_data.COULOMB_FRICTION,
+        "viscous": rby1_drive_data.VISCOUS_FRICTION,
+    }
+    for key, table in tables.items():
+        by_group = [table[rby1_drive_data.drive_group(name)] for name in names]
+        assert getattr(limit, key).tolist() == checks[key].tolist() == by_group, key
+    peak = [rby1_drive_data.DRIVE_PEAK_TORQUE[rby1_drive_data.drive_group(name)] for name in names]
+    assert limit.drive.tolist() == peak
+
+
+@pytest.mark.unit
+def test_retarget_defaults_match_the_dance_env():
+    import motion_io
+    import retarget_dance
+
+    defaults = retarget_dance.build_parser().parse_args(["--keypoints", "k", "--output", "o"])
+    # the reference's base path: at the commanded velocity limits, within the commanded acceleration limits (the
+    # acceleration defaults are tied in test_command_limits_are_the_same_everywhere)
+    assert tuple(defaults.base_velocity) == dance_env_cfg.BASE_VELOCITY_LIMIT
+    assert all(
+        a <= limit for a, limit in zip(defaults.base_acceleration, dance_env_cfg.BASE_ACCELERATION_LIMIT, strict=True)
+    )
+    assert defaults.wheel_speed_limit == pytest.approx(dance_env_cfg.WHEEL_SPEED_LIMIT)
+    # joint speeds: the arms at the commanded limits, which are the URDF's; torso and head below theirs
+    names = _dance_joint_names()
+    urdf = dict(zip(names, motion_io.joint_limits(motion_io.load_model())[2], strict=True))
+    commanded = _per_joint(dance_env_cfg.VELOCITY_LIMIT, names)
+    for name in names:
+        if "_arm_" in name:
+            assert defaults.velocity_scale * urdf[name] == pytest.approx(commanded[name], abs=1e-4), name
+        elif name.startswith("torso"):
+            assert defaults.torso_velocity_scale * urdf[name] <= commanded[name], name
+        else:
+            assert defaults.head_velocity <= commanded[name], name
+
+
+@pytest.mark.unit
+def test_ready_pose_matches_the_robot_asset():
+    import motion_io
+
+    names = _dance_joint_names()
+    ready = _per_joint(RBY1_M_PLANAR_DANCE_CFG.init_state.joint_pos, ("base_x", "base_y", "base_yaw", *names))
+    assert {name: motion_io.READY.get(name, 0.0) for name in names} == {name: ready[name] for name in names}
+    # a misspelt joint would read as zero above
+    assert set(motion_io.READY) <= set(names)
+
+
+@pytest.mark.unit
+def test_retarget_range_margin_is_the_soft_limit_of_task_and_runtime(monkeypatch):
+    import motion_io
+    import retarget_dance
+
+    monkeypatch.syspath_prepend(str(DEPLOY_DIR))
+    from rby1_reach_runtime.dance_session import DanceSafetyConfig
+
+    # the task and the runtime clamp joint targets to the middle of each range; a reference outside it is cut there
+    factor = 1.0 - 2.0 * motion_io.JOINT_RANGE_MARGIN_FRACTION
+    robot = RBY1MDanceEnvCfg().scene.robot
+    assert robot.soft_joint_pos_limit_factor == pytest.approx(factor)
+    assert DanceSafetyConfig().joint_limit_factor == pytest.approx(factor)
+    assert retarget_dance.build_parser().get_default("range_margin_fraction") == motion_io.JOINT_RANGE_MARGIN_FRACTION
+    # a fraction of the same ranges: the retargeter's model (the core's ranges) and the simulated robot's USD
+    usd_physics = pytest.importorskip("pxr.UsdPhysics")
+    from pxr import Usd
+
+    usd = {}
+    stage = Usd.Stage.Open(robot.spawn.usd_path)  # held: its prims expire with it
+    for prim in stage.Traverse():
+        if prim.IsA(usd_physics.RevoluteJoint):
+            joint = usd_physics.RevoluteJoint(prim)
+            usd[prim.GetName()] = np.radians([joint.GetLowerLimitAttr().Get(), joint.GetUpperLimitAttr().Get()])
+    lower, upper, _ = motion_io.joint_limits(motion_io.load_model())
+    for name, low, high in zip(_dance_joint_names(), lower, upper, strict=True):
+        np.testing.assert_allclose(usd[name], [low, high], atol=1e-4, err_msg=name)
+
+
+@pytest.mark.unit
+def test_gravity_is_the_task_gravity():
+    import motion_io
+    import pinocchio as pin
+    from retarget_dance import JointTorqueLimit, reduced_model
+
+    from rby1_lab.tasks.dance.mdp.support_reaction import GRAVITY
+
+    # the tools' inverse dynamics (Pinocchio's default, the retargeter's torque limit) and the task's support
+    # reaction weigh the robot alike
+    default = pin.Model().gravity.linear
+    assert motion_io.GRAVITY == GRAVITY == -default[2] and default[0] == default[1] == 0.0
+    names = list(motion_io.JOINT_NAMES)
+    _, model = reduced_model(motion_io.DEFAULT_URDF)
+    limit = JointTorqueLimit(model, [model.getJointId(name) for name in names], names, margin=0.0)
+    q = pin.neutral(model)
+    for name, value in motion_io.DANCE_STANCE.items():
+        q[model.joints[model.getJointId(name)].idx_q] = value
+    # the base at rest: the torque limit's tilted gravity is the default one
+    link, _ = limit.torques(q, np.zeros(model.nv), np.zeros(model.nv))
+    gravity = pin.computeGeneralizedGravity(model, model.createData(), q)[limit.v_index]
+    np.testing.assert_allclose(link, gravity, atol=1e-9)

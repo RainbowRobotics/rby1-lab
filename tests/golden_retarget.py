@@ -15,6 +15,9 @@ is not meant to move the output must reproduce every array bit for bit:
 * G4: the turning 63-75_rot clip with ``--base-yaw follow --hand-frame joint``: the base-yaw follow path on real data
   and the only golden whose keypoints carry joint rotations (the synthetic dancer has none).
 
+Every golden also runs with :data:`LEGACY_ARGUMENTS`, the switches that restore the defaults the goldens were made
+with where a later package changed them.
+
 Each golden is the motion file the retargeter writes, plus the float64 joint positions and base pose it was written
 from (``joint_pos_f64``, ``base_pose_f64``): the motion file keeps float32 only.
 
@@ -62,15 +65,20 @@ CRISP_V6_ARGUMENTS = (
 )
 """The arguments of upload_63-77_crisp_v6.npz that differ from the defaults (its metadata ``args``)."""
 
+LEGACY_ARGUMENTS = ("--range-margin-fraction", "0")
+"""Switches that restore the defaults the goldens were made with, where a later package changed them (retarget-6:
+the joint range margin, 0.05 rad on every joint)."""
+
 GOLDENS = {
-    "G1": (CLIP_63_75, CRISP_V6_ARGUMENTS),
-    "G2": (CLIP_63_75, (*CRISP_V6_ARGUMENTS, "--no-torque-limit")),
-    "G3": (None, ()),
-    "G4": (CLIP_63_75_ROT, ("--base-yaw", "follow", "--hand-frame", "joint")),
+    "G1": (CLIP_63_75, (*CRISP_V6_ARGUMENTS, *LEGACY_ARGUMENTS)),
+    "G2": (CLIP_63_75, (*CRISP_V6_ARGUMENTS, "--no-torque-limit", *LEGACY_ARGUMENTS)),
+    "G3": (None, LEGACY_ARGUMENTS),
+    "G4": (CLIP_63_75_ROT, ("--base-yaw", "follow", "--hand-frame", "joint", *LEGACY_ARGUMENTS)),
 }
 """Golden name -> (keypoint file, None for the stored synthetic dancer; arguments besides --keypoints/--output).
 
-A package that adds a legacy switch adds it here; the synthetic run R0 of the tests reads G3's arguments from here.
+A package that changes a default adds the switch that restores it to :data:`LEGACY_ARGUMENTS`; the synthetic run R0 of
+the tests reads G3's arguments from here.
 """
 
 VOLATILE_METADATA = frozenset({"keypoints", "args.keypoints", "args.output"})

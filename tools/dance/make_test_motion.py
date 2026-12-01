@@ -25,40 +25,22 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# motion_io only: a synthetic motion needs neither the retargeter nor pink. READY and DANCE_STANCE are imported by
+# name, so make_test_motion.READY and make_test_motion.DANCE_STANCE keep working
 from motion_io import (  # noqa: E402
+    DANCE_STANCE,
     JOINT_NAMES,
     MECANUM_LX_LY,
     MECANUM_RADIUS,
+    READY,  # noqa: F401
+    REFERENCE_BASE_ACCELERATION,
+    REFERENCE_BASE_VELOCITY,
     WHEEL_SPEED_LIMIT,
     joint_limits,
+    limit_base_path,
     load_model,
     write_motion,
 )
-
-READY = {
-    "torso_1": 0.1,
-    "torso_2": -0.2,
-    "torso_3": 0.1,
-    "right_arm_0": 0.2,
-    "right_arm_1": -0.2,
-    "right_arm_3": -1.0,
-    "right_arm_5": 0.7,
-    "left_arm_0": 0.2,
-    "left_arm_1": 0.2,
-    "left_arm_3": -1.0,
-    "left_arm_5": 0.7,
-}
-"""Ready pose of the robot asset [rad]; joints not listed are at zero."""
-
-DANCE_STANCE = {**READY, "torso_1": 0.69, "torso_2": -0.62, "torso_3": -0.07}
-"""Base posture of a dance [rad]: the ready arms with the chest upright, 25 cm ahead of and 8 cm below its ready
-position. The support is the triangle of the front wheel contacts and the middle of the rear axle
-(``motion_io.SUPPORT_POLYGON``), whose rear narrows to a point. The base carries half of the robot's 163 kg 5.4 cm
-behind the origin, so in the ready pose the whole center of mass sits 2.7 cm behind it, 10 cm from the triangle's
-slanted edges. Here it is 6.0 cm ahead (``motion_io.COM_TARGET_X``) and 3 cm lower, 13 cm from those edges and
-18 cm from the front one. Standing still it withstands 3.9 m/s^2 braking, 6.5 forward, 3.2 sideways and 2.9 in the
-worst direction (forward and sideways at once); the ready pose 2.0. Gravity holds torso_1 at 141 N*m of 270; every
-further centimeter toward the triangle's center (9.2 cm ahead) costs 16 N*m (2026-11-10)."""
 
 
 def smoothstep(x: np.ndarray) -> np.ndarray:
@@ -126,13 +108,11 @@ def main() -> None:
     lower, upper, _ = joint_limits(model)
     q = np.clip(q, lower + 0.05, upper - 0.05)
     # the base path within Model M's limits (wheel rim speed, velocity, acceleration), as for retargeted dances
-    from retarget_dance import limit_base_path
-
     base = limit_base_path(
         base,
         1.0 / args.fps,
-        np.array([1.5, 1.5, 6.0]),
-        np.array([3.0, 3.0, 12.0]),
+        np.array(REFERENCE_BASE_VELOCITY),
+        np.array(REFERENCE_BASE_ACCELERATION),
         wheel_speed=WHEEL_SPEED_LIMIT * MECANUM_RADIUS,
         lever=MECANUM_LX_LY,
     )

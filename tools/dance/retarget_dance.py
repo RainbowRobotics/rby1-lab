@@ -7,8 +7,9 @@
 
 The base follows the dancer's pelvis on the floor: its path and heading, relative to the first frame,
 become the planar base motion. The upper body is solved frame by frame with differential inverse
-kinematics (pink + Pinocchio) at the output rate, with the joint position limits shrunk by a margin and
-the URDF velocity limits scaled down, so the result respects them while keeping the timing:
+kinematics (pink + Pinocchio) at the output rate, with the joint position limits shrunk by a margin (the larger of
+``--limit-margin`` and ``--range-margin-fraction`` of the range) and the URDF velocity limits scaled down, so the
+result respects them while keeping the timing:
 
 * ``link_torso_5`` takes the orientation of the dancer's chest (relative to the pelvis heading) and its
   height change, which the robot makes by bending its torso;
@@ -63,19 +64,27 @@ from scipy.ndimage import gaussian_filter1d
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from collision_model import build_collision_model  # noqa: E402
-from make_test_motion import DANCE_STANCE  # noqa: E402
+
+# limit_base_path and DANCE_STANCE live in motion_io (shared with make_test_motion); imported by name here, so
+# retarget_dance.limit_base_path and retarget_dance.DANCE_STANCE keep working
 from motion_io import (  # noqa: E402
     COM_TARGET_X,
+    DANCE_STANCE,
     DEFAULT_URDF,
-    DRIVE_FRICTION,
-    DRIVE_ROTOR_INERTIA,
+    GRAVITY,
     JOINT_NAMES,
+    JOINT_RANGE_MARGIN_FRACTION,
     MECANUM_LX_LY,
     MECANUM_RADIUS,
+    REFERENCE_BASE_ACCELERATION,
+    REFERENCE_BASE_VELOCITY,
     WHEEL_SPEED_LIMIT,
     base_inertial,
+    drive_parameters,
     drive_peak_torque,
-    joint_value,
+    drive_torque,
+    joint_range_margins,
+    limit_base_path,
     load_model,
     torque_limit,
     write_motion,
@@ -181,54 +190,6 @@ def hand_in_forearm_joint_frame(
     return directions, spread
 
 
-def limit_base_path(
-    path: np.ndarray,
-    dt: float,
-    velocity: np.ndarray,
-    acceleration: np.ndarray,
-    gain: float = 4.0,
-    wheel_speed: float | None = None,
-    lever: float = 0.49,
-):
-    """Follow a base path ``(T, 3)`` (world x, y, yaw) with bounded body-frame velocity and acceleration.
-
-    A proportional tracker with feedforward of the path velocity, saturated per body axis; what it
-    produces is a path the mobility controller can drive. Where the path is too fast the tracker falls
-    behind and catches up afterwards. With ``wheel_speed`` (rim speed [m/s]) the wanted velocity is scaled as
-    a whole so that the fastest mecanum wheel, ``|vx| + |vy| + lever |wz|``, stays below it: direction and
-    curvature are kept. Returns the followed path.
-    """
-    reference_velocity = np.gradient(path, dt, axis=0)
-    pose = path[0].copy()
-    body_velocity = np.zeros(3)
-    out = np.zeros_like(path)
-    for k in range(len(path)):
-        world = reference_velocity[k] + gain * (path[k] - pose)
-        c, s_ = np.cos(pose[2]), np.sin(pose[2])
-        wanted = np.array([c * world[0] + s_ * world[1], -s_ * world[0] + c * world[1], world[2]])
-        wanted = np.clip(wanted, -velocity, velocity)
-        if wheel_speed is not None:
-            # mecanum: the fastest wheel rim moves at |vx| + |vy| + (Lx + Ly)|wz|; scale the whole command down
-            rim = abs(wanted[0]) + abs(wanted[1]) + lever * abs(wanted[2])
-            if rim > wheel_speed:
-                wanted *= wheel_speed / rim
-        body_velocity += np.clip(wanted - body_velocity, -acceleration * dt, acceleration * dt)
-        if wheel_speed is not None:
-            # the per-axis ramp can leave the wheel limit on its way to an allowed command
-            rim = abs(body_velocity[0]) + abs(body_velocity[1]) + lever * abs(body_velocity[2])
-            if rim > wheel_speed:
-                body_velocity *= wheel_speed / rim
-        pose += dt * np.array(
-            [
-                c * body_velocity[0] - s_ * body_velocity[1],
-                s_ * body_velocity[0] + c * body_velocity[1],
-                body_velocity[2],
-            ]
-        )
-        out[k] = pose
-    return out
-
-
 class JointMotionLimit(Limit):
     """Position, velocity and acceleration limits of the joints as one box on the IK step.
 
@@ -289,8 +250,8 @@ class JointTorqueLimit(Limit):
         scale = 1.0 - margin
         self.gear = scale * np.array([torque_limit(name) for name in names])
         self.drive = scale * np.array([drive_peak_torque(name) for name in names])
-        self.rotor = np.array([joint_value(DRIVE_ROTOR_INERTIA, name) for name in names])
-        self.coulomb, self.viscous = np.array([joint_value(DRIVE_FRICTION, name) for name in names]).T
+        # looked up once: an IK step only evaluates motion_io's drive formula, the one the motion checks use
+        self.rotor, self.coulomb, self.viscous = drive_parameters(names)
         self.nv = model.nv
         self.v_prev = np.zeros(model.nv)
         self.base_acceleration = np.zeros(2)
@@ -298,14 +259,13 @@ class JointTorqueLimit(Limit):
 
     def torques(self, q: np.ndarray, v: np.ndarray, a: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Link and drive torques of the limited joints for a state and an acceleration."""
-        self.model.gravity.linear = np.array([-self.base_acceleration[0], -self.base_acceleration[1], -9.81])
+        self.model.gravity.linear = np.array([-self.base_acceleration[0], -self.base_acceleration[1], -GRAVITY])
         link = pin.rnea(self.model, self.data, q, v, a)[self.v_index]
-        velocity, acceleration = v[self.v_index], a[self.v_index]
-        drive = link + self.rotor * acceleration + self.viscous * velocity + self.coulomb * np.tanh(velocity / 0.02)
+        drive = drive_torque(link, v[self.v_index], a[self.v_index], self.rotor, self.coulomb, self.viscous)
         return link, drive
 
     def compute_qp_inequalities(self, q: np.ndarray, dt: float):
-        self.model.gravity.linear = np.array([-self.base_acceleration[0], -self.base_acceleration[1], -9.81])
+        self.model.gravity.linear = np.array([-self.base_acceleration[0], -self.base_acceleration[1], -GRAVITY])
         mass = pin.crba(self.model, self.data, q)
         mass = np.triu(mass) + np.triu(mass, 1).T
         # torques if the joints keep their velocity (step dq = v_prev dt), and how the step changes them:
@@ -449,13 +409,30 @@ def build_parser() -> argparse.ArgumentParser:
         " (nothing after the end makes it pay for that).",
     )
     parser.add_argument("--path-scale", type=float, default=1.0, help="Scale of the base path [-].")
-    parser.add_argument("--limit-margin", type=float, default=0.05, help="Margin inside the joint limits [rad].")
+    parser.add_argument(
+        "--limit-margin",
+        type=float,
+        default=0.05,
+        help="Smallest margin kept inside each joint's position limits [rad]; --range-margin-fraction widens it on"
+        " joints with a wide range.",
+    )
+    parser.add_argument(
+        "--range-margin-fraction",
+        type=float,
+        default=JOINT_RANGE_MARGIN_FRACTION,
+        help="Fraction of each joint's range kept free at both of its ends where that is more than --limit-margin"
+        " [-]. The dance task and the runtime clamp joint targets to the middle 95 %% of the range; the default,"
+        " %(default)s (motion_io.JOINT_RANGE_MARGIN_FRACTION), keeps the reference inside it. 0 keeps"
+        " --limit-margin alone, as the motions made before 2026-12 did.",
+    )
     parser.add_argument(
         "--velocity-scale",
         type=float,
         default=1.0,
         help="Fraction of the URDF velocity limits of the arms (the torso has --torso-velocity-scale, the head"
-        " --head-velocity). The dance commands send the same limits (dance_env_cfg.VELOCITY_LIMIT).",
+        " --head-velocity). The dance commands the arms with the URDF limits and torso and head with 0.9 of them"
+        " (dance_env_cfg.VELOCITY_LIMIT), above the torso's 0.85 of them (--torso-velocity-scale) and the head's"
+        " 1.0 rad/s (--head-velocity) used here.",
     )
     parser.add_argument(
         "--height-gain", type=float, default=0.6, help="Chest height change of the robot per meter of the dancer's."
@@ -636,8 +613,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--wheel-speed-limit",
         type=float,
         default=WHEEL_SPEED_LIMIT,
-        help="Largest wheel speed [rad/s] (default 180 rpm). The base command is scaled down as a whole so that the"
-        " fastest mecanum wheel, (|vx| + |vy| + 0.49 |wz|) / 0.076, stays below it; 0 turns the limit off.",
+        help=f"Largest wheel speed [rad/s] (default {WHEEL_SPEED_LIMIT * 60.0 / (2.0 * math.pi):.0f} rpm). The base"
+        " command is scaled down as a whole so that the fastest mecanum wheel,"
+        f" (|vx| + |vy| + {MECANUM_LX_LY} |wz|) / {MECANUM_RADIUS}, stays below it; 0 turns the limit off.",
     )
     parser.add_argument(
         "--min-distance",
@@ -645,16 +623,31 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.04,
         help="Clearance kept between links [m]; the controller lag carries arms closer than planned.",
     )
-    parser.add_argument("--base-velocity", type=float, nargs=3, default=(1.5, 1.5, 6.0), help="Base limits vx vy wz.")
     parser.add_argument(
-        "--base-acceleration", type=float, nargs=3, default=(3.0, 3.0, 12.0), help="Base limits ax ay alpha."
+        "--base-velocity",
+        type=float,
+        nargs=3,
+        default=REFERENCE_BASE_VELOCITY,
+        help="Body-frame velocity limits vx vy wz of the base path [m/s, m/s, rad/s] (default %(default)s,"
+        " motion_io.REFERENCE_BASE_VELOCITY).",
+    )
+    parser.add_argument(
+        "--base-acceleration",
+        type=float,
+        nargs=3,
+        default=REFERENCE_BASE_ACCELERATION,
+        help="Body-frame acceleration limits ax ay alpha of the base path [m/s^2, m/s^2, rad/s^2] (default"
+        " %(default)s, motion_io.REFERENCE_BASE_ACCELERATION).",
     )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     """Retarget with the options ``argv`` (the command line if None) and write the motion; returns the exit code."""
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not 0.0 <= args.range_margin_fraction < 0.5:
+        parser.error(f"--range-margin-fraction must be in [0, 0.5), got {args.range_margin_fraction}")
     if args.max_twist is None:
         args.max_twist = 1.57 if args.base_yaw == "fixed" else 0.8
 
@@ -780,13 +773,28 @@ def main(argv: list[str] | None = None) -> int:
     # limits: margin inside the position limits, scaled velocity limits
     ids = [model.getJointId(n) for n in JOINT_NAMES]
     q_index = [model.joints[i].idx_q for i in ids]
-    model.lowerPositionLimit[q_index] += args.limit_margin
-    model.upperPositionLimit[q_index] -= args.limit_margin
+    # a fraction of the ranges load_model keeps to (the core's): the ranges of the dance task's USD, whose 95 % the
+    # task clamps its targets to
+    range_margin = joint_range_margins(
+        model.lowerPositionLimit[q_index],
+        model.upperPositionLimit[q_index],
+        args.limit_margin,
+        args.range_margin_fraction,
+    )
+    model.lowerPositionLimit[q_index] += range_margin
+    model.upperPositionLimit[q_index] -= range_margin
     # the shoulder roll (positive on the left arm, negative on the right) stays on the near side of 90 degrees
     for side in SIDES:
         i = model.joints[model.getJointId(f"{side}_arm_1")].idx_q
         model.lowerPositionLimit[i] = max(model.lowerPositionLimit[i], -args.shoulder_roll_limit)
         model.upperPositionLimit[i] = min(model.upperPositionLimit[i], args.shoulder_roll_limit)
+    # margins this wide leave a joint no range, and the IK would run on inverted bounds
+    for name, i in zip(JOINT_NAMES, q_index, strict=True):
+        if model.lowerPositionLimit[i] > model.upperPositionLimit[i]:
+            parser.error(
+                f"{name} has no range left inside --limit-margin {args.limit_margin}, --range-margin-fraction"
+                f" {args.range_margin_fraction} and --shoulder-roll-limit {args.shoulder_roll_limit}"
+            )
     model.velocityLimit[:] *= args.velocity_scale
     for name in JOINT_NAMES[:6]:
         model.velocityLimit[model.joints[model.getJointId(name)].idx_v] *= (

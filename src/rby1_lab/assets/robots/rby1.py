@@ -63,7 +63,7 @@ from isaaclab.utils import replace
 from isaaclab_newton.sim.schemas import NewtonArticulationCfg
 from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
 
-from rby1_lab.assets import RBY1_LAB_ASSETS_DIR
+from rby1_lab.assets import RBY1_LAB_ASSETS_DIR, rby1_drive_data
 
 ##
 # Joint poses
@@ -460,29 +460,28 @@ so the asset must not rest on a ground plane at the height of the wheels. The ar
 profile of the deployment Reach task; the grippers are mounted and locked.
 """
 
-_DANCE_ACTUATOR_CHANGES = {
-    # identified from the 1x dance records of robot 1.60 (Model M, 2026-11-24): measured torque against inverse
-    # dynamics of the measured motion with the measured-mass URDF, saturated samples left out
-    "torso_lower": dict(
-        armature=11.5, friction=19.0, dynamic_friction=19.0, viscous_friction=40.0, joint_effort_limit=550.0
-    ),
-    "torso_upper": dict(armature=2.5, viscous_friction=25.0, joint_effort_limit=222.0),
-    "arm_shoulder": dict(joint_effort_limit=133.0),
-    "arm_elbow": dict(armature=0.50, joint_effort_limit=79.0),
-    "arm_wrist": dict(joint_effort_limit=36.5),
-}
-"""Actuator values of the dance that differ from the identification on Model A (2026-10-13/15).
+_DANCE_DRIVE_GROUPS = ("torso_lower", "torso_upper", "arm_shoulder", "arm_elbow", "arm_wrist")
+"""Dance actuator groups that take the drive data of :mod:`rby1_lab.assets.rby1_drive_data`.
 
-* armature: torso_0-2 fit 9.8-13.6 kg*m^2 (the 1.40 identification gave 12.3, the vendor profile kept here 8.8);
-  arm_3 fit 0.48-0.52 against 0.24 from coast-downs. With 0.24 the simulated elbow follows the dance's 79 rad/s^2
-  reversals; the real one runs into its current limit there and lags 0.1 rad.
-* friction: torso_0-2 Coulomb 17-21 N*m, the size of the static hysteresis measured on 1.40 (10-20 N*m); the
-  viscous terms are poorly determined (11-61 and 18-30 N*m*s/rad) and set between the fit and the vendor's.
-* effort limit: the torque left for motion. A drive delivers at most its firmware current limit (697/232.3/141.4/
-  90.9/38.5 N*m for 46/23/14/9/7 A); the dance simulates no gravity because the robot's controller compensates it,
-  and that compensation takes its share of the same current. The limits are the firmware torque less the gravity
-  torque where the 1x dances drew the most torque (torso_1 145, torso_4 10, arm_0 8, arm_3 12 with the measured
-  1.35x of the model, arm_5 2 N*m). The robot reached its limit on torso_4, arm_0 and arm_3.
+arm_wrist_roll and head keep the values of :obj:`RBY1_M_PLANAR_CFG` (arm_6: the Model A identification in the old core
+units, effort 44 N*m; head: the vendor profile, effort 70 N*m; both efforts are above the drive's current limit): their
+drive data changes the simulation the shipped dance policies were trained in, so it comes with the next retraining."""
+
+_DANCE_ACTUATOR_CHANGES = {
+    group: dict(
+        armature=rby1_drive_data.ROTOR_INERTIA[group],
+        friction=rby1_drive_data.COULOMB_FRICTION[group],
+        dynamic_friction=rby1_drive_data.COULOMB_FRICTION[group],
+        viscous_friction=rby1_drive_data.VISCOUS_FRICTION[group],
+        joint_effort_limit=rby1_drive_data.DANCE_EFFORT_LIMIT[group],
+    )
+    for group in _DANCE_DRIVE_GROUPS
+}
+"""Actuator values of the dance that replace the identification on Model A (2026-10-13/15).
+
+The values and their basis are in :mod:`rby1_lab.assets.rby1_drive_data`: rotor inertia and friction fitted to the
+1x dance records of robot 1.60 where those differ from the Model A identification, and effort limits that are the
+firmware current-limit torque less the controller's gravity compensation (the dance simulates no gravity).
 """
 
 _DANCE_ACTUATORS = {
@@ -491,8 +490,9 @@ _DANCE_ACTUATORS = {
 }
 
 RBY1_M_PLANAR_DANCE_CFG = replace(RBY1_M_PLANAR_CFG, actuators={**_DANCE_ACTUATORS, **_PLANAR_BASE_ACTUATORS})
-"""Configuration of :obj:`RBY1_M_PLANAR_CFG` with the actuator values identified on the robot's dance records
-(:data:`_DANCE_ACTUATOR_CHANGES`). Other tasks keep the Model A identification until they are checked against it."""
+"""Configuration of :obj:`RBY1_M_PLANAR_CFG` with the drive data of :mod:`rby1_lab.assets.rby1_drive_data`, identified
+on the robot's dance records (:data:`_DANCE_ACTUATOR_CHANGES`). Other tasks keep the Model A identification until
+they are checked against it."""
 
 RBY1_A_PLANAR_CFG = replace(
     RBY1_A_GRIPPER_CFG,

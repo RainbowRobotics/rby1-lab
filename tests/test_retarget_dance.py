@@ -12,17 +12,22 @@ The end-to-end runs take seconds each and are marked ``slow`` (not in the defaul
     PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider -m slow tests/test_retarget_dance.py
 """
 
+import json
 import math
+import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+TOOLS_DANCE_DIR = Path(__file__).resolve().parents[1] / "tools" / "dance"
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "dance"))
+sys.path.insert(0, str(TOOLS_DANCE_DIR))
 
 import golden_retarget  # noqa: E402
+import motion_io  # noqa: E402
 import retarget_dance  # noqa: E402
 from golden_retarget import GOLDEN_DIR, GOLDENS, dancer_keypoints, differences, run_retarget  # noqa: E402
 from motion_io import COM_TARGET_X, DEFAULT_URDF, WHEEL_SPEED_LIMIT  # noqa: E402
@@ -126,6 +131,8 @@ def test_parser_defaults_are_unchanged():
         "settle_time": 1.0,
         "path_scale": 1.0,
         "limit_margin": 0.05,
+        # the soft limit the task and the runtime clamp to; 0 is --limit-margin alone, as the goldens are made
+        "range_margin_fraction": 0.025,
         "velocity_scale": 1.0,
         "height_gain": 0.6,
         "acceleration": (20.0, 80.0, 80.0),
@@ -179,6 +186,78 @@ def test_main_parses_its_argv_and_not_the_command_line(capsys):
         retarget_dance.main(["--output", "o"])
     assert stop.value.code == 2
     assert "--keypoints" in capsys.readouterr().err
+
+
+@pytest.mark.unit
+def test_range_margin_fraction_out_of_range_is_a_usage_error(capsys):
+    # refused before the keypoints are read: half the range or more leaves no range
+    for fraction in ("0.5", "-0.01"):
+        with pytest.raises(SystemExit) as stop:
+            retarget_dance.main(["--keypoints", "missing.npz", "--output", "o", "--range-margin-fraction", fraction])
+        assert stop.value.code == 2
+        assert "--range-margin-fraction" in capsys.readouterr().err
+
+
+@pytest.mark.unit
+def test_margins_that_leave_a_joint_no_range_are_a_usage_error(tmp_path, capsys):
+    keypoints = dancer_keypoints(tmp_path / "keypoints.npz")
+    # right_arm_1 (-3.14 .. 0.02) loses its range below the shoulder roll limit -1.4 from a fraction of 0.449 on
+    with pytest.raises(SystemExit) as stop:
+        retarget_dance.main(
+            ["--keypoints", str(keypoints), "--output", str(tmp_path / "o.npz"), "--range-margin-fraction", "0.46"]
+        )
+    assert stop.value.code == 2
+    assert "right_arm_1 has no range left" in capsys.readouterr().err
+    assert not (tmp_path / "o.npz").exists()
+
+
+@pytest.mark.unit
+def test_joint_range_margins_take_the_larger_of_the_two():
+    lower, upper = np.array([-0.2618, -3.1416, -2.618]), np.array([0.2618, 0.0175, 0.0175])
+    # 0 is the legacy margin, bit for bit: the goldens are compared that way
+    legacy = motion_io.joint_range_margins(lower, upper, 0.05, 0.0)
+    assert np.array_equal(lower + legacy, lower + 0.05) and np.array_equal(upper - legacy, upper - 0.05)
+    margins = motion_io.joint_range_margins(lower, upper, 0.05, motion_io.JOINT_RANGE_MARGIN_FRACTION)
+    # torso_0 (range 0.52) keeps the 0.05 rad floor; right_arm_1 and right_arm_3 keep 2.5 % of their range
+    np.testing.assert_allclose(margins, [0.05, 0.078978, 0.0658875], atol=1e-6)
+    # a negative margin widens the limits as before; an unbounded range keeps the margin instead of NaN limits
+    assert np.array_equal(motion_io.joint_range_margins(lower, upper, -0.1, 0.0), [-0.1, -0.1, -0.1])
+    unbounded = motion_io.joint_range_margins(np.array([-np.inf, -1.0]), np.array([np.inf, 1.0]), 0.05, 0.025)
+    assert np.array_equal(unbounded, [0.05, 0.05])
+
+
+@pytest.mark.unit
+def test_shared_helpers_live_in_motion_io_under_their_old_names_too():
+    import make_test_motion
+
+    # the old import paths (tests, logs scripts, docs) keep working and name the one object
+    assert retarget_dance.limit_base_path is motion_io.limit_base_path
+    assert retarget_dance.DANCE_STANCE is make_test_motion.DANCE_STANCE is motion_io.DANCE_STANCE
+    assert make_test_motion.READY is motion_io.READY
+    assert retarget_dance.build_parser().get_default("base_velocity") is motion_io.REFERENCE_BASE_VELOCITY
+    assert retarget_dance.build_parser().get_default("base_acceleration") is motion_io.REFERENCE_BASE_ACCELERATION
+    # tuples: the metadata 'args' text of the defaults stays what the goldens hold
+    assert str(motion_io.REFERENCE_BASE_VELOCITY) == "(1.5, 1.5, 6.0)"
+    assert str(motion_io.REFERENCE_BASE_ACCELERATION) == "(3.0, 3.0, 12.0)"
+
+
+@pytest.mark.unit
+def test_synthetic_motion_needs_no_ik_stack(tmp_path):
+    # a fresh interpreter: this module has already imported the retargeter. main() runs too: an import inside it
+    # (where the base path limiter used to come from) does not show at module import
+    code = "\n".join(
+        (
+            "import json, sys",
+            f"sys.path.insert(0, {str(TOOLS_DANCE_DIR)!r})",
+            "import make_test_motion",
+            f"sys.argv = ['make_test_motion.py', '--output', {str(tmp_path / 'motion.npz')!r}]",
+            "make_test_motion.main()",
+            "ik = {'pink', 'qpsolvers', 'daqp', 'retarget_dance', 'collision_model'}",
+            "print(json.dumps(sorted(m for m in sys.modules if m.split('.')[0] in ik)))",
+        )
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=120)
+    assert json.loads(result.stdout.splitlines()[-1]) == []
 
 
 @pytest.mark.unit
@@ -250,3 +329,28 @@ def test_retarget_reproduces_its_golden(name, tmp_path):
         golden = {key: data[key] for key in data.files}
     assert fresh.exit_code == 0
     assert differences(golden, fresh.arrays) == []
+
+
+@pytest.mark.slow
+def test_default_range_margin_keeps_the_crisp_v6_reference_inside_the_task_range(tmp_path):
+    # REVIEW 2026-11-29: with 0.05 rad on every joint, the crisp_v6 arguments leave the 95 % range that the dance task
+    # and the runtime clamp the targets to, so training and robot followed another reference than the retargeted one
+    missing = golden_retarget.missing_inputs(GOLDEN_DIR, ["G1"])
+    if missing:
+        pytest.skip(f"golden inputs missing (see {GOLDEN_DIR / 'README.txt'}): {', '.join(missing)}")
+    lower, upper, _ = motion_io.joint_limits(motion_io.load_model())
+    middle = 0.5 * (lower + upper)
+    half = 0.5 * (1.0 - 2.0 * motion_io.JOINT_RANGE_MARGIN_FRACTION) * (upper - lower)
+
+    def outside(joint_pos: np.ndarray) -> dict[str, float]:
+        excess = np.maximum(joint_pos - (middle + half), (middle - half) - joint_pos).max(axis=0)
+        return {name: round(float(e), 4) for name, e in zip(motion_io.JOINT_NAMES, excess, strict=True) if e > 1e-9}
+
+    # G1 is today's defaults with the legacy margin (golden_retarget.LEGACY_ARGUMENTS)
+    with np.load(GOLDEN_DIR / "G1.npz", allow_pickle=False) as data:
+        assert outside(data["joint_pos_f64"]) == {"right_arm_1": 0.029, "right_arm_3": 0.0159, "left_arm_1": 0.0194}
+    argv = ["--keypoints", str(golden_retarget.golden_keypoints("G1")), *golden_retarget.CRISP_V6_ARGUMENTS]
+    run = run_retarget(argv, tmp_path / "motion.npz")
+    assert run.exit_code == 0
+    assert outside(run.arrays["joint_pos_f64"]) == {}
+    assert run.metadata["feasibility"]["limit_violations"] == []

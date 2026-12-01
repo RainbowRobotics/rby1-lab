@@ -35,6 +35,7 @@ from isaaclab_physx.physics import PhysxCfg
 from isaaclab_physx.sim.schemas import PhysxRigidBodyCfg
 
 from rby1_lab.assets import RBY1_LAB_ASSETS_DIR
+from rby1_lab.assets.rby1_drive_data import ACCELERATION_LIMIT, VELOCITY_LIMIT
 from rby1_lab.assets.robots import RBY1_M_PLANAR_DANCE_CFG
 
 from ... import mdp
@@ -83,22 +84,8 @@ URDF_VELOCITY_LIMIT = {
 }
 """URDF velocity limits [rad/s]. The runtime stops a dance above 1.15 times these."""
 
-VELOCITY_LIMIT = {
-    "torso_[0-2]": 1.9,
-    "torso_[3-5]": 2.8,
-    ".*_arm_[0-3]": 3.1416,
-    ".*_arm_[4-5]": 6.2832,
-    ".*_arm_6": 2.0944,
-    "head_[0-1]": 2.8,
-}
-"""Velocity limit sent with every joint command [rad/s]: the URDF limits for the arms, which the reference uses up to
-them (``retarget_dance.py --velocity-scale 1``), and 0.9 times them for torso and head."""
-
-ACCELERATION_LIMIT = {"torso_.*": 20.0, ".*_arm_.*": 80.0, "head_.*": 80.0}
-"""Acceleration limit sent with every joint command [rad/s^2], the limits the reference was retargeted with: 4 times
-the URDF's 5 for the torso and 8 times its 10 for arms and head. The arms of the reference follow the dancer sharply
-(``retarget_dance.py --arm-task-gain``) and need 80 to stay clear of the body; inverse dynamics keeps the torque below
-0.8 of the limits. 80 is not yet verified on the robot."""
+# VELOCITY_LIMIT and ACCELERATION_LIMIT, the limits sent with every joint command, are imported from
+# rby1_lab.assets.rby1_drive_data, where tools without Isaac Lab can read them.
 
 MINIMUM_TIME = 0.05
 """Minimum time sent with every joint command [s]."""
