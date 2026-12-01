@@ -6,24 +6,51 @@
 
 """Make a dance bundle without a policy, for the playback stage, from a motion file.
 
-The control settings are those of the rby1_lab dance task (``tasks/dance/config/rby1/dance_env_cfg.py``);
-keep the two in step. A bundle exported from a trained policy carries the same block.
+The default control settings are those of the rby1_lab dance task (``tasks/dance/config/rby1/dance_env_cfg.py``);
+the lab test ``test_playback_tool_matches_the_dance_task`` in ``tests/test_dance_constants.py`` keeps the two in step.
+A bundle exported from a trained policy has the same values per joint name, but in its own joint order and with its
+interpolation flags; ``--control-from`` copies such a (Model M) bundle's control block, so that a playback sends
+exactly what that policy's runs send.
+
+The bundle is built in ``<output>.staging`` and checked there with the runtime's loader, which refuses a motion the
+runtime would refuse; only then does it replace ``<output>``, by renaming. ``--overwrite`` replaces only an empty
+directory or an exact playback bundle (no policy, no files besides ``contract.json`` and the ones it lists), so a
+policy bundle or an added file is never deleted. On any refusal the tool prints one ``error:`` line, exits 1 and has
+changed nothing.
 
 .. code-block:: bash
 
     python3 tools/make_playback_bundle.py --motion ../src/rby1_lab/assets/data/motions/test_groove.npz \
         --output bundles/dance_test_groove_playback
+    # the control block of a policy bundle
+    python3 tools/make_playback_bundle.py --motion bundles/dance_upload_63-77_crisp_v15/motion.npz \
+        --output bundles/dance_upload_63-77_crisp_v15_playback --control-from bundles/dance_upload_63-77_crisp_v15
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
+import copy
 import hashlib
 import json
+import os
 import re
 import shutil
+import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
+
+import numpy as np
+
+DEPLOY_DIR = Path(__file__).resolve().parents[1]
+# only when missing: a caller that put deploy/ on the path (the lab tests) takes it off again, a second entry would stay
+if str(DEPLOY_DIR) not in sys.path:
+    sys.path.insert(0, str(DEPLOY_DIR))
+
+from rby1_reach_runtime.contract import ContractError  # noqa: E402
+from rby1_reach_runtime.dance_contract import DanceContract, load_dance_contract  # noqa: E402
 
 JOINT_NAMES = (
     *(f"torso_{i}" for i in range(6)),
@@ -56,17 +83,45 @@ VELOCITY_LIMIT = {
 """Command velocity limits [rad/s], as the training environment sends them: the URDF limits for the arms, 0.9 times
 them for torso and head."""
 ACCELERATION_LIMIT = {r"torso_.*": 20.0, r".*_arm_.*": 80.0, r"head_.*": 80.0}
+ACCELERATION_GROUPS = ("torso", "arm", "head")
+"""Names of the :data:`ACCELERATION_LIMIT` groups, in its order: the order of ``--acceleration`` and of the
+retargeter's ``--acceleration``."""
+
+MOTION_FILE = "motion.npz"
+LIMIT_TOLERANCE = 1e-3
+"""Relative excess over a limit that is still reported as within it: motion files are float32, and a retargeted
+reference reaches its limits exactly."""
 
 
-def per_joint(table: dict[str, float]) -> list[float]:
-    return [next(value for pattern, value in table.items() if re.fullmatch(pattern, name)) for name in JOINT_NAMES]
+class BundleError(Exception):
+    """A refusal of the tool; nothing on disk was changed."""
 
 
-def control_block(acceleration: tuple[float, float, float] | None = None) -> dict:
+def joint_value(table: dict[str, float], name: str) -> float:
+    """The value of the first pattern of ``table`` that matches the whole joint name."""
+    for pattern, value in table.items():
+        if re.fullmatch(pattern, name):
+            return value
+    raise KeyError(f"no entry for joint {name}")
+
+
+def per_joint(table: dict[str, float], names: Sequence[str] = JOINT_NAMES) -> list[float]:
+    return [joint_value(table, name) for name in names]
+
+
+def acceleration_group(name: str) -> int | None:
+    """Index in :data:`ACCELERATION_GROUPS` of the group the joint belongs to; None for a joint of no group."""
+    return next((i for i, pattern in enumerate(ACCELERATION_LIMIT) if re.fullmatch(pattern, name)), None)
+
+
+def acceleration_table(acceleration: Sequence[float]) -> dict[str, float]:
+    """:data:`ACCELERATION_LIMIT` with the (torso, arm, head) values of ``acceleration`` [rad/s^2]."""
+    return dict(zip(ACCELERATION_LIMIT, (float(value) for value in acceleration), strict=True))
+
+
+def control_block(acceleration: Sequence[float] | None = None) -> dict:
     """Control settings of the dance task; ``acceleration`` (torso, arm, head) [rad/s^2] overrides the default."""
-    table = ACCELERATION_LIMIT
-    if acceleration is not None:
-        table = dict(zip(ACCELERATION_LIMIT, acceleration, strict=True))
+    table = ACCELERATION_LIMIT if acceleration is None else acceleration_table(acceleration)
     return {
         "rate": 100.0,
         "decision_rate": 10.0,
@@ -91,11 +146,310 @@ def control_block(acceleration: tuple[float, float, float] | None = None) -> dic
     }
 
 
-def main() -> None:
+def copied_control(source: DanceContract, acceleration: Sequence[float] | None = None) -> dict:
+    """The control block of another bundle; ``acceleration`` (torso, arm, head) replaces its limits by joint name,
+    since that bundle may list its joints in another order."""
+    control = copy.deepcopy(source.raw["control"])
+    if acceleration is not None:
+        try:
+            control["acceleration_limit"] = per_joint(acceleration_table(acceleration), control["joint_names"])
+        except KeyError as error:
+            raise BundleError(f"--acceleration cannot be applied to {source.directory}: {error.args[0]}") from error
+    return control
+
+
+def sibling(output: Path, suffix: str) -> Path:
+    return output.with_name(output.name + suffix)
+
+
+def check_replaceable(output: Path) -> None:
+    """Refuse an existing ``output`` that is not an empty directory or an exact playback bundle."""
+    if output.is_symlink():
+        raise BundleError(f"{output} is a symbolic link; --overwrite replaces only a directory")
+    if not output.is_dir():
+        raise BundleError(f"{output} is not a directory")
+    present = sorted(path.name for path in output.iterdir())
+    if not present:
+        return
+    contract_path = output / "contract.json"
+    if not contract_path.is_file():
+        raise BundleError(f"{output} is not a playback bundle: it has no contract.json but {present}")
+    try:
+        raw = json.loads(contract_path.read_bytes())
+    except (OSError, ValueError) as error:
+        raise BundleError(f"{output} is not a playback bundle: cannot read contract.json ({error})") from error
+    if not isinstance(raw, dict) or raw.get("schema_version") != 4:
+        raise BundleError(f"{output} is not a playback bundle: contract.json is not a schema 4 dance contract")
+    if raw.get("policy") is not None:
+        raise BundleError(f"{output} holds a policy; --overwrite replaces only a playback bundle")
+    listed = raw.get("sha256")
+    if not isinstance(listed, dict):
+        raise BundleError(f"{output} is not a playback bundle: contract.json has no sha256 object")
+    extra = [name for name in present if name != "contract.json" and name not in listed]
+    if extra:
+        raise BundleError(f"{output} holds files its contract does not list: {extra}; move them away first")
+
+
+def own_motion_source(motion: Path, output: Path) -> str | None:
+    """``motion.source`` of the bundle at ``output`` when ``motion`` is that bundle's own motion file: a remade
+    bundle keeps naming where its motion came from, not the bundle it was remade from."""
+    own = output / MOTION_FILE
+    if not output.is_dir() or not own.is_file() or not os.path.samefile(motion, own):
+        return None
+    section = json.loads((output / "contract.json").read_bytes()).get("motion")
+    source = section.get("source") if isinstance(section, dict) else None
+    return source if isinstance(source, str) else None
+
+
+def remove_new_directories(directories: Sequence[Path]) -> None:
+    """Remove the directories this run created, nearest first; one that is not empty stays, with its parents."""
+    for directory in directories:
+        try:
+            directory.rmdir()
+        except OSError:
+            return
+
+
+def build_bundle(
+    motion: str | Path,
+    output: str | Path,
+    acceleration: Sequence[float] | None = None,
+    control_from: str | Path | None = None,
+    overwrite: bool = False,
+) -> Path:
+    """Write the playback bundle of ``motion`` to ``output`` and return its directory.
+
+    ``acceleration`` (torso, arm, head) [rad/s^2] replaces the acceleration limits; ``control_from`` names a dance
+    bundle whose control block is copied (and recorded as ``control_source``) instead of the dance task's settings.
+    Raises :class:`BundleError`, with nothing on disk changed, when the motion is not a file, ``output`` exists
+    without ``overwrite`` or is not replaceable (:func:`check_replaceable`), an earlier run left its work
+    directories, ``control_from`` does not load or is not a Model M bundle, or the runtime's loader refuses the new
+    bundle.
+    """
+    motion = Path(motion)
+    # absolute and normalised, links not resolved: '.' gets a name, and a link to a bundle stays a link
+    output = Path(os.path.abspath(output))
+    if not motion.is_file():
+        raise BundleError(f"the motion {motion} is not a file")
+    if not output.name:
+        raise BundleError(f"--output {output} names no directory")
+    if output.exists() or output.is_symlink():
+        if not overwrite:
+            raise BundleError(f"{output} exists; pass --overwrite to replace it")
+        check_replaceable(output)
+    staging, previous = sibling(output, ".staging"), sibling(output, ".previous")
+    for leftover in (staging, previous):
+        if leftover.exists() or leftover.is_symlink():
+            raise BundleError(f"{leftover} is left by an earlier run; check and remove it")
+    source = None
+    if control_from is None:
+        control = control_block(acceleration)
+    else:
+        try:
+            source = load_dance_contract(control_from)
+        except ContractError as error:
+            raise BundleError(f"--control-from {control_from} is not a bundle the runtime loads: {error}") from error
+        # the joint names are the same on both models, so the loader could not tell another model's limits apart
+        if source.robot_model != "m":
+            raise BundleError(
+                f"--control-from {control_from} is a bundle of robot model {source.robot_model!r};"
+                " this tool writes Model M ('m') bundles"
+            )
+        control = copied_control(source, acceleration)
+    contract = {
+        "schema_version": 4,
+        "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "task": "Rby1Lab-Dance-RBY1-M (playback)",
+        "robot": {"model": "m"},
+        "motion": {"file": MOTION_FILE, "source": own_motion_source(motion, output) or str(motion)},
+        "control": control,
+    }
+    if source is not None:
+        contract["control_source"] = {"bundle": str(control_from), "contract_sha256": source.sha256}
+        if acceleration is not None:
+            contract["control_source"]["acceleration"] = [float(value) for value in acceleration]
+    contract["policy"] = None
+
+    new_directories = [parent for parent in staging.parents if not parent.exists()]
+    try:
+        staging.parent.mkdir(parents=True, exist_ok=True)
+        staging.mkdir()
+    except OSError as error:
+        remove_new_directories(new_directories)
+        if isinstance(error, FileExistsError):
+            # made by another run since the check above: its work, not this run's to remove
+            raise BundleError(f"{staging} was made by another run meanwhile; check and remove it") from error
+        raise BundleError(f"cannot write {staging}: {error}") from error
+    try:
+        shutil.copyfile(motion, staging / MOTION_FILE)
+        contract["sha256"] = {MOTION_FILE: hashlib.sha256((staging / MOTION_FILE).read_bytes()).hexdigest()}
+        (staging / "contract.json").write_text(json.dumps(contract, indent=2) + "\n")
+        load_dance_contract(staging)
+    except BaseException as error:
+        # an interrupted run too: a staging directory left behind would refuse every later run
+        shutil.rmtree(staging, ignore_errors=True)
+        remove_new_directories(new_directories)
+        if isinstance(error, ContractError):
+            raise BundleError(f"the runtime would refuse the bundle: {error}") from error
+        if isinstance(error, OSError):
+            raise BundleError(f"cannot write {staging}: {error}") from error
+        raise
+    try:
+        swap(staging, output, previous)
+    except BundleError:
+        remove_new_directories(new_directories)
+        raise
+    return output
+
+
+def swap(staging: Path, output: Path, previous: Path) -> None:
+    """Put ``staging`` in place of ``output`` by renaming, the old ``output`` aside until the new one is in place."""
+    moved = False
+    try:
+        if output.exists():
+            output.rename(previous)
+            moved = True
+        staging.rename(output)
+    except OSError as error:
+        if moved:
+            try:
+                previous.rename(output)
+            except OSError as restore_error:
+                # an OSError, not a BundleError: something did change
+                raise OSError(
+                    f"cannot replace {output} ({error}) nor put it back ({restore_error}): the old bundle is in"
+                    f" {previous}, the new one in {staging}"
+                ) from error
+        shutil.rmtree(staging, ignore_errors=True)
+        raise BundleError(f"cannot replace {output}: {error}") from error
+    if moved:
+        try:
+            shutil.rmtree(previous)
+        except OSError as error:
+            # the new bundle is in place; the next run refuses to start until the old one is gone
+            print(f"warning: the old bundle stays in {previous} ({error}); remove it by hand")
+
+
+def retargeted_acceleration(metadata: object) -> tuple[float, ...] | None:
+    """(torso, arm, head) acceleration limits [rad/s^2] the motion was retargeted with, from its metadata.
+
+    The retargeter stores its arguments as text: ``'[20.0, 80.0, 80.0]'``, in older motions ``'(20.0, 40.0, 40.0)'``.
+    The runtime's loader accepts any JSON as metadata, so anything else reads as unknown.
+    """
+    if not isinstance(metadata, dict):
+        return None
+    args = metadata.get("args")
+    value = args.get("acceleration") if isinstance(args, dict) else None
+    if isinstance(value, str):
+        try:
+            value = ast.literal_eval(value)
+        except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+            return None
+    if not isinstance(value, (list, tuple)) or len(value) != len(ACCELERATION_GROUPS):
+        return None
+    if not all(isinstance(item, (int, float)) and not isinstance(item, bool) for item in value):
+        return None
+    return tuple(float(item) for item in value)
+
+
+def sent_acceleration(contract: DanceContract) -> list[list[float]]:
+    """The distinct acceleration limits [rad/s^2] the bundle sends in each of :data:`ACCELERATION_GROUPS`."""
+    sent: list[set[float]] = [set() for _ in ACCELERATION_GROUPS]
+    for name, limit in zip(contract.joint_names, contract.acceleration_limit.tolist(), strict=True):
+        group = acceleration_group(name)
+        if group is not None:
+            sent[group].add(limit)
+    return [sorted(values) for values in sent]
+
+
+def format_groups(groups: Sequence[Sequence[float]]) -> str:
+    """``(20.0, 80.0, 80.0)``: one value per group, ``low-high`` for a group with several, ``-`` for an empty one."""
+
+    def one(values: Sequence[float]) -> str:
+        if not values:
+            return "-"
+        low, high = min(values), max(values)
+        return repr(low) if low == high else f"{low!r}-{high!r}"
+
+    return "(" + ", ".join(one(values) for values in groups) + ")"
+
+
+def acceleration_mismatch(contract: DanceContract) -> str | None:
+    """A warning when the bundle sends other acceleration limits than the motion was retargeted with: the robot's
+    trajectory generator then shapes the reference differently from what the retargeting checked."""
+    retargeted = retargeted_acceleration(contract.motion.metadata)
+    if retargeted is None:
+        return None
+    sent = sent_acceleration(contract)
+    tolerance = [1e-6 * max(1.0, abs(value)) for value in retargeted]
+    if all(abs(limit - retargeted[group]) <= tolerance[group] for group, limits in enumerate(sent) for limit in limits):
+        return None
+    return (
+        f"warning: the motion was retargeted with acceleration limits ({', '.join(ACCELERATION_GROUPS)})"
+        f" {format_groups([[value] for value in retargeted])} rad/s^2; the bundle sends {format_groups(sent)}"
+    )
+
+
+def peak_ratio(values: np.ndarray, limits: np.ndarray) -> tuple[float, int, float]:
+    """Largest ``|value| / limit`` over the frames, the column it is in and the value there."""
+    # a two-frame motion has no second difference
+    peaks = np.abs(values).max(axis=0, initial=0.0)
+    ratios = peaks / limits
+    column = int(np.argmax(ratios))
+    return float(ratios[column]), column, float(peaks[column])
+
+
+def summary_lines(contract: DanceContract) -> list[str]:
+    """What the bundle plays, with which control block, and how close its motion comes to the limits it sends;
+    ``warning:`` lines last."""
+    motion, raw = contract.motion, contract.raw
+    origin = "the dance task's settings"
+    control_source = raw.get("control_source")
+    if isinstance(control_source, dict):
+        digest = str(control_source.get("contract_sha256"))[:12]
+        origin = f"copied from {control_source.get('bundle')} (contract.json sha256 {digest})"
+    lines = [
+        f"wrote {contract.directory}",
+        f"  motion: {motion.duration:.2f} s at {motion.fps:g} Hz, from {raw['motion'].get('source')}",
+        f"  control: {origin}; acceleration limits ({', '.join(ACCELERATION_GROUPS)})"
+        f" {format_groups(sent_acceleration(contract))} rad/s^2",
+    ]
+    # Per-step second differences of the positions: a playback streams positions only, and the robot's generator
+    # follows each step's change. A central difference would halve a one-step jump and read zero for frame-to-frame
+    # chatter, which a recorded run's export (velocities differentiated from positions) carries.
+    acceleration = np.diff(motion.joint_pos, n=2, axis=0) / motion.dt**2
+    checks = (
+        ("joint speed", motion.joint_vel, contract.velocity_limit, contract.joint_names, "velocity_limit"),
+        ("joint acceleration", acceleration, contract.acceleration_limit, contract.joint_names, "acceleration_limit"),
+        ("base speed", motion.base_vel_b, contract.se2_velocity_limit, ("vx", "vy", "wz"), "se2 velocity_limit"),
+    )
+    warnings = []
+    for label, values, limits, columns, limit_name in checks:
+        ratio, column, peak = peak_ratio(values, limits)
+        lines.append(
+            f"  {label}: peak {ratio:.2f} x {limit_name} at {columns[column]} ({peak:.4g} of {limits[column]:g})"
+        )
+        if ratio > 1.0 + LIMIT_TOLERANCE:
+            warnings.append(
+                f"warning: the motion's {label} is {ratio:.2f} x the bundle's {limit_name} at {columns[column]};"
+                " the robot's generator holds the command to the limit there and follows the reference late"
+            )
+    # S5 (motion-check-1) appends its line to `lines` here: the motion's stored feasibility verdict, or 'not checked'.
+    mismatch = acceleration_mismatch(contract)
+    if mismatch is not None:
+        warnings.append(mismatch)
+    return lines + warnings
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--motion", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace --output if it is an empty directory or a playback bundle (no policy, no unlisted files).",
+    )
     parser.add_argument(
         "--acceleration",
         type=float,
@@ -104,26 +458,35 @@ def main() -> None:
         metavar=("TORSO", "ARM", "HEAD"),
         help="Joint acceleration limits sent with every command [rad/s^2]; must match the motion's retargeting.",
     )
-    args = parser.parse_args()
-    if args.output.exists():
-        if not args.overwrite:
-            raise SystemExit(f"{args.output} exists; pass --overwrite")
-        shutil.rmtree(args.output)
-    args.output.mkdir(parents=True)
-    shutil.copyfile(args.motion, args.output / "motion.npz")
-    contract = {
-        "schema_version": 4,
-        "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "task": "Rby1Lab-Dance-RBY1-M (playback)",
-        "robot": {"model": "m"},
-        "motion": {"file": "motion.npz", "source": str(args.motion)},
-        "control": control_block(args.acceleration),
-        "policy": None,
-        "sha256": {"motion.npz": hashlib.sha256((args.output / "motion.npz").read_bytes()).hexdigest()},
-    }
-    (args.output / "contract.json").write_text(json.dumps(contract, indent=2) + "\n")
-    print(f"wrote {args.output}")
+    parser.add_argument(
+        "--control-from",
+        type=Path,
+        default=None,
+        metavar="BUNDLE",
+        help="Copy the control block of this Model M dance bundle (e.g. the policy bundle of the same motion)"
+        " instead of the dance task's settings; --acceleration still replaces its acceleration limits.",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        output = build_bundle(args.motion, args.output, args.acceleration, args.control_from, args.overwrite)
+    except BundleError as error:
+        print(f"error: {error}; nothing changed", file=sys.stderr)
+        return 1
+    except OSError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    try:
+        summary = summary_lines(load_dance_contract(output))
+    except Exception as error:
+        # the bundle is in place: exit 1 would claim that nothing changed
+        summary = [f"wrote {output}", f"warning: cannot summarise it ({type(error).__name__}: {error})"]
+    print("\n".join(summary))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -381,10 +381,21 @@ def test_run_keeps_every_robot_state_and_the_policy_actions(bundle, dynamics, tm
     run = np.genfromtxt(result.log_directory / "steps.csv", delimiter=",", names=True)
     assert run["action_0"][-1] == pytest.approx(0.1, abs=1e-6)
     summary = summarize(result.log_directory)
-    assert summary["dance_phase"]["peak_speed_over_urdf_limit"]
+    # the top joint of the summary is the fastest one in state.npz, mapped through dance_ids
+    names = [str(n) for n in state["dance_joint_names"]]
+    ratio = np.abs(state["velocity"][dance][:, state["dance_ids"]]).max(axis=0) / state["urdf_velocity_limit"]
+    top_joint, top_ratio = next(iter(summary["dance_phase"]["peak_speed_over_urdf_limit"].items()))
+    assert top_joint == names[int(ratio.argmax())] and top_ratio == pytest.approx(ratio.max(), abs=5e-4)
+    assert summary["closest_to_stop"]["joint_speed"]["value"] == top_ratio
     assert summary["link_distance"]["min_cm"] > 2.0
+    # the fake robot reports no motor current: the current figures are empty, not an error
+    assert summary["dance_phase"]["peak_current_over_firmware_limit"] == {}
+    assert summary["dance_phase"]["time_at_current_limit_s"] == {}
+    assert summary["warnings"] == []
     motion = load_motion_file(export_motion(result.log_directory, tmp_path / "measured.npz"))
     assert motion["dof_positions"].shape[1] == 25 and float(motion["fps"]) == 100.0
+    first = np.flatnonzero(dance)[0]
+    np.testing.assert_allclose(motion["dof_positions"][0, 3:], state["position"][first, state["dance_ids"]], atol=1e-6)
 
 
 def load_motion_file(path):

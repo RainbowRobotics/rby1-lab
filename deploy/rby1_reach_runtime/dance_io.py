@@ -17,7 +17,7 @@ import math
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -26,6 +26,29 @@ from .contract import ContractError
 from .dance_contract import JOINT_GROUPS, DanceContract
 from .kinematics import RobotKinematics
 from .robot_io import RobotError, RobotIO
+
+MOVING_LINK_PREFIXES = ("link_right_arm_", "link_left_arm_", "ee_", "link_head_")
+"""Links that move in a dance; the clearance check takes only pairs with one of them (see :func:`dance_kinematics`)."""
+
+
+def dance_kinematics(dynamics, robot_joint_names: Sequence[str]) -> RobotKinematics:
+    """Link clearance and joint ranges of a dance from an ``rby1_sdk.dynamics`` robot model of all robot joints.
+
+    The one link set of a dance: the runtime checks the measured posture with it (:meth:`DanceRobotIO.kinematics`)
+    and ``tools/check_motion_clearance.py`` the reference motion, so both look at the same link pairs.
+
+    The clearance is taken between an arm link and the other links with collision capsules: the torso without
+    torso_3 and both arms up to link_*_arm_5, whose capsule also spans arm_6 and the gripper. The head, the base
+    and torso_3 have none, so the ``link_head_`` prefix finds no pair with the Model A and M descriptions of v1.2.
+    """
+    return RobotKinematics(
+        dynamics,
+        tuple(robot_joint_names),
+        "base",
+        "link_right_arm_6",
+        "link_torso_5",
+        moving_link_prefixes=MOVING_LINK_PREFIXES,
+    )
 
 
 @dataclass
@@ -109,12 +132,7 @@ class DanceRobotIO(RobotIO):
         return self._robot_model
 
     def kinematics(self) -> RobotKinematics:
-        """Link clearance and joint ranges from the robot's own model.
-
-        The clearance is taken between an arm link and the other links with collision capsules: the torso without
-        torso_3 and both arms up to link_*_arm_5, whose capsule also spans arm_6 and the gripper. The head, the base
-        and torso_3 have none, so the ``link_head_`` prefix below finds no pair with the Model A and M descriptions
-        of v1.2.
+        """Link clearance and joint ranges from the robot's own model, with the link set of :func:`dance_kinematics`.
 
         A robot description with tools mounted can have more moving joints than the robot state (gripper
         fingers on Model A); the SDK cannot build its dynamics model from it, so those joints are fixed.
@@ -130,14 +148,7 @@ class DanceRobotIO(RobotIO):
                     )
             robot_class = getattr(self._sdk.dynamics, f"Robot_{len(self.robot_joint_names)}")
             dynamics = robot_class(self._sdk.dynamics.load_robot_from_urdf_data(description, "base"))
-        return RobotKinematics(
-            dynamics,
-            self.robot_joint_names,
-            "base",
-            "link_right_arm_6",
-            "link_torso_5",
-            moving_link_prefixes=("link_right_arm_", "link_left_arm_", "ee_", "link_head_"),
-        )
+        return dance_kinematics(dynamics, self.robot_joint_names)
 
     def start_state_updates(self, rate: float | None = None) -> None:
         self._robot.start_state_update(self._on_state, float(rate or 200.0))
