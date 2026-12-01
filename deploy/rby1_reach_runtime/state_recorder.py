@@ -77,6 +77,11 @@ class StateRecorder:
         with self._lock:
             self.recording = False
 
+    def resume(self) -> None:
+        """Record again after :meth:`stop`, in the phase set last (e.g. after a question was answered)."""
+        with self._lock:
+            self.recording = True
+
     def add(self, state, received: float, odometry: np.ndarray | None) -> None:
         """Store one state (called from the state callback)."""
         if not self.recording:

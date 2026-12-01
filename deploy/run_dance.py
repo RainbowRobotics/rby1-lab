@@ -33,9 +33,11 @@ for _variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
 
 import argparse  # noqa: E402
 import sys  # noqa: E402
+import traceback  # noqa: E402
+import zipfile  # noqa: E402
 
 from rby1_reach_runtime.contract import ContractError  # noqa: E402
-from rby1_reach_runtime.dance_contract import load_dance_contract  # noqa: E402
+from rby1_reach_runtime.dance_contract import check_dance_policy, load_dance_contract  # noqa: E402
 from rby1_reach_runtime.dance_io import DanceRobotIO  # noqa: E402
 from rby1_reach_runtime.dance_session import DANCE_MODES, DanceOptions, DanceSafetyConfig, DanceSession  # noqa: E402
 from rby1_reach_runtime.policy import BACKENDS, load_policy  # noqa: E402
@@ -65,7 +67,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--state-rate", type=float, default=200.0)
     parser.add_argument("--duration", type=float, default=None, help="[s] Defaults to the rest of the motion.")
-    parser.add_argument("--start-time", type=float, default=0.0, help="Time in the motion to start at [s].")
+    parser.add_argument(
+        "--start-time",
+        type=float,
+        default=0.0,
+        help="Time in the motion to start at [s]; the robot starts there from rest, and the base path is taken from"
+        " the reference pose at that time.",
+    )
     parser.add_argument(
         "--speed-scale",
         type=float,
@@ -108,11 +116,40 @@ def build_parser() -> argparse.ArgumentParser:
     safety.add_argument("--min-link-distance", type=float, default=s.min_link_distance, help="[m]")
     safety.add_argument("--max-state-age", type=float, default=s.max_state_age, help="[s]")
     safety.add_argument("--max-loop-delay", type=float, default=s.max_loop_delay, help="[s]")
+    safety.add_argument(
+        "--max-schedule-slip",
+        type=float,
+        default=s.max_schedule_slip,
+        help="[s] Largest time the dance may fall behind its clock; by default twice --max-loop-delay, at least 0.1."
+        " An infinite --max-loop-delay turns this stop off too unless it is set.",
+    )
+    safety.add_argument(
+        "--max-start-posture-error",
+        type=float,
+        default=s.max_start_posture_error,
+        help="[rad] Largest distance of a joint from the start posture when the stream opens.",
+    )
+    safety.add_argument(
+        "--max-base-yaw-error",
+        type=float,
+        default=s.max_base_yaw_error,
+        help="[rad] Largest difference between the odometry heading and the reference heading.",
+    )
+    safety.add_argument(
+        "--allow-missing-checks",
+        action="store_true",
+        help="Run hold, playback or control without the robot's model (no link distance check, no joint range"
+        " clamp), and playback with the base without odometry (no stage and path checks).",
+    )
     return parser
 
 
 def confirm(question: str) -> bool:
-    return input(f"{question} Type 'yes' to continue: ").strip() == "yes"
+    try:
+        return input(f"{question} Type 'yes' to continue: ").strip() == "yes"
+    except EOFError:
+        # no one can answer (Ctrl-D, input from /dev/null, a closed terminal): nothing moves without a yes
+        return False
 
 
 def main(argv=None, sdk=None) -> int:
@@ -126,11 +163,16 @@ def main(argv=None, sdk=None) -> int:
         contract = load_dance_contract(args.bundle)
         policy = None
         if contract.policy is not None and contract.policy.files:
-            policy = load_policy(
-                contract.directory, args.backend or contract.policy.default_backend, contract.policy.files
-            )
+            backend = args.backend or contract.policy.default_backend
+            # only the listed, checksummed file: load_policy falls back to a default name for an unlisted backend
+            policy = load_policy(contract.directory, backend, {backend: contract.policy_file(backend)})
+            check_dance_policy(contract, policy)
     except (ContractError, OSError, ValueError) as error:
         print(f"error: {error}")
+        return 1
+    except (KeyError, ImportError, EOFError, zipfile.BadZipFile) as error:
+        # a policy file that is empty, cut short or without an array the backend reads, or a backend not installed
+        print(f"error: cannot load the policy: {type(error).__name__}: {error}")
         return 1
     print(f"bundle: {contract.directory} ({contract.task}, contract {contract.sha256[:12]})")
     io = DanceRobotIO(sdk, args.address, contract, robot_model=args.robot_model)
@@ -159,11 +201,21 @@ def main(argv=None, sdk=None) -> int:
             joint_speed_factor=args.joint_speed_factor,
             max_state_age=args.max_state_age,
             max_loop_delay=args.max_loop_delay,
+            max_schedule_slip=args.max_schedule_slip,
             min_link_distance=args.min_link_distance,
             stage_half_size=tuple(args.stage_half_size),
             max_base_position_error=args.max_base_position_error,
+            max_start_posture_error=args.max_start_posture_error,
+            max_base_yaw_error=args.max_base_yaw_error,
         ),
+        allow_missing_checks=args.allow_missing_checks,
     )
+    try:
+        session.check_options(options)
+    except ValueError as error:
+        # a usage error, found before connecting to the robot
+        print(f"error: {error}")
+        return 2
     try:
         session.open(args.state_rate)
         result = session.run(options)
@@ -172,8 +224,17 @@ def main(argv=None, sdk=None) -> int:
     except (ContractError, RobotError, SafetyViolation, ValueError) as error:
         print(f"error: {error}")
         return 1
+    except Exception as error:  # noqa: BLE001 - e.g. the SDK's RuntimeError when the connection drops
+        print(f"error: {type(error).__name__}: {error}")
+        # the run's record keeps the traceback; without a record it would be lost
+        if session.last_result is None:
+            traceback.print_exc(file=sys.stderr)
+        return 1
     finally:
-        session.close()
+        try:
+            session.close()
+        except Exception as error:  # noqa: BLE001 - a lost connection must not replace the exit code
+            print(f"warning: could not disconnect: {type(error).__name__}: {error}")
 
 
 if __name__ == "__main__":

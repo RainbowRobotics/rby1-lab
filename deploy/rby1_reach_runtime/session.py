@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import faulthandler
 import gc
-import signal
 import sys
-import threading
 import time
+import traceback
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -26,6 +25,7 @@ from .observation import ObservationBuilder
 from .robot_io import CUTOFF_FREQUENCY_PARAMETER, RobotError, RobotIO
 from .run_log import RunLog
 from .safety import SafetyConfig, SafetyMonitor, SafetyViolation
+from .stop_signals import StopSignals
 from .targets import TargetSchedule
 from .workspace import Workspace
 
@@ -47,10 +47,6 @@ _STALL_TIME = 2.0
 IMPEDANCE_FEEDBACK_TIMEOUT = 0.5
 """Longest a joint impedance stream may run before the controller reports a reference near the measured
 posture [s]. The first feedbacks of a stream carry an uninitialized reference (zeros on the vendor core)."""
-
-
-def _raise_keyboard_interrupt(signum, frame):
-    raise KeyboardInterrupt
 
 
 @dataclass
@@ -96,7 +92,7 @@ class RunResult:
     """Outcome of one run."""
 
     outcome: str
-    """``"completed"``, ``"interrupted"`` or ``"stopped"``."""
+    """``"completed"``, ``"interrupted"`` or ``"stopped"``; an exception is recorded as ``"error"`` and raised."""
     reason: str
     """Why the run stopped early. Empty for a completed run."""
     summary: dict
@@ -394,16 +390,9 @@ class ReachSession:
         largest_target_distance = 0.0
         reference_reported = True
         missing_reference = np.full(len(arm_ids), np.nan)
-        outcome, reason = "completed", ""
-
-        # A closed terminal or a kill request ends the run like Ctrl-C does: the stream is cancelled
-        # and the record is written. Signals can only be handled on the main thread.
-        handled_signals = {}
-        if threading.current_thread() is threading.main_thread():
-            for name in ("SIGTERM", "SIGHUP"):
-                if hasattr(signal, name):
-                    number = getattr(signal, name)
-                    handled_signals[number] = signal.signal(number, _raise_keyboard_interrupt)
+        # a run that ends without saying why was cut short
+        outcome, reason = "error", "the run did not finish"
+        failure: Exception | None = None
 
         gc.collect()
         impedance = contract.controller == "impedance"
@@ -413,6 +402,9 @@ class ReachSession:
         reference_started = False
         metadata["controller"] = contract.controller
         gc.disable()
+        # A closed terminal or a kill request ends the run like Ctrl-C does: the stream is cancelled
+        # and the record is written.
+        signals = StopSignals().install()
         try:
             io.wait_for_state()  # the first step must not see a state from before the preparations
             if sends:
@@ -537,34 +529,44 @@ class ReachSession:
                     # This step overran. Start the next one now instead of trying to catch up, so
                     # that one slow command does not count against the steps that follow it.
                     next_step = self._now()
+            outcome, reason = "completed", ""
         except SafetyViolation as violation:
             outcome, reason = "stopped", str(violation)
         except KeyboardInterrupt:
             outcome, reason = "interrupted", "interrupted from the keyboard or by a signal"
+        except Exception as error:
+            # only assignments until begin_shutdown(): a signal during a traceback here would escape the run
+            outcome, reason, failure = "error", f"{type(error).__name__}: {error}", error
+            raise
         finally:
-            faulthandler.cancel_dump_traceback_later()
             # nothing may interrupt stopping the robot and writing the record
-            if threading.current_thread() is threading.main_thread():
-                handled_signals.setdefault(signal.SIGINT, signal.getsignal(signal.SIGINT))
-                for number in handled_signals:
-                    signal.signal(number, signal.SIG_IGN)
-            gc.enable()
-            if sends:
-                if impedance:
-                    # end the impedance command with the arm held by the position servo where it is
-                    latest = io.snapshot()
-                    try:
-                        io.hold_in_position(latest.position if latest is not None else command)
-                    except Exception as error:  # noqa: BLE001 - stopping must go on
-                        metadata["hold_in_position_error"] = str(error)
-                metadata["controller_idle_after_cancel"] = io.cancel_stream()
-            metadata["parameters_not_restored"] = io.restore_parameters()
-            metadata["outcome"] = {"result": outcome, "reason": reason}
-            metadata["largest_policy_target_distance_rad"] = round(largest_target_distance, 4)
-            metadata["robot_reported_reference"] = reference_reported
-            directory = log.write(metadata)
-            for number, handler in handled_signals.items():
-                signal.signal(number, handler)
+            signals.begin_shutdown()
+            try:
+                faulthandler.cancel_dump_traceback_later()
+                gc.enable()
+                if sends:
+                    if impedance:
+                        # end the impedance command with the arm held by the position servo where it is
+                        latest = io.snapshot()
+                        try:
+                            io.hold_in_position(latest.position if latest is not None else command)
+                        except Exception as error:  # noqa: BLE001 - stopping must go on
+                            metadata["hold_in_position_error"] = str(error)
+                    metadata["controller_idle_after_cancel"] = io.cancel_stream()
+                metadata["parameters_not_restored"] = io.restore_parameters()
+                metadata["outcome"] = {"result": outcome, "reason": reason}
+                metadata["largest_policy_target_distance_rad"] = round(largest_target_distance, 4)
+                metadata["robot_reported_reference"] = reference_reported
+                # after the keys records had before, so older records and new ones line up
+                if failure is not None:
+                    metadata["error"] = {
+                        "type": type(failure).__name__,
+                        "message": str(failure),
+                        "traceback": "".join(traceback.format_exception(failure)),
+                    }
+                directory = log.write(metadata)
+            finally:
+                signals.restore()
 
         summary = log.summary()
         # how far the arm has to move in joint space to do what the policy asks; known before anything moves

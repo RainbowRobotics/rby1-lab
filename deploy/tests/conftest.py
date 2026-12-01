@@ -9,15 +9,20 @@ The tests run against a real exported bundle. Set ``RBY1_REACH_BUNDLE`` to choos
 the newest directory under ``bundles/`` is used. Tests that need a bundle are skipped without one,
 and tests that need the robot description are skipped outside the rby1_lab repository.
 
-The dance tests use a playback bundle made from the repository's test motion (``dance_bundle``) and the
-Model M and Model A robot models (``dance_dynamics``, ``dance_dynamics_a``).
+The dance tests use a playback bundle made from the repository's test motion (``dance_bundle``), the
+Model M and Model A robot models (``dance_dynamics``, ``dance_dynamics_a``) and the writers of synthetic
+bundle files (``dance_files``).
 """
 
+import functools
+import hashlib
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -146,3 +151,105 @@ def dance_dynamics_a():
     if not URDF_PATH_A.is_file():
         pytest.skip(f"robot description not found: {URDF_PATH_A}")
     return rby1_sdk.dynamics.Robot_24(rby1_sdk.dynamics.load_robot_from_urdf(str(URDF_PATH_A), "base"))
+
+
+DANCE_JOINT_NAMES = (
+    *(f"torso_{i}" for i in range(6)),
+    *(f"right_arm_{i}" for i in range(7)),
+    *(f"left_arm_{i}" for i in range(7)),
+    "head_0",
+    "head_1",
+)
+"""Joints of a Model M dance bundle, in the order the bundle tools write them."""
+
+
+def dance_motion_arrays(
+    frames: int = 50, fps: float = 50.0, joint_names=DANCE_JOINT_NAMES, metadata: dict | None = None
+) -> dict[str, np.ndarray]:
+    """Arrays of a short, smooth motion in the dance task's format: the joints, then base_x, base_y, base_yaw.
+
+    Each column swings 0.1 rad (or m) at 0.5 Hz with its own phase, so that no two columns are equal.
+    """
+    names = [*joint_names, "base_x", "base_y", "base_yaw"]
+    t = np.arange(frames)[:, None] / fps
+    positions = 0.1 * np.sin(np.pi * t + np.arange(len(names)))
+    arrays = {
+        "fps": np.array(fps, dtype=np.float32),
+        "dof_names": np.array(names),
+        "dof_positions": positions.astype(np.float32),
+        "dof_velocities": (0.1 * np.pi * np.cos(np.pi * t + np.arange(len(names)))).astype(np.float32),
+    }
+    if metadata is not None:
+        arrays["metadata"] = np.array(json.dumps(metadata))
+    return arrays
+
+
+def write_motion(path: Path, arrays: dict | None = None) -> Path:
+    """Write a motion file; ``arrays`` default to :func:`dance_motion_arrays`."""
+    with open(path, "wb") as file:
+        np.savez(file, **(dance_motion_arrays() if arrays is None else arrays))
+    return path
+
+
+@functools.cache
+def _playback_tool():
+    """``tools/make_playback_bundle.py``, whose control block every playback bundle carries."""
+    spec = importlib.util.spec_from_file_location("make_playback_bundle", DEPLOY_DIR / "tools/make_playback_bundle.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def rewrite_checksums(directory: Path) -> None:
+    """Make the checksums of ``contract.json`` match the files as they are now."""
+    raw = json.loads((directory / "contract.json").read_text())
+    raw["sha256"] = {name: hashlib.sha256((directory / name).read_bytes()).hexdigest() for name in raw["sha256"]}
+    (directory / "contract.json").write_text(json.dumps(raw, indent=2))
+
+
+def write_playback_bundle(directory: Path, motion: Path | None = None, control: dict | None = None) -> Path:
+    """A playback bundle as ``tools/make_playback_bundle.py`` writes it, of ``motion`` (default: a short synthetic one)
+    with ``control`` (default: the tool's control block)."""
+    directory.mkdir(parents=True)
+    if motion is None:
+        write_motion(directory / "motion.npz")
+    else:
+        (directory / "motion.npz").write_bytes(Path(motion).read_bytes())
+    contract = {
+        "schema_version": 4,
+        "created": "2026-12-01T00:00:00",
+        "task": "Rby1Lab-Dance-RBY1-M (playback)",
+        "robot": {"model": "m"},
+        "motion": {"file": "motion.npz", "source": "synthetic" if motion is None else str(motion)},
+        "control": _playback_tool().control_block() if control is None else control,
+        "policy": None,
+        "sha256": {"motion.npz": hashlib.sha256((directory / "motion.npz").read_bytes()).hexdigest()},
+    }
+    (directory / "contract.json").write_text(json.dumps(contract, indent=2))
+    return directory
+
+
+def write_policy_npz(path: Path, observation_size: int, action_size: int, hidden=(32, 32), seed: int = 0) -> Path:
+    """Weights of a small ELU network in the layout of ``policy.npz`` (``NumpyPolicy``)."""
+    rng = np.random.default_rng(seed)
+    sizes = [observation_size, *hidden, action_size]
+    arrays = {}
+    for i, (inputs, outputs) in enumerate(zip(sizes[:-1], sizes[1:], strict=True)):
+        arrays[f"weight_{i}"] = (rng.standard_normal((outputs, inputs)) / np.sqrt(inputs)).astype(np.float32)
+        arrays[f"bias_{i}"] = np.zeros(outputs, dtype=np.float32)
+    with open(path, "wb") as file:
+        np.savez(file, activation=np.array("elu"), **arrays)
+    return path
+
+
+@pytest.fixture(scope="session")
+def dance_files():
+    """Writers of synthetic dance bundle files (motion, playback bundle, policy weights) for tests that change them."""
+    return SimpleNamespace(
+        joint_names=DANCE_JOINT_NAMES,
+        motion_arrays=dance_motion_arrays,
+        write_motion=write_motion,
+        write_playback_bundle=write_playback_bundle,
+        write_policy_npz=write_policy_npz,
+        rewrite_checksums=rewrite_checksums,
+    )

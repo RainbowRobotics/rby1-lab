@@ -6,6 +6,7 @@
 """The stages of a run against the fake robot: what is sent, when a run stops, and what is left behind."""
 
 import dataclasses
+import errno
 import json
 import os
 import signal
@@ -20,6 +21,7 @@ from rby1_reach_runtime.contract import ContractError
 from rby1_reach_runtime.geometry import pose_error
 from rby1_reach_runtime.kinematics import RobotKinematics
 from rby1_reach_runtime.robot_io import CUTOFF_FREQUENCY_PARAMETER, RobotError, RobotIO
+from rby1_reach_runtime.run_log import RunLog
 from rby1_reach_runtime.safety import SafetyViolation
 from rby1_reach_runtime.session import ReachSession, RunOptions
 from rby1_reach_runtime.targets import make_targets
@@ -221,6 +223,55 @@ def test_kill_request_ends_the_run_like_ctrl_c(rig, workspace):
     assert (result.log_directory / "run.json").is_file() and (result.log_directory / "steps.csv").is_file()
     assert rig.robot.parameters[CUTOFF_FREQUENCY_PARAMETER] == "3"
     assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+
+
+def signal_handlers() -> dict:
+    return {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+
+
+class FailingPolicy:
+    """The policy under test, raising on one call."""
+
+    def __init__(self, policy, failing_call: int):
+        self.policy, self.failing_call, self.calls = policy, failing_call, 0
+        self.observation_dim, self.action_dim = policy.observation_dim, policy.action_dim
+
+    def __call__(self, observation):
+        self.calls += 1
+        if self.calls == self.failing_call:
+            raise RuntimeError("the policy failed")
+        return self.policy(observation)
+
+
+def test_reach_records_an_unexpected_error(contract, policy, workspace, dynamics, tmp_path):
+    rig = make_rig(contract, FailingPolicy(policy, 5), workspace, dynamics, tmp_path)
+    rig.session.open(200.0)
+    before = signal_handlers()
+    with pytest.raises(RuntimeError, match="the policy failed"):
+        rig.session.run(RunOptions(mode="control", duration=2.0), schedule_factory(workspace, "center"))
+    [record] = tmp_path.glob("*_control")
+    run = json.loads((record / "run.json").read_text())
+    assert run["outcome"]["result"] == "error" and run["error"]["type"] == "RuntimeError"
+    assert "Traceback" in run["error"]["traceback"]
+    # the new key comes after the ones records had before
+    assert list(run)[-3:] == ["robot_reported_reference", "error", "summary"]
+    assert rig.robot.streams[0].cancelled
+    assert rig.robot.parameters[CUTOFF_FREQUENCY_PARAMETER] == "3"
+    assert signal_handlers() == before
+
+
+def test_reach_restores_signal_handlers_when_the_record_fails(rig, workspace, monkeypatch):
+    def full_disk(self, metadata):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(RunLog, "write", full_disk)
+    before = signal_handlers()
+    with pytest.raises(OSError, match="No space left"):
+        rig.session.run(RunOptions(mode="hold", duration=0.5), schedule_factory(workspace))
+    assert signal_handlers() == before
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+    assert rig.robot.streams[0].cancelled
 
 
 def test_control_needs_confirmation(contract, policy, workspace, dynamics, tmp_path):

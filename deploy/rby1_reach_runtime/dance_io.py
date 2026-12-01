@@ -109,7 +109,12 @@ class DanceRobotIO(RobotIO):
         return self._robot_model
 
     def kinematics(self) -> RobotKinematics:
-        """Link clearance between arms, torso and head, from the robot's own model.
+        """Link clearance and joint ranges from the robot's own model.
+
+        The clearance is taken between an arm link and the other links with collision capsules: the torso without
+        torso_3 and both arms up to link_*_arm_5, whose capsule also spans arm_6 and the gripper. The head, the base
+        and torso_3 have none, so the ``link_head_`` prefix below finds no pair with the Model A and M descriptions
+        of v1.2.
 
         A robot description with tools mounted can have more moving joints than the robot state (gripper
         fingers on Model A); the SDK cannot build its dynamics model from it, so those joints are fixed.
