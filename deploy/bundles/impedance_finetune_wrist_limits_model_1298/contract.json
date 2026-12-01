@@ -1,0 +1,356 @@
+{
+  "schema_version": 3,
+  "created": "2026-10-15T12:40:05+00:00",
+  "task": "Rby1Lab-Deploy-Reach-RBY1-M-Impedance",
+  "robot": {
+    "model": "M",
+    "joint_names": [
+      "wheel_fr",
+      "wheel_fl",
+      "wheel_rr",
+      "wheel_rl",
+      "torso_0",
+      "torso_1",
+      "torso_2",
+      "torso_3",
+      "torso_4",
+      "torso_5",
+      "right_arm_0",
+      "right_arm_1",
+      "right_arm_2",
+      "right_arm_3",
+      "right_arm_4",
+      "right_arm_5",
+      "right_arm_6",
+      "left_arm_0",
+      "left_arm_1",
+      "left_arm_2",
+      "left_arm_3",
+      "left_arm_4",
+      "left_arm_5",
+      "left_arm_6",
+      "head_0",
+      "head_1"
+    ],
+    "default_joint_position": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -0.0,
+      0.0,
+      0.0,
+      0.0,
+      -0.0,
+      0.0,
+      -0.32,
+      0.25,
+      -1.87,
+      -0.15,
+      1.3,
+      -0.34,
+      -0.0,
+      0.0,
+      0.0,
+      -0.0,
+      0.0,
+      -0.0,
+      -0.0,
+      0.0,
+      -0.0
+    ]
+  },
+  "observation": {
+    "terms": [
+      {
+        "name": "pose_command",
+        "size": 7,
+        "meaning": "target pose of the body in the policy frame (x, y, z, qx, qy, qz, qw)"
+      }
+    ],
+    "size": 7
+  },
+  "action": {
+    "joint_names": [
+      "right_arm_0",
+      "right_arm_1",
+      "right_arm_2",
+      "right_arm_3",
+      "right_arm_4",
+      "right_arm_5",
+      "right_arm_6"
+    ],
+    "mode": "offset_from_default",
+    "scale": 0.5,
+    "lower_limit": [
+      -2.984513,
+      -3.062617,
+      -2.984513,
+      -2.552107,
+      -2.984513,
+      -1.48353,
+      -2.569997
+    ],
+    "upper_limit": [
+      2.984513,
+      -0.061523,
+      2.984513,
+      -0.048433,
+      2.984513,
+      1.832596,
+      2.569997
+    ],
+    "meaning": "joint position target = default position of the joints + scale * action, clipped to the limits; before a target is sent it is clipped to control.max_target_lead around the measured joint position"
+  },
+  "command": {
+    "frame": "base",
+    "policy_frame": "link_torso_5",
+    "policy_frame_pose_in_training": [
+      5.6e-05,
+      -8.8e-05,
+      1.305926,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "body": "link_right_arm_6",
+    "layout": "x, y, z, qx, qy, qz, qw",
+    "resampling_time": 8.0
+  },
+  "control": {
+    "rate": 100.0,
+    "training_rate": 10.0,
+    "controller_period": 0.002,
+    "training_physics_dt": 0.004,
+    "minimum_time": 0.1,
+    "velocity_limit": 0.5,
+    "acceleration_limit": 2.0,
+    "cutoff_frequency": null,
+    "control_hold_time": 1.0,
+    "max_target_lead": 0.1,
+    "mode": "impedance"
+  },
+  "impedance": {
+    "joint_names": [
+      "right_arm_0",
+      "right_arm_1",
+      "right_arm_2",
+      "right_arm_3",
+      "right_arm_4",
+      "right_arm_5",
+      "right_arm_6"
+    ],
+    "stiffness": [
+      900.0,
+      900.0,
+      900.0,
+      500.0,
+      500.0,
+      500.0,
+      1000.0
+    ],
+    "damping_ratio": 1.0,
+    "torque_limit": [
+      70.0,
+      70.0,
+      70.0,
+      40.0,
+      15.0,
+      15.0,
+      20.0
+    ],
+    "training": {
+      "stiffness": [
+        1256.6920166015625,
+        1352.698974609375,
+        1147.7049560546875,
+        645.4019775390625,
+        694.7639770507812,
+        665.8359985351562,
+        1057.7359619140625
+      ],
+      "damping": [
+        87.64299774169922,
+        76.51000213623047,
+        13.54800033569336,
+        15.03600025177002,
+        1.0110000371932983,
+        0.8769999742507935,
+        0.8270000219345093
+      ],
+      "generator": "exact",
+      "command_delay_range_s": [
+        0.004,
+        0.014
+      ],
+      "gravity_error_scale_range": [
+        0.0,
+        0.15
+      ],
+      "bias_torque_limits": [
+        3.33,
+        3.33,
+        3.33,
+        2.18,
+        1.63,
+        1.63,
+        4.03
+      ]
+    }
+  },
+  "policy": {
+    "default_backend": "numpy",
+    "files": {
+      "numpy": "policy.npz",
+      "onnxruntime": "policy.onnx"
+    }
+  },
+  "workspace": {
+    "file": "workspace.npz"
+  },
+  "kinematics_check": [
+    {
+      "joint_position": [
+        0.013941,
+        0.013941,
+        0.013941,
+        0.013941,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.011989,
+        -0.246169,
+        0.282825,
+        -1.807796,
+        -0.176709,
+        1.389876,
+        -0.239754,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "pose_in_policy_frame": [
+        0.27286,
+        -0.203368,
+        -0.181154,
+        0.01784,
+        -0.167109,
+        0.042871,
+        0.984844
+      ]
+    },
+    {
+      "joint_position": [
+        -0.00029,
+        -0.00029,
+        -0.00029,
+        -0.00029,
+        4.2e-05,
+        -5.2e-05,
+        5.6e-05,
+        0.000315,
+        0.00031,
+        -0.000312,
+        -0.964187,
+        -0.197686,
+        -0.16565,
+        -1.628431,
+        -0.633485,
+        1.617615,
+        -0.845283,
+        -0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -0.0,
+        -0.0,
+        0.0,
+        0.0
+      ],
+      "pose_in_policy_frame": [
+        0.405355,
+        -0.200564,
+        0.142072,
+        0.375644,
+        -0.294986,
+        -0.172933,
+        0.861376
+      ]
+    },
+    {
+      "joint_position": [
+        -0.00029,
+        -0.00029,
+        -0.00029,
+        -0.00029,
+        -5e-05,
+        -5.2e-05,
+        -5.5e-05,
+        0.000313,
+        0.000309,
+        -0.000139,
+        -0.77739,
+        -0.408075,
+        0.044558,
+        -1.071428,
+        0.21343,
+        1.641887,
+        -0.09299,
+        -0.0,
+        0.0,
+        0.0,
+        -0.0,
+        0.0,
+        -0.0,
+        -0.0,
+        0.0,
+        -0.0
+      ],
+      "pose_in_policy_frame": [
+        0.470119,
+        -0.279573,
+        -0.041497,
+        -0.305196,
+        -0.118278,
+        -0.045301,
+        0.943829
+      ]
+    }
+  ],
+  "training": {
+    "checkpoint": "2026-10-15_20-42-16_finetune_wrist_limits/model_1298.pt",
+    "checkpoint_sha256": "d74b0d72b917399c6326923c05ecef67672e031bd8a7d9bfeb761bea2d1ded00",
+    "config_sha256": {
+      "env.yaml": "661809361a0e85098b6c9be0f397381e3aa10a4d9f574fa4ddc52b055dbbbe69",
+      "agent.yaml": "6b2dbcd4e287675ac1bcfb0d6876b0881232a504b9bb88385b96eaaf9bc190f6"
+    },
+    "isaaclab": "27.0.4",
+    "rsl_rl": "5.5.1"
+  },
+  "parity": {
+    "tolerance": 1e-05,
+    "max_action_difference": {
+      "numpy": 5.960464477539062e-07,
+      "onnxruntime": 1.0132789611816406e-06
+    },
+    "steps": 400
+  },
+  "sha256": {
+    "policy.npz": "b2517297e20f9aa0fbbfe8198a7346bc77e11cec46faa6f3104d49fab8f48394",
+    "policy.onnx": "7f7fdc612048c950582c0176ff6b8dc90d492bb25ffd25481e8566c0adc12e8c",
+    "workspace.npz": "539503e07c785fece1c8e3b0cd9bff399d0dfccb3b7ffc8717da8e0b9197948a",
+    "trace.npz": "f109ff5db7116fb33f805526668c51d6a43914097be28ff1c37ee18812929436"
+  }
+}

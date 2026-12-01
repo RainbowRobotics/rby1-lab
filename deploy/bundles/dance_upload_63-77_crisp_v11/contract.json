@@ -1,0 +1,194 @@
+{
+  "schema_version": 4,
+  "created": "2026-11-12T14:57:03",
+  "task": "Rby1Lab-Dance-RBY1-M",
+  "checkpoint": "/home/kjs-vm/rb5090/rby1_lab/logs/rsl_rl/dance_rby1_m/2026-11-12_11-42-11_upload_63-77_crisp_v11/model_999.pt",
+  "robot": {
+    "model": "m"
+  },
+  "motion": {
+    "file": "motion.npz",
+    "source": "/home/kjs-vm/rb5090/rby1_lab/src/rby1_lab/assets/data/motions/upload_63-77_crisp.npz"
+  },
+  "control": {
+    "rate": 100.0,
+    "decision_rate": 10.0,
+    "joint_names": [
+      "torso_0",
+      "torso_1",
+      "torso_2",
+      "torso_3",
+      "torso_4",
+      "torso_5",
+      "left_arm_0",
+      "right_arm_0",
+      "head_0",
+      "left_arm_1",
+      "right_arm_1",
+      "head_1",
+      "left_arm_2",
+      "right_arm_2",
+      "left_arm_3",
+      "right_arm_3",
+      "left_arm_4",
+      "right_arm_4",
+      "left_arm_5",
+      "right_arm_5",
+      "left_arm_6",
+      "right_arm_6"
+    ],
+    "default_joint_position": [
+      0.0,
+      0.10000000149011612,
+      -0.20000000298023224,
+      0.10000000149011612,
+      0.0,
+      0.0,
+      0.20000000298023224,
+      0.20000000298023224,
+      0.0,
+      0.20000000298023224,
+      -0.20000000298023224,
+      0.0,
+      0.0,
+      0.0,
+      -1.0,
+      -1.0,
+      0.0,
+      0.0,
+      0.699999988079071,
+      0.699999988079071,
+      0.0,
+      0.0
+    ],
+    "velocity_limit": [
+      1.899999976158142,
+      1.899999976158142,
+      1.899999976158142,
+      2.799999952316284,
+      2.799999952316284,
+      2.799999952316284,
+      2.799999952316284,
+      2.799999952316284,
+      2.799999952316284,
+      2.799999952316284,
+      2.799999952316284,
+      2.799999952316284,
+      2.799999952316284,
+      2.799999952316284,
+      2.799999952316284,
+      2.799999952316284,
+      5.599999904632568,
+      5.599999904632568,
+      5.599999904632568,
+      5.599999904632568,
+      1.899999976158142,
+      1.899999976158142
+    ],
+    "acceleration_limit": [
+      20.0,
+      20.0,
+      20.0,
+      20.0,
+      20.0,
+      20.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0
+    ],
+    "minimum_time": 0.05,
+    "cutoff_frequency": 10.0,
+    "control_hold_time": 1.0,
+    "max_target_lead": 0.5,
+    "target_interpolation": "smooth",
+    "se2": {
+      "velocity_limit": [
+        1.5,
+        1.5,
+        6.0
+      ],
+      "acceleration_limit": [
+        4.0,
+        4.0,
+        12.0
+      ],
+      "minimum_time": 0.02,
+      "hold_time": 0.3,
+      "reference_interpolation": "smooth",
+      "wheel_speed_limit": 18.84955592153876,
+      "wheel_radius": 0.076,
+      "mecanum_lever": 0.49
+    }
+  },
+  "policy": {
+    "default_backend": "numpy",
+    "files": {
+      "numpy": "policy.npz",
+      "onnxruntime": "policy.onnx"
+    },
+    "observation": {
+      "terms": [
+        {
+          "name": "phase",
+          "size": 3
+        },
+        {
+          "name": "reference_joints",
+          "size": 88
+        },
+        {
+          "name": "base_pose_error",
+          "size": 4
+        },
+        {
+          "name": "base_velocity",
+          "size": 3
+        },
+        {
+          "name": "reference_base_velocity",
+          "size": 12
+        }
+      ],
+      "reference_offsets": [
+        0.0,
+        0.1,
+        0.2,
+        0.5
+      ]
+    },
+    "action": {
+      "joint_scale": 0.25,
+      "base_scale": [
+        0.3,
+        0.3,
+        0.5
+      ]
+    }
+  },
+  "sha256": {
+    "policy.npz": "68069987ef873b0dcc4611f8ea6b32dfe15779a9bb2ebbb3da57c7cfc085316f",
+    "policy.onnx": "a143d183d9a503e2a22621e8af08bc3f0eead7d8c98a15b1e7842658e3065d80",
+    "motion.npz": "77739219a4b6b9faca0f33d82caed49cedcd47a7d563f48d354da344c1dd436e",
+    "trace.npz": "2f0ae2306b1b33b51f4a26292513e3a1c9a53cafa176868e38653cc5d084f8cb"
+  },
+  "parity": {
+    "numpy_action_max_error": 2.5331974029541016e-07,
+    "onnxruntime_action_max_error": 3.8743019104003906e-07,
+    "observation_max_error": 3.4570693969726562e-06,
+    "target_interpolation": "smooth",
+    "se2_reference_interpolation": "smooth"
+  }
+}
