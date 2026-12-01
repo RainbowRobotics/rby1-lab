@@ -22,7 +22,6 @@ from xml.etree import ElementTree
 
 import numpy as np
 import torch
-from scipy.spatial.transform import Rotation
 
 DEFAULT_URDF = Path(__file__).resolve().parents[3] / "assets/data/robots/rby1/urdf/rby1_m_v1.2.urdf"
 """URDF of Model M v1.2 with the robot's collision capsules."""
@@ -46,6 +45,10 @@ class Capsule:
 
 def load_capsules(urdf: Path = DEFAULT_URDF) -> list[Capsule]:
     """Capsules of the URDF's ``<collision>`` elements, in link order."""
+    # SciPy's native libraries must not load before Kit starts: the evaluation and export scripts import this module
+    # for DEFAULT_URDF before launching the simulator, and Kit then crashes at startup (seen 2026-12-02).
+    from scipy.spatial.transform import Rotation
+
     capsules = []
     for link in ElementTree.parse(urdf).getroot().findall("link"):
         for collision in link.findall("collision"):

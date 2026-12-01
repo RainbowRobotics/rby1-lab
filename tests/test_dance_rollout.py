@@ -1320,3 +1320,18 @@ def test_numpy_quantile_matches_torch_below_its_limit():
     # the report's p95 moved from torch.quantile to numpy: the same linear interpolation where both work
     values = torch.rand(1000, 7, generator=torch.Generator().manual_seed(2))
     assert float(np.quantile(values.numpy(), 0.95)) == pytest.approx(float(torch.quantile(values.flatten(), 0.95)))
+
+
+def test_modules_imported_before_the_simulator_starts_leave_scipy_unloaded():
+    # the dance scripts import these before launch_simulation; SciPy loaded before Kit makes Kit crash at startup
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "import rby1_lab.tasks.dance.mdp.capsules, rby1_lab.tasks.dance.mdp.rewards\n"
+        "import rby1_lab.tasks.dance.mdp.support_reaction, rby1_lab.tasks.dance.rollout, rby1_lab.policy_export\n"
+        "print(sorted(m for m in sys.modules if m == 'scipy' or m.startswith('scipy.')))\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == "[]", result.stdout
