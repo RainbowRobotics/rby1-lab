@@ -610,7 +610,8 @@ def apply_core_joint_limits(
 
     A side wider than allowed is narrowed. A side narrower than allowed is widened, so that the assets follow the
     core when it moves to the reference URDF, except on the joints in ``keep_narrower``. Sides within 1e-4 deg of
-    the allowed value are left as authored.
+    the allowed value are left as authored. The function of the same name in ``rby1_lab.assets.core_joint_limits``,
+    which the tools apply to the URDF's Pinocchio model, only narrows.
 
     Args:
         stage: Stage to edit.

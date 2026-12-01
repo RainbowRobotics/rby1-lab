@@ -18,6 +18,12 @@ directory or an exact playback bundle (no policy, no files besides ``contract.js
 policy bundle or an added file is never deleted. On any refusal the tool prints one ``error:`` line, exits 1 and has
 changed nothing.
 
+The summary of a written bundle has a ``feasibility:`` line, the motion's verdict against the robot's joint ranges,
+speeds and torques, with its warnings (torque margin, ZMP support, the runtime's clamped range, no core limits)
+(:func:`feasibility_line`, from ``tools/dance/motion_feasibility.py`` of the rby1_lab tree, which needs Pinocchio).
+A deploy directory installed alone (UPC) prints ``not computed`` there and how to get the verdict; the verdict never
+stops the bundle.
+
 .. code-block:: bash
 
     python3 tools/make_playback_bundle.py --motion ../src/rby1_lab/assets/data/motions/test_groove.npz \

@@ -70,9 +70,10 @@ def stream_fraction(
 ) -> torch.Tensor:
     """How far a command is through the interpolation between two decisions, in [0, 1], as the runtime computes it.
 
-    The runtime (``deploy/rby1_reach_runtime/dance_session.py``, control mode) interpolates the policy's correction
-    with ``(step - decision_step) / decision_every``: in stream periods since the decision, over the periods of a
-    decision. The same from stream indices; a decision that is not a whole number of periods divides by the fraction.
+    The dance runtime (``DanceCommandLaw`` in ``deploy/rby1_reach_runtime/dance_command_law.py``, control mode)
+    interpolates the policy's correction with ``(step - decision_step) / decision_every``: in stream periods since the
+    decision, over the periods of a decision. The same from stream indices; a decision that is not a whole number of
+    periods divides by the fraction.
 
     Args:
         send: Stream index of the command (:func:`stream_tick`).

@@ -69,7 +69,9 @@ def apply_core_joint_limits(model: pin.Model, urdf: str | Path) -> pin.Model:
     """Narrow a model's joint ranges to those the robot's core enforces, in place, and return the model.
 
     Each joint the core lists keeps the narrower bound at either end, the model's or the core's
-    (:func:`core_joint_limits`); a URDF that :data:`CORE_LIMITS_FILE` does not list keeps its own ranges.
+    (:func:`core_joint_limits`); a URDF that :data:`CORE_LIMITS_FILE` does not list keeps its own ranges. This only
+    narrows: the USD builder's function of the same name (``tools/assets/build_rby1_usd.py``) sets the assets' ranges
+    to the reference URDF's within the core's, which also widens a narrower vendor range.
 
     Args:
         model: Pinocchio model built from ``urdf`` (fixed or free base): its joint ids and position limits are used.

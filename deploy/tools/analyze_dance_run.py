@@ -43,7 +43,10 @@ rby1_lab writes from its drive data and URDF efforts, and adds to ``dance_phase`
 over the gear's momentary rating (``peak_torque_over_gear_rating``), the time above its repeated rating
 (``time_above_repeated_rating_s``) and the peak current over the file's current limit (``peak_current_over_limit``).
 The torques are those after the arm_6 correction. A joint the file does not list gets no figure; ``limits_from``
-names the file. Without the option the summary is as before.
+names the file. Without the option the summary is as before. The file is written on the development PC
+(``.venv/bin/python tools/dance/write_limits_file.py rby1_m_limits.json``) and kept on the robot PC in the deploy
+directory, next to ``tools/``, where the example above reads it; it is written again when the drive data or the URDF
+changes (its ``source`` holds their sha256).
 
 ``warnings`` names what cut the record short (states not kept when the buffer was full, no stop phase, a dance phase
 shorter than the steps) and, with ``--limits-from``, a file written for another robot model than the record's

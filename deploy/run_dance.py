@@ -4,7 +4,11 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Run a dance bundle on an RB-Y1 (Model M), one stage at a time. See RUNBOOK.md, section "Dance".
+"""Run a dance bundle on an RB-Y1, one stage at a time. See RUNBOOK.md, section "Dance".
+
+The bundles are made for Model M; a Model A shares the torso, arms and head and dances them with
+``--robot-model a --no-base``. Customer runs go up to 0.9x: playback (RUNBOOK D4), then the policy up to the highest
+playback speed completed (D5); 1x is the robot owner's run (example 5).
 
 .. code-block:: bash
 
@@ -21,7 +25,10 @@
     # on a Model A robot (same torso, arms and head; another base): upper body only
     python3 run_dance.py --bundle bundles/<name> --address 192.168.30.1:50051 --robot-model a --mode control \\
         --enable-motion --speed-scale 0.5 --no-base
-    # 5. closed-loop control by the policy, with the music
+    # 5. owner only, not in the customer procedure: the policy at 1x with the music (--audio needs speed 1).
+    #    At 1x robot 1.60 stopped on [joint_speed] (crisp_v6 playback at the default 1.15, v15 even at 1.4);
+    #    the robot's owner raises --joint-speed-factor per run, which loosens the only runtime check on the arm_3
+    #    overshoot (RUNBOOK "관절 가속과 구동 한계").
     python3 run_dance.py --bundle bundles/<name> --address 192.168.30.1:50051 --mode control --enable-motion \\
         --audio song.mp3 --audio-song-time 31.2 --audio-latency 0.15
 """

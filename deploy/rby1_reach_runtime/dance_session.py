@@ -13,7 +13,10 @@
 * ``control``: the trained policy corrects joint targets and base velocity at its decision rate.
   ``--speed-scale`` below 1 runs the motion's clock slower: the policy sees its observations in motion
   time (as in training, at speed 1) and its corrections are scaled to the wall clock (joint corrections,
-  which mostly make up for the controller's lag, times the speed; base velocities times the speed).
+  which mostly make up for the controller's lag, times the speed; base velocities times the speed). Its base
+  velocity is the odometry pose difference between decisions (``pose_difference``): a bundle whose
+  ``policy.observation.base_velocity_source`` names another is refused before connecting
+  (:meth:`DanceSession.check_options`).
 
 ``--no-base`` keeps the base still (zero SE(2) velocity in every command): the upper body dances in
 place. The policy is then told the base follows its path exactly (zero pose error, reference velocity),

@@ -75,8 +75,8 @@ class ReferenceTrackingJointPositionAction(ReferenceJointPositionAction):
     With :attr:`~.actions_cfg.ReferenceTrackingJointPositionActionCfg.smooth_targets` every streamed command is the
     reference one decision ahead of its own send time plus the correction interpolated from the last decision's to
     this one's, both taken at the command's nominal send time as the runtime's control mode computes them
-    (``deploy/rby1_reach_runtime/dance_session.py``), whichever physics step sends it. :attr:`processed_actions` stays
-    the target of the decision; :attr:`streamed_target` is the command last sent.
+    (``DanceCommandLaw`` in ``deploy/rby1_reach_runtime/dance_command_law.py``), whichever physics step sends it.
+    :attr:`processed_actions` stays the target of the decision; :attr:`streamed_target` is the command last sent.
 
     At start the term compares the reference with the range its targets are clipped to and with the limits of its
     commands, and warns or refuses as :attr:`~.actions_cfg.ReferenceTrackingJointPositionActionCfg.reference_check`

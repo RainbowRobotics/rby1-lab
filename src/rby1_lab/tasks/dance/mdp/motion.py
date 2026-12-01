@@ -40,7 +40,7 @@ def pose_difference_velocity_body(pose: torch.Tensor, previous_pose: torch.Tenso
     """Planar velocity ``(vx, vy, wz)`` in the frame of ``pose`` from the change of a pose ``(x, y, yaw)`` over ``dt``.
 
     The runtime observes the base velocity this way (``odometry_velocity_body`` in
-    ``deploy/rby1_reach_runtime/dance_session.py``), from two odometry poses one decision apart: the yaw change is
+    ``deploy/rby1_reach_runtime/dance_command_law.py``), from two odometry poses one decision apart: the yaw change is
     wrapped into ``[-pi, pi]`` and the position change is rotated by the newer yaw, in that order and with the division
     first, so that both sides round alike.
 

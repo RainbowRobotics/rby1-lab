@@ -52,8 +52,10 @@ def prepare_rollout_cfg(env_cfg: Any, agent_cfg: Any, *, whole_motion: bool) -> 
     """Make a dance task configuration deterministic: start of the motion, no corruption, a fixed seed.
 
     Every environment starts at the beginning of the motion without joint noise, the policy observations are not
-    corrupted and the episode clock never times out. A noise an observation term adds itself is not corruption and
-    is left to the caller. The environment seed is the agent's unless one was given (``env.seed=``).
+    corrupted and the episode clock never times out. The dance task's odometry noise is the ``base_pose_error``
+    term's noise model (:class:`~rby1_lab.tasks.dance.mdp.OdometryErrorNoiseCfg`), so it goes with the corruption. A
+    noise an observation term adds itself, such as an override of that term's ``drift_std``, is not corruption and is
+    left to the caller. The environment seed is the agent's unless one was given (``env.seed=``).
 
     Args:
         env_cfg: Configuration of a dance task (``RBY1MDanceEnvCfg``); changed in place.

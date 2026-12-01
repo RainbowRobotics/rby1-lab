@@ -81,11 +81,17 @@ SUPPORT_MARGIN = 0.05
 """Distance from the polygon's edges below which the dance task penalizes the zero-moment point [m]."""
 
 COM_TARGET_X = 0.06
-"""Where a dance holds the whole robot's center of mass, ahead of the base origin [m]. The point of the support
-triangle that is equally far from its edges (:func:`support_incenter`) is at 0.092, but the upper body is half of
-the robot's mass and torso_1 alone carries it forward: 1.6 N*m per millimeter, 189 of 270 N*m standing still at
-0.092, and 113 % of the limit in the 'Catch Catch' clip. At 0.06 that clip reaches 97 % and its reference still leaves
-the triangle for a quarter of a second; the policy removes that with the base (user choice 2026-11-10)."""
+"""Where a dance holds the center of mass, ahead of the base origin [m]: the retargeter's ``--com-target-x``, which
+counts the upper body and the base link and leaves out the wheels unless ``--com-wheels``; without it the whole robot's
+center of mass sits about 3.7 mm behind the target. The point of the support triangle that is equally far from its edges
+(:func:`support_incenter`) is at 0.092, but the upper body is 73 of the robot's 173 kg and torso_1 alone carries it
+forward: on the measured-mass URDF 1.7 N*m per millimeter of the whole robot's center of mass (1.6 per millimeter of
+the target without ``--com-wheels``), 150 N*m at the dance stance and 205 N*m with the whole center of mass at 0.092,
+against its momentary rating of 647 N*m (repeated 333; :data:`DANCE_STANCE`).
+
+The value was chosen on 2026-11-10 (user choice) against the URDF of that time, whose torso_1 effort was 270 N*m:
+189 N*m standing still at 0.092 and 113 % of that limit in the 'Catch Catch' clip; at 0.06 that clip reached 97 % and
+its reference still left the triangle for a quarter of a second, which the policy removes with the base."""
 
 REFERENCE_MARGIN_TOLERANCE = -0.08
 """Lowest margin of a reference motion's zero-moment point that is left to the policy [m]: a reference may leave
@@ -129,12 +135,17 @@ are at zero."""
 DANCE_STANCE = {**READY, "torso_1": 0.69, "torso_2": -0.62, "torso_3": -0.07}
 """Base posture of a dance [rad]: the ready arms with the chest upright, 25 cm ahead of and 8 cm below its ready
 position. The support is the triangle of the front wheel contacts and the middle of the rear axle
-(:data:`SUPPORT_POLYGON`), whose rear narrows to a point. The base carries half of the robot's 163 kg 5.4 cm
-behind the origin, so in the ready pose the whole center of mass sits 2.7 cm behind it, 10 cm from the triangle's
-slanted edges. Here it is 6.0 cm ahead (:data:`COM_TARGET_X`) and 3 cm lower, 13 cm from those edges and
-18 cm from the front one. Standing still it withstands 3.9 m/s^2 braking, 6.5 forward, 3.2 sideways and 2.9 in the
-worst direction (forward and sideways at once); the ready pose 2.0. Gravity holds torso_1 at 141 N*m of 270; every
-further centimeter toward the triangle's center (9.2 cm ahead) costs 16 N*m (2026-11-10)."""
+(:data:`SUPPORT_POLYGON`), whose rear narrows to a point. Of the robot's 173 kg the base link carries 90 kg 5.4 cm
+behind the origin and the four wheels 10 kg at it, so in the ready pose the whole center of mass sits 2.7 cm behind
+it, 9.5 cm from the triangle's slanted edges. Here it is 5.9 cm ahead (about :data:`COM_TARGET_X`) and 3 cm lower,
+13.4 cm from those edges and 18.4 cm from the front one. Standing still it withstands 4.0 m/s^2 braking, 6.5
+forward, 3.2 sideways and 2.9 in the worst direction (forward and sideways at once); the ready pose 1.9. Gravity holds
+torso_1 at 150 N*m of its momentary rating of 647 (repeated 333); every further centimeter toward the triangle's
+center (9.2 cm ahead) costs 17 N*m.
+
+These are the statics of the measured-mass URDF (assets of 2026-11-27; a test pins the mass, torso_1, the center of
+mass and the cost). The stance was chosen on 2026-11-10 on the URDF of that time (rby1-sdk 610870a): a 163 kg robot,
+torso_1 at 141 of 270 N*m, 16 N*m per centimeter."""
 
 REFERENCE_BASE_VELOCITY = (1.5, 1.5, 6.0)
 """Body-frame velocity a reference motion's base path keeps to [m/s, m/s, rad/s] (:func:`limit_base_path`): the dance
@@ -534,7 +545,9 @@ def drive_torques(link_torque: np.ndarray, fps: float, joint_pos: np.ndarray) ->
 def effort_limits(urdf: Path = DEFAULT_URDF) -> dict[str, float]:
     """URDF ``effort`` of every joint [N*m]: the gear's momentary peak torque rating (rby1-sdk, measured-mass URDF).
 
-    The dict is cached per URDF file and shared by every caller: copy it before a change.
+    On torso_3-5 the URDF's 232.3 equals the drive's current-limit torque (:data:`DRIVE_PEAK_TORQUE`), so there the
+    gear and the drive checks share one limit. The dict is cached per URDF file and shared by every caller: copy it
+    before a change.
     """
     return _effort_limits(Path(urdf).resolve())
 
@@ -797,7 +810,15 @@ def check_motion(
     :data:`TORQUE_ESTIMATORS`) with its largest ratios, its drive figures (``drive_peak_over_current_limit``,
     ``drive_peak_n_m``, ``time_above_current_limit_s``) and its own judgement. ``torque_ratio_p999`` is the legacy
     99.9th percentile of the gear ratios and ``drive_torque_over_current_limit`` the post-check drive peaks, both kept
-    for old readers; neither is judged."""
+    for old readers; neither is judged.
+
+    The statistics: joint-limit margins, speeds and accelerations are extremes over every frame; the ``support``
+    margins of the zero-moment point are taken over its :data:`ZMP_WINDOW` averages (:func:`check_support`,
+    :func:`support_zmp`), the static center-of-mass margin over every frame. ``peak_speed_ratio`` takes the
+    speeds ``write_motion`` stores (``np.gradient``); ``peak_joint_acceleration_rad_s2`` and the post-check torques the
+    post-check derivatives (:func:`joint_derivatives`, the end frames' acceleration held from their neighbours); the
+    one-step torques the frame steps (:func:`one_step_accelerations`). The per-joint dicts of torque ratios, N*m and
+    seconds list at most six joints, worst first; ``over_ratings`` and ``over_margin`` list every joint they name."""
     dt = 1.0 / fps
     lower, upper, velocity_limit = joint_limits(model)
     # the speeds of the stored dof_velocities (write_motion); the accelerations of the torques

@@ -1,8 +1,8 @@
 # RB-Y1 댄스 파이프라인: 영상 → GEM-X → 리타게팅 → RL 추종 → 실기
 
-2026-11-03 기준입니다. 목표는 RB-Y1 Model M v1.2(메카넘 베이스, 그리퍼 장착)가 홍보 영상용으로
-안무를 추는 것입니다. 베이스는 댄서의 무대 동선을 따라갑니다. 승인된 계획은
-`~/.claude/plans/moonlit-dancing-lynx.md`에 있습니다.
+목표는 RB-Y1 Model M v1.2(메카넘 베이스, 그리퍼 장착)가 홍보 영상용으로 안무를 추는 것입니다. 베이스는 댄서의
+무대 동선을 따라갑니다. 지금 코드와 배포물의 사실은 '단계와 명령'·'설계 요약'과 '현재 상태' 절에만 적고, 기본값·측정 수치·배포물은
+'현재 상태'에 모읍니다. 그 뒤의 '개발 기록'은 2026-11-03부터의 날짜별 기록이며 당시 값입니다.
 
 ## 라이선스 규칙 (상업용)
 
@@ -28,8 +28,9 @@ GEM-X 환경은 `~/rb5090/rby1_dance_gemx/`에 따로 있습니다(설치 기록
 | 1. 모션 추정 | `rby1_dance_gemx`: `gem-infer motion-video --task body --camera-mode static --postprocess ...` (`run_smoke.sh` 참고) | `motion.pt` (SOMA 파라미터, 30 fps) |
 | 2. 키포인트 | `WARP_CACHE_PATH=.warp_cache .venv/bin/python export_keypoints.py --input <motion.pt> --output keypoints/<clip>.npz` | 77관절 위치, Z-up |
 | 3. 리타게팅 | `uv run python tools/dance/retarget_dance.py --keypoints ... --output src/rby1_lab/assets/data/motions/<clip>.npz` | 100 Hz 모션(IK 뒤 토크 성형 포함, '토크 한계 두 가지' 참고) + 실현성 판정(`feasibility.verdict`). 판정 실패·경고는 출력만 하고 종료 코드는 `--strict`일 때만 1 |
+| 3b. 실현성 확인 | `.venv/bin/python tools/dance/motion_feasibility.py src/rby1_lab/assets/data/motions/<clip>.npz` | 기존 모션 파일을 지금 표로 다시 판정(파일은 안 바꿈). 종료 코드 0 = 통과(경고 허용), 1 = 실패(`--strict`면 경고도), 2 = 검사 불가. `--json`은 판정 전체 |
 | 4. 충돌 확인 | `cd deploy && .venv/bin/python tools/check_motion_clearance.py ../src/rby1_lab/assets/data/motions/<clip>.npz` | 기준 모션의 최소 링크 거리(저장소 URDF 기준, 로봇에 올린 모델 아님). 종료 코드 0 = 모션 `--min-distance` − 2 mm(하한 3.8 cm) 이상, 1 = 미달, 2 = 검사 불가. 번들 디렉터리도 받음 |
-| 5. 재생 번들 | `python3 tools/make_playback_bundle.py --motion ... --output bundles/<name>` | 정책 없는 번들 |
+| 5. 재생 번들 | `python3 tools/make_playback_bundle.py --motion ... --output bundles/<name>` | 정책 없는 번들. 저장소 안에서 실행하면 모션 판정 한 줄(`feasibility:`)을 출력. `--control-from <정책 번들>`은 그 정책의 제어 블록을 씀(RUNBOOK "재생 번들 만들기") |
 | 6. 재생 평가 | `uv run --extra isaacsim python scripts/evaluate_dance.py --policy zero env.commands.motion.motion_file=<npz>` | 추종·토크·균형 지표 |
 | 7. 학습 | `uv run --extra isaacsim isaaclab train --task Rby1Lab-Dance-RBY1-M agent.run_name=<name> env.commands.motion.motion_file=<npz>` | 체크포인트 |
 | 8. 평가 | `uv run --extra isaacsim python scripts/evaluate_dance.py --checkpoint <model.pt>` | 재생 대비 개선 확인. 체크포인트가 학습한 모션(run의 `params/env.yaml`)으로 평가합니다. `env.commands.motion.motion_file=<npz>`로 모션을 지정하면 학습 모션과 내용(sha256)이 같아야 합니다. 제어·액션 설정, 기본 관절 자세, 관측 항 이름이 학습과 다르면 키를 나열하고 멈추며, `--allow-config-mismatch KEY,...`(또는 `all`)를 주면 그대로 평가합니다. 시뮬레이션(구동기, USD, 물리)과 관측 파라미터 차이는 출력하고 리포트의 `training` 블록에 남깁니다 |
@@ -49,9 +50,164 @@ GEM-X 환경은 `~/rb5090/rby1_dance_gemx/`에 따로 있습니다(설치 기록
 - **런타임은 몸·머리·모빌리티를 한 명령으로 보냅니다.** 스트림의 구성 요소는 첫 명령이 정하고, 모빌리티는 0.3초 hold
   후 멈추므로 매 틱 다시 보냅니다. 시작 때 오도메트리를 초기화합니다.
 
-## 현재 상태 (2026-12-01 코드 기준)
+## 현재 상태 (2026-12-02 코드 기준)
 
-이 절만 지금 코드의 사실을 적는다. 표의 수치는 `tests/test_docs.py`가 코드와 대조한다. 아래 '개발 기록'은 날짜별 당시 값이다.
+지금 기본값·측정 수치·배포물은 이 절에 모으고, 지금 동작은 위 '단계와 명령'·'설계 요약'에도 적는다. `<!-- … -->` 표식 사이의
+표는 `tests/test_docs.py`가 코드와 대조하고, 그 밖의 수치는 출처와 날짜를 단다. 아래 '개발 기록'은 날짜별 당시 값이다.
+관측·행동·보상·종료는 [docs/mdp.md](mdp.md), 실기 절차·정지 코드·실행 기록은 [deploy/RUNBOOK.md](../deploy/RUNBOOK.md)의 '댄스' 절에 있다.
+
+### 배포물과 기록
+
+- **기준 모션 `upload_63-77_crisp_v6.npz`(2026-11-19):** 측정 질량 URDF 적용(2026-11-27) 전의 URDF로, 토크 제한·성형 없이 만든
+  파일이다. 팔 목표는 지금의 `--arm-frame heading`, 관절 범위 여유는 절대 0.05 rad(`--range-margin-fraction 0`)에 해당한다. 지금 표로
+  다시 판정하면 구동 한계를 넘는다(아래 '기준 모션 실현성'). 지금 기본값으로 리타게팅하면 다른 모션이 나온다(재현 인자는 개발 기록의
+  '2026-12 검토 수정').
+- **정책 v15 model_900, 번들 `dance_upload_63-77_crisp_v15`:** crisp_v6로 학습했다. 학습 때는 이전 질량, 이전 춤 구동기(arm_6 44 N·m,
+  머리 70 N·m), 순간 베이스 속도 관측이었다. 계약에 `base_velocity_source`가 없어 런타임은 결정 간 자세 차분을 넣는다(2026-11-24 실기와
+  같은 입력).
+- **재생 번들 `dance_upload_63-77_crisp_v6_playback`:** 같은 모션, 정책 없음.
+- 두 번들은 계약에 `control.urdf_velocity_limit`가 있어 2026-11-19 이후의 런타임이 필요하다. 그 전 런타임은 이 키를 읽지 않아 팔의
+  속도 정지선이 URDF 속도의 1.28배(명령 한계 / 0.9 × 1.15, 2026-11-19 절)로 풀린다. 토르소·머리는 명령 한계가 URDF의 0.9배라 1.15배
+  그대로다.
+- **실기 기록:** 로봇 1.60(Model M)에서 2026-11-23·24에 재생 0.25–1배와 v15 0.7·1배를 실행했다. 1배 완주는 `--joint-speed-factor`를
+  1.4–2.0으로 완화한 소유자 실행이다(기본 1.15에서는 `[joint_speed]`로 정지). 모두 2026-11-23 런타임이다. 배속별 결과와 고객 절차의
+  범위(재생 0.9배까지)는 RUNBOOK '검증 범위'에 있다. 2026-12-01–02 런타임(이 문서의 '2026-12 검토 수정')은 로봇에서 실행하지 않았다.
+- **아직 없는 것:** 측정 질량 URDF와 토크 성형으로 만든 다음 기준 모션(v16), 지금 학습 설정으로 학습한 정책.
+- **기본 학습 모션** `dance_env_cfg.MOTION_FILE`은 합성 모션 `test_groove_stance.npz`다(v16 전까지 유지, 소유자 결정). torso_2가
+  23.6 rad/s²로 명령 한계 20을 넘어 학습 시작 때 경고가 나온다(`dance_env_cfg` 설명과 `tests/test_dance_constants.py`의 xfail 시험,
+  2026-12-02). 안무는 `env.commands.motion.motion_file=<npz>`로 지정한다.
+
+### 지금 기본값
+
+아래 기록이 다르게 적은 값과 이번에 바뀐 기본값이다. 리타게터 값은 `retarget_dance.build_parser()`의 기본값이다.
+
+<!-- dance-values:begin -->
+| 값 | 코드 | 지금 | 기록에 남은 다른 값 |
+|---|---|---|---|
+| 리타게터 가속 한계 토르소·팔·머리 [rad/s²] | `retarget_dance.py --acceleration` | `20 80 80` | 20/40/40 (2026-11-03–11-12) |
+| 리타게터 팔 속도 배율 (× URDF) | `retarget_dance.py --velocity-scale` | `1` | 0.85 (2026-11-19 전) |
+| 리타게터 토르소 속도 배율 (× URDF) | `retarget_dance.py --torso-velocity-scale` | `0.85` | 0.5 (2026-11-03 제약 표) |
+| 자기충돌 배리어 거리 [m] | `retarget_dance.py --min-distance` | `0.04` | 0.08 (2026-11-03 제약 표) |
+| 베이스 방향 | `retarget_dance.py --base-yaw` | `fixed` | follow (2026-11-04 전) |
+| 가슴 비틀기 최대 [rad] | `retarget_dance.py --max-twist` | `fixed 1.57, follow 0.8` | ±0.8 (2026-11-03 제약 표) |
+| 팔 목표 기준 | `retarget_dance.py --arm-frame` | `chest` | heading (crisp_v6까지) |
+| 관절 범위 여유, 절대 [rad] | `retarget_dance.py --limit-margin` | `0.05` | |
+| 관절 범위 여유, 범위 비율 (둘 중 큰 쪽) | `retarget_dance.py --range-margin-fraction` | `0.025` | 없음 = 0 (2026-12-01 전) |
+| 토크 성형 | `retarget_dance.py --torque-shaping` | `켬` | 없음 (2026-12-01 전) |
+| IK 내부 토크 제한 | `retarget_dance.py --torque-limit` | `끔` | 켬 (2026-11-28–12-01) |
+| 토크 여유 (성형·IK 제한) | `retarget_dance.py --torque-margin` | `0.15` | |
+| 모션 판정의 토크 여유 | `motion_io.TORQUE_MARGIN` | `0.15` | |
+| 무게중심 과제에 바퀴 포함 | `retarget_dance.py --com-wheels` | `끔` | |
+| 경고·판정 실패를 종료 코드 1로 | `retarget_dance.py --strict` | `끔` | |
+| 간격 경고와 D0 기준의 허용오차 [m] | `motion_io.CLEARANCE_TOLERANCE` | `0.002` | |
+| D0 기준의 하한 [m] | `check_motion_clearance.MIN_REFERENCE_CLEARANCE` | `0.038` | 기준 0.04 고정 (2026-12-01 전) |
+| 학습·재생 번들의 명령 가속 한계 [rad/s²] | `dance_env_cfg.ACCELERATION_LIMIT` | `torso_.* 20, .*_arm_.* 80, head_.* 80` | 팔·머리 40 (2026-11-12 전) |
+| 캡슐 패널티 문턱 [m] | `dance_env_cfg.SELF_COLLISION_THRESHOLD` | `0.04` | 0.03 (2026-11-03) |
+| 캡슐 거리 종료 [m] | `dance_env_cfg.SELF_COLLISION_TERMINATION` | `0.02` | 1 cm 겹침 (2026-11-03) |
+| 기본 학습 모션 | `dance_env_cfg.MOTION_FILE` | `test_groove_stance.npz` | |
+| 런타임 링크 거리 정지 [m] | `DanceSafetyConfig.min_link_distance` | `0.02` | |
+| 런타임 관절 속도 정지 (× URDF) | `DanceSafetyConfig.joint_speed_factor` | `1.15` | 1.4, 1.8, 2.0 (1.60 소유자 실행의 옵션) |
+| 런타임 제어기 기준 오차 정지 [rad] | `DanceSafetyConfig.max_tracking_error` | `0.15` | |
+| 런타임 시작 자세 관문 [rad] | `DanceSafetyConfig.max_start_posture_error` | `0.05` | 없음 (2026-12-01 전) |
+| 런타임 베이스 방향 정지 [rad] | `DanceSafetyConfig.max_base_yaw_error` | `0.8` | 없음 (2026-12-01 전) |
+<!-- dance-values:end -->
+
+나머지 옵션의 기본값은 `retarget_dance.py --help`, 각 모션 메타데이터의 `args`, RUNBOOK의 '댄스 정지 코드' 표에 있다.
+
+### 기준 모션 실현성
+
+`.venv/bin/python tools/dance/motion_feasibility.py src/rby1_lab/assets/data/motions/upload_63-77_crisp_v6.npz`의 결과다(지금 표와 측정
+질량 URDF로 한 모델 계산이며 실측이 아니다). 사후 검사·1스텝은 '토크 한계 두 가지'의 두 가속 추정이다. 파일에 저장된 판정은 토크를
+판정하기 전 형식이라 `not checked`로 나온다.
+
+<!-- feasibility:upload_63-77_crisp_v6:begin -->
+| 항목 | 값 |
+|---|---|
+| 파일 | `upload_63-77_crisp_v6.npz`, sha256 `7f3a97a3b9d6`, 1311프레임, 100 Hz |
+| 판정 | failed: torque_ratings; warnings: torque_margin, runtime_range |
+| 구동 토크 / 구동기 전류 한계 토크, 사후 검사 | left_arm_0 1.202, right_arm_3 1.071, left_arm_3 1.03 |
+| 구동 토크 / 구동기 전류 한계 토크, 1스텝 | left_arm_0 1.381, right_arm_3 1.096, left_arm_3 1.07 |
+| 링크 토크 / 감속기 순간 정격 최대, 사후 검사 · 1스텝 | left_arm_0 1.005 · left_arm_0 1.127 |
+| 감속기 반복 정격 위 시간 최대 [s] | left_arm_3 0.22 |
+| ZMP 최소 여유 [cm] (시각), 지지면 밖 시간 | −3.31 (2.68 s), 0.18 s |
+| 관절 범위 밖 | 없음 |
+| 관절 최대 속도 / URDF 속도 한계 | 1 |
+| 95 % 범위 밖 [rad] | right_arm_1 0.029, left_arm_1 0.0194, right_arm_3 0.0159 |
+<!-- feasibility:upload_63-77_crisp_v6:end -->
+
+### 도구가 지금 하는 일
+
+- **리타게터 `tools/dance/retarget_dance.py`(메타데이터 `retarget_revision` 2):** IK 뒤 토크 성형이 기본이고 IK 내부 토크 제한은
+  선택이다(아래 '토크 한계 두 가지'). 팔 목표는 댄서 가슴 기준(`--arm-frame chest`)이라 팔이 몸통 비틀기와 함께 돈다. 메타데이터
+  `arm_frame`(없으면 heading)과 `arm_direction_error_deg`(전체, 최악 1초, 10° 넘게 비튼 프레임)가 남는다. 관절 범위 여유는
+  max(`--limit-margin`, 범위 × `--range-margin-fraction`)다. IK가 막히면 토크 제한을 먼저 풀고 충돌 배리어는 마지막에 푼다.
+  배리어 해제, `--min-distance` − 2 mm 미만의 간격, 토크 제한 완화, 가속 한계와 제동의 충돌, `--base-yaw follow`에서의 토크 제한,
+  판정 실패·경고는 출력만 하고 종료 코드는 `--strict`일 때만 1이다. 팔에 충돌 캡슐이 없는 URDF는 거부한다(종료 코드 2). 캡슐이 없는
+  링크(머리 등)는 실행마다 `note:` 한 줄과 메타데이터 `self_collision.moving_links_without_shape`에 남는다. Python에서는 `dancer_reference(args)`,
+  `solve(args, reference)`, `motion_metadata(...)`로 단계별로 부른다(모듈 설명문의 예).
+- **충돌 캡슐:** 17개, 92쌍이다(`src/rby1_lab/tasks/dance/mdp/capsules.py`. 리타게터·학습·런타임이 같은 규칙). `link_*_arm_5` 캡슐이
+  arm_6, 툴 플랜지, 닫힌 그리퍼의 손끝까지 담는다. 머리, 베이스와 바퀴, `link_torso_3`, 열린 그리퍼의 손가락은 덮지 않는다.
+- **모션 판정:** `motion_io.check_motion`이 메타데이터 `feasibility`에 `verdict {passed, failed, warnings, not_checked}`를 쓴다.
+  실패는 관절 범위, URDF 속도, 토크 정격이고, 경고는 토크 여유, 지지(ZMP), 95 % 범위, 코어 범위 미등록이다. 기존 파일은
+  '단계와 명령' 3b(`motion_feasibility.py`)로 다시 판정한다.
+- **충돌 확인 `deploy/tools/check_motion_clearance.py`(RUNBOOK D0):** 런타임과 같은 링크 집합으로 기준 모션의 최소 링크 거리를 재고,
+  모션의 `--min-distance` − 2 mm(하한 3.8 cm) 이상이면 통과한다. crisp_v6는 3.98 cm(2.0 s, `link_torso_5`–`link_right_arm_5`)로
+  통과한다(2026-12-02 실행, 종료 코드 0).
+- **재생 번들 `deploy/tools/make_playback_bundle.py`:** staging 디렉터리에서 만들어 런타임 로더로 검사한 뒤 바꿔 넣는다. `--overwrite`는
+  정확한 재생 번들만 바꾼다.
+- **실기 기록 분석 `deploy/tools/analyze_dance_run.py`:** `summary_version` 2. 그 실행의 정지선과 정지선까지의 비율(`closest_to_stop`),
+  댄스 구간 온도, 측정 전류의 펌웨어 한계 대비를 낸다. rby1 코어 dev 4cea75c(2026-11-30) 이전 코어의 기록은 arm_6 토크를 ×0.4946으로
+  고친다(`arm6_torque_scale`). `--limits-from`(`tools/dance/write_limits_file.py`로 만든 파일)을 주면 감속기·구동·전류 한계 대비도 낸다.
+- **학습 과제 `Rby1Lab-Dance-RBY1-M`(다음 학습부터):** 시작 때 기준 모션을 명령 한계(95 % 범위, 속도, 가속)와 대조해 경고한다
+  (`actions.joints.reference_check` warn/error/off, 기본 warn). 형식이 틀린 모션 파일은 거부한다. 베이스 속도 관측은 한 결정(0.1 s)
+  동안의 자세 차분이다(런타임과 같은 정의. v15 방식은 `base_velocity` 항의 `source=instantaneous`). 오도메트리 잡음은 관측 항의
+  잡음 모델이라 평가·내보내기·비평가에는 없다. 스트림 시계는 정수 물리 스텝이고, 명령은 공칭 전송 시각으로 계산한다. 에피소드는
+  제어기 생성기가 관절 속도로 움직이는 상태에서 시작한다(`start_moving`). 춤 구동기는 아래 토크 표의 값이고 중력은 끈다.
+  `tools/dance/make_test_motion.py`는 명령 한계를 넘으면 경고하고, `--strict`면 종료 코드 1이다.
+
+### 평가와 내보내기
+
+평가 리포트는 `report_version` 2(평가 지표 2판, S7 dcf2de9, 2026-12-02)다. 측정 상태와 같은 시각의 기준과 비교하고(1판은 한 결정
+0.1 s 뒤의 기준), 끝 정지 구간까지 모션 전체를 시드를 고정하고 잡음 없이 돌리며, 최대 속도·제어기 오차·캡슐 거리·구동기 effort 포화를
+물리 스텝(250 Hz)마다 잰다. 그 전 기록의 Isaac 평가 수치(1판)는 대체됐고 2판과 비교하지 않는다.
+
+Isaac 평가, crisp_v6, 16 env, 시드 42(2026-12-02, '단계와 명령' 6·8의 명령에 `--output`). B1은 지표만 2판이고 시뮬레이션의
+구동기·관측은 그 전이다(v15의 관측에 1 cm 오도메트리 드리프트가 남아 있음, 리포트 `observation_drift_std_m` 0.01. 영 정책은 관측을
+쓰지 않음). B2는 지금 코드(다음 학습의 구동기·관측)다. v15는 B2의 구동기·관측으로 학습하지 않았다.
+
+| 항목 | 영 정책 B1 | 영 정책 B2 | v15 B1 | v15 B2 |
+|---|---|---|---|---|
+| 완주 | 16/16 | 16/16 | 16/16 | 16/16 |
+| 관절 오차 평균 / p95 [°] | 1.18 / 5.74 | 1.16 / 5.79 | 2.01 / 5.88 | 1.99 / 5.78 |
+| 베이스 위치 오차 평균 / 최대 [cm] | 1.38 / 4.58 | 1.69 / 4.58 | 2.05 / 16.31 | 2.00 / 16.01 |
+| 최소 ZMP 여유 [cm] (시각) | −12.25 (2.8 s) | −12.79 (2.8 s) | +1.89 (0.1 s) | +3.52 (10.9 s) |
+| 지지면 밖 시간 [s] | 0.233 | 0.239 | 0 | 0 |
+| 최소 캡슐 거리 [cm] (시각) | 2.76 (0.10 s) | 3.18 (0.07 s) | 2.67 (2.82 s) | 2.37 (2.83 s) |
+| 가장 가까운 캡슐 쌍 | torso_4–right_arm_5 | torso_4–right_arm_5 | torso_5–right_arm_5 | torso_5–right_arm_5 |
+| 링크 토크 / 감속기 순간 정격 최대 (right_arm_3) | 0.86 | 0.871 | 0.938 | 0.922 |
+| 구동 토크 / 구동기 전류 한계 토크 최대 (right_arm_3) | 0.955 | 0.968 | 1.002 | 0.995 |
+| 춤 시뮬레이션 effort의 0.99배 이상에 머문 시간, 한 env의 합 최대 [s] (left_arm_3) | 7.93 | 7.99 | 8.16 | 8.16 |
+| 관절 최대 속도 / URDF | 1.001 | 1.001 | 1.001 | 1.002 |
+| 제어기 기준 오차 최대 [rad] | 0.041 | 0.037 | 0.041 | 0.038 |
+
+- 모든 실행에서 torso_0–5의 적용 effort가 춤 시뮬레이션 상한(torso_0–2 550, torso_3–5 222 N·m)에 닿는다. 13.1 s 모션에서 한 env가
+  상한의 0.99배 이상에 머문 시간의 합은 최대 left_arm_3 7.9–8.2 s, right_arm_3 6.0–6.3 s, torso_2 5.6–6.0 s, right_arm_0 5.5–5.8 s다
+  (리포트 `peak_applied_effort_over_sim_limit`, `applied_effort_at_sim_limit_s`). 적용 effort는 Isaac Lab의 근사 추정이고, 이 포화가
+  시뮬레이션에서 구동기 전류 한계를 보여 주는 유일한 신호다(리포트 `effort_note`). 시뮬레이션은 실기의 arm_3 지연·넘침을 재현하지
+  못한다('알려진 문제' 1).
+- v15 B1의 right_arm_3 구동 토크는 전류 한계 토크를 넘는다(1.002, 리포트 `link_torque.over_ratings`).
+- v15의 베이스 최대 오차는 끝 1초 정지 구간의 밀림이다(trace의 env 0: 12.0 s 0.9 cm → 13.1 s 16.1 cm, B2).
+
+내보내기(`scripts/export_dance_policy.py`)는 번들을 쓰기 전에 다음을 검사하고, 하나라도 실패하면(NaN 포함) 쓰지 않는다.
+
+- 체크포인트의 학습 설정(run의 `params/env.yaml`)과의 일치. 모션 오버라이드가 없으면 학습한 모션을 넣고, 있으면 sha256이 같아야 한다.
+  제어·행동·관측 항 이름이 다르면 멈춘다(`--allow-config-mismatch`). 관측 파라미터·잡음·구동기 차이는 경고하고 계약의 `training`
+  블록에 남긴다(평가도 같은 검사).
+- 패리티: numpy·ONNX 행동, 런타임 관측 빌더의 항별 관측, 런타임 명령 법칙으로 다시 계산한 결정 목표·스트림 목표·베이스 명령(trace의
+  `joint_target`, `joint_stream_target`, `se2_command`; 관절 범위 기준은 계약의 `parity.command_range`).
+- 결정 10 Hz, 관절과 베이스의 스트림 rate가 같음, 행동 클리핑 없음.
+- 출처: 계약의 `training`(체크포인트·설정 sha256, 학습한 `base_velocity_source`)과 `assets`(USD·URDF·PROVENANCE sha256), 프로젝트
+  상대 경로. 평가 리포트와 번들은 '단계와 명령' 9의 세 sha256이 같을 때 짝이다.
 
 ### 토크 한계 두 가지
 
@@ -118,8 +274,7 @@ GEM-X 환경은 `~/rb5090/rby1_dance_gemx/`에 따로 있습니다(설치 기록
 
 측정 상태(2026-12-01, 모델 계산. Isaac 시뮬레이션 검증 미실행, 실기 검증 미실행):
 
-- 출하된 `upload_63-77_crisp_v6.npz`(성형 전, 2026-11-19): 판정 실패. 사후 검사 left_arm_0 구동 1.202·감속기 1.005,
-  right_arm_3 1.071, left_arm_3 1.030. 1스텝 left_arm_0 1.381(`motion_feasibility.py`).
+- 출하된 `upload_63-77_crisp_v6.npz`(성형 전, 2026-11-19): 판정 실패. 수치는 위 '기준 모션 실현성'(테스트로 고정한 블록).
 - 63-75 클립, crisp_v6 인자 + `--range-margin-fraction 0 --arm-frame heading`, 마진 0.15: 성형 전 1.201(사후 검사)·1.379(1스텝)
   → 두 추정 모두 구동·감속기 0.840. 2회, 성형 5.7 s(전체 16 s). 몸통 변화 최대 0.033°, 팔 최대 0.451°(right_arm_3)·rms 0.012°,
   팔꿈치·손목 위치 변화 0.42 cm, 팔 목표 오차 변화 0.04 cm 이하, 링크 간격 3.98 cm(성형 전과 같음), 1스텝 속도·가속 1.000배,
@@ -132,7 +287,7 @@ GEM-X 환경은 `~/rb5090/rby1_dance_gemx/`에 따로 있습니다(설치 기록
 - 오늘 기본값(crisp_v6 인자만): 성형 전 1.068·1.224 → 0.840, 1회 0.8 s. 몸통 0.031°, 팔 최대 0.47°, 판정 통과(경고 없음).
 - mixkit51314, 오늘 기본값: 1.065·1.088 → 0.840(1스텝 감속기 0.841), 1회 1.4 s. 몸통 0.036°, 팔 최대 0.36°.
   이 클립은 ZMP가 −13 cm라 실기용이 아니다.
-- 결과는 `logs/dance_videos/upload_63-77/torque_limit/`(`compare.py`, `compare_2026-12-01.txt`)에 있다.
+- 결과 파일의 위치는 아래 '내부 기록'에 있다.
 
 남은 한계:
 
@@ -145,10 +300,71 @@ GEM-X 환경은 `~/rb5090/rby1_dance_gemx/`에 따로 있습니다(설치 기록
 - 깊은 마진이나 목표에 못 닿는 계획은 OSQP가 느리다(합성 30프레임에도 회차당 1–5 s, 1311프레임에서 마진 0.30은 30 s,
   0.5는 90 s에서 120 s 넘게). 시간 예산이 실행 시간을 묶는다. 마진 0.5는 시간 안에 한 회차도 받지 못했다.
 
+### 검증 상태
+
+- [시뮬] 랩·런타임 테스트 묶음, 리타게터 골든 G1–G4(`pytest -m slow tests/test_retarget_dance.py`), 런타임 명령 법칙 골든, 가짜
+  로봇의 v15 리허설, Isaac 통합 테스트(파일별로 실행), 위 평가 B1·B2, '토크 한계 두 가지'의 성형 수치.
+- [실기] 2026-11-23 런타임으로 한 로봇 1.60의 실행뿐이다(RUNBOOK '검증 범위'). 2026-12-01–02 런타임과 도구의 변경은 로봇과 벤더
+  시뮬레이터에서 실행하지 않았다.
+- [미실행] 실제 ssh 끊김 때의 신호 경로, 시작 자세 관문, Jetson UPC의 스케줄 슬립, Reach의 신호 처리, 성형한 모션이 실기에서 9 A 포화를
+  피하는지(제어기 모델로는 남을 것으로 봄), arm_6 새 단위가 코어 4cea75c와 맞는지, 지금 학습 설정으로 한 학습.
+
+### 알려진 문제
+
+1. 시뮬레이션이 arm_3의 지연·넘침을 재현하지 못한다. 1.60 1배속에서 arm_3는 속도가 URDF의 1.2–1.4배, 제어기 기준 오차 0.10–0.11 rad,
+   9 A 포화였고(2026-11-24), B2 시뮬레이션은 속도 1.00배, 오차 0.04 rad 이하다. 명시적 서보 모델은 보류(소유자 결정).
+2. 2.84 s의 오른 그리퍼–가슴 간격: 실기 v15 1배 2.04 cm(정지선 2 cm), B2 시뮬레이션 2.37 cm(2.83 s). 쌍은 `link_torso_5`–
+   `link_right_arm_5`이고, `link_right_arm_5` 캡슐이 arm_6와 닫힌 그리퍼를 담는다.
+3. 재생의 토르소 토크: 실측 torso_1 610–627 N·m 대 시뮬레이션 443 N·m(−28 %), torso_0 510–536 N·m의 2.7 Hz 요동은 모델에 없다.
+   정책의 torso_1 최대는 실측 541–562 대 479 N·m(−13 %)로 재현된다(`docs/urdf_update_plan.md` 11절의 8단계 표, 2026-11-27, 평가 지표
+   1판). 실기 torso_1은 감속기 반복 정격 333 N·m 위에 0.5–0.9 s 머물고 순간 정격 647 N·m에 가깝다(2026-11-24).
+4. 끝 1초 정지 구간에서 베이스가 밀린다: 실기 v15 1배 14.1 cm(2026-11-24), B2 시뮬레이션 v15 최대 16.0 cm(런타임에 보정 감쇠 기능
+   없음). v15 1배는 속도 정지선 2.0배에서만 완주했다.
+5. arm_3·arm_5의 실측 중력 토크가 모델의 1.30–1.37배다(원인 미상).
+6. crisp_v6는 구동 한계를 넘는다('기준 모션 실현성'). 기준 모션 성형만으로 실기의 9 A 포화가 없어질 것으로 보지 않는다('토크 한계
+   두 가지'의 남은 한계, 아래 결정 1).
+7. 구현하지 않음: 손끝 대응, 손목 3축 방향, 머리 충돌 캡슐, v16 기준 모션. GEM-X 이동 거리 스케일(바닥 격자)은 미검증.
+8. 로봇 코어의 버전과 관절 범위는 로봇에서 읽어 확인하지 않았다. 도구는 `urdf/core_joint_limits.json`(rby1-sdk 300a585)의 범위를 쓴다.
+
+### 남은 소유자 결정
+
+지금은 아래 기본값으로 진행한다.
+
+1. **팔 명령 가속 한계 (v16 착수 전):** 9 A 포화를 정하는 것은 명령 가속 한계(팔 80 rad/s²)다. 팔 약 60 rad/s²(arm_3 구동 예산 기준)를
+   리타게터 `--acceleration`, `rby1_drive_data.ACCELERATION_LIMIT`(학습·재생 번들), 계약에 함께 넣을지 정한다. 바꾸면 위 '지금
+   기본값'과 상수 테스트가 같은 단계에서 바뀐다.
+2. Reach `ARM_TORQUE_LIMITS`를 110/54/31로 내릴지(지금은 설명만 고침).
+3. Reach/Gear의 effort·armature·임피던스 값(이전 질량, 이전 arm_6 토크 상수)을 다음 재학습·재평가까지 유지할지.
+4. 기본값: `--com-wheels` 끔, 기본 학습 모션 `test_groove_stance`(v16 전까지), 팔 시뮬레이션 속도 클램프 상향 안 함, 명시적 서보 모델
+   보류, 중력 몫 규칙 유지.
+5. 머리 장착물 크기(머리 충돌 캡슐을 넣으려면 필요).
+6. 2026-12-01–02 런타임을 UPC에 올린 뒤 첫 실기 세션: 1배속 대신 짧은 확인(D1 드라이런의 슬립, 시작 자세와 다른 자세에서
+   `--no-move-to-start` hold, 0.25배 `--no-base` 재생을 Ctrl-C 두 번과 ssh 종료로 끊기).
+7. RUNBOOK의 제안 기준('다음 배속 조건', `[self_collision]` 뒤 hold 복구 절차).
+8. 이 문서의 내부 기록(로봇 주소, `logs/` 경로, artifact 링크)의 공개 범위.
+
+### 내부 기록 (배포 현황, 결과 파일)
+
+- 로봇 1.60(Model M, UPC 192.168.1.60): 2026-11-23 런타임, `dance_upload_63-77_crisp_v15`, `dance_upload_63-77_crisp_v6_playback`.
+- 로봇 1.80(Model M, UPC 192.168.1.80): 2026-11-13 런타임, `dance_upload_63-77_crisp_v14`, `dance_upload_63-77_crisp_v4_playback`.
+  이 런타임은 `urdf_velocity_limit`를 읽지 않으므로 v15를 올리지 않는다. 이 로봇에는 그때 함께 올린 RUNBOOK이 맞다.
+- 로봇 1.40(Model A, UPC 192.168.1.40): 2026-11-04에 그때 런타임으로 이전 기준 모션의 재생 번들과 정책 `best_v1`을 `--no-base`로
+  실행했다(RUNBOOK '검증 범위'). 지금 설치된 런타임과 번들은 확인하지 않았다.
+- 2026-12-01–02 런타임은 어느 UPC에도 올리지 않았다(업로드는 별도 승인).
+- 결과 파일: 평가 B1·B2는 `logs/eval_baseline/`(`B1_zero`, `B1_v15`, `B2_zero`, `B2_v15`, `README.txt`), 토크 성형 수치는
+  `logs/dance_videos/upload_63-77/torque_limit/`(`compare.py`, `compare_2026-12-01.txt`).
+
 ## 개발 기록 (날짜순, 당시 값)
 
 - 아래 절은 그날의 기록이다. 현재 값으로 쓰지 않는다. 현재 값은 위 '현재 상태'에 있다.
-- 틀린 내용은 원문을 고치지 않고, 날짜를 붙인 정정 절을 덧붙인다.
+- 기록은 덧붙이기만 한다. 틀린 내용은 원문을 고치지 않고 날짜를 붙인 정정 절을 덧붙인다. 예외는 오래된 서술이 지금 사실처럼 읽히는
+  곳 바로 뒤에 다는 `> →` 인용 줄(`> → 현재 상태 '<절>' (날짜): …`처럼 지금 값이 있는 곳을 가리킴)뿐이다.
+- **같이 고치기:** '현재 상태'나 그 위의 절(단계와 명령, 설계 요약)이 설명하는 동작을 바꾸는 코드 변경은 같은 단계(같은 커밋)에서
+  그 절을 고치고, 이 기록 끝에 날짜를 붙인 절 하나(무엇을, 왜, 수치와 그 명령, [시뮬]/[실기]/[미실행])를 덧붙인다.
+  '현재 상태'의 수치는 `tests/test_docs.py`가 고정한 블록에서 오거나 출처와 날짜를 단다. 고정한 블록이 코드와 어긋나면 랩 테스트가
+  실패하고, 테스트가 출력한 블록을 붙여 넣는다. 런타임을 UPC에 올릴 때는 `deploy/RUNBOOK.md`를 함께 올린다.
+- 지표 2판(S7 dcf2de9, 2026-12-02) 전의 Isaac 평가 수치(관절·키포인트·베이스 오차, 최대 속도, 제어기 오차, 캡슐 거리, ZMP)는 평가
+  지표 1판이다. 지표 2판(`report_version` 2)으로 대체됐고 서로 비교하지 않는다('현재 상태'의 '평가와 내보내기').
 - `logs/`, `deploy/runs/`, `~/` 아래 경로는 내부 기록이다. 저장소에는 없다(`.gitignore`).
 
 ## 댄스 기본 자세와 무게중심 (2026-11-03)
@@ -218,6 +434,9 @@ GEM-X 환경은 `~/rb5090/rby1_dance_gemx/`에 따로 있습니다(설치 기록
 | 댄서의 회전은 베이스가 못 따라감 | 프리스타일 클립에서 8.5 rad/s 요구 | 베이스 경로를 속도·가속 한계로 추종, 남는 각도는 토르소 비틀기(±0.8 rad)로 |
 | 벤더 MuJoCo는 머리를 스트림으로 움직이지 않고 토르소가 과감쇠 | 실행 기록 | 리허설은 `--freeze-head`, 동역학 판단은 Isaac(식별 파라미터)로 |
 
+> → 현재 상태 '지금 기본값' (2026-12-02): 리타게터 배리어 기본은 4 cm, 토르소 속도 배율 0.85, 가슴 비틀기 최대 1.57 rad(`--base-yaw fixed`)다.
+> 모션의 토크는 `torque_ratio_p999`가 아니라 `feasibility.verdict`로 판정한다('토크 한계 두 가지').
+
 ## 결과 (2026-11-03)
 
 - **테스트 모션 `test_groove`(합성, 24초, 120 BPM, 8자 동선):** 벤더 시뮬레이터에서 0.5배·1.0배 재생 완주,
@@ -241,6 +460,8 @@ GEM-X 환경은 `~/rb5090/rby1_dance_gemx/`에 따로 있습니다(설치 기록
   이 기준에서 재생은 최소 −20.7 cm, 지지면 밖 0.63 s입니다(이전 모션 −19.8 cm, 0.96 s). best_v3 정책은 사각형 기준으로도 최소 −17 cm라
   다시 학습해야 합니다. 반력은 실기에서 측정할 수 없어 보상·평가 전용이고, 실제 확인은 벤더 시뮬레이터(자유 베이스)와 실기 저속 단계입니다.
 - Model M 실기, UPC 실행은 아직 해보지 않았습니다.
+
+> → 현재 상태 '배포물과 기록' (2026-12-02): Model M 실기 실행 기록이 있다(로봇 1.60, 2026-11-23·24).
 
 ## 골반 흔들기와 각도 (2026-11-03)
 
@@ -266,6 +487,9 @@ URDF의 가속 한계(토르소 5, 팔 10 rad/s²)는 표준 URDF 속성이 아�
 (`ACCELERATION_LIMIT`), 재생 번들 모두 토르소 20, 팔·머리 40 rad/s²로 맞췄습니다. 이 값에서 IK 실패 0, 링크 거리 4 cm, 토크 0.88배이고,
 정책 없는 Isaac 재생이 완주합니다(관절 오차 평균 8.3° → 5.3°, 제어기 추종 오차 최대 0.047 rad). 실기 검증 전입니다.
 
+> → 현재 상태 '지금 기본값' (2026-12-02): 명령 가속 한계는 토르소 20, 팔·머리 80 rad/s²다(2026-11-12부터). 로봇 1.60의 1배속
+> (2026-11-24)에서 arm_3가 전류 한계 9 A에 닿았다('알려진 문제').
+
 ## 자기충돌 패널티 (2026-11-03)
 
 학습 환경은 링크 원점 거리 대신 URDF 캡슐 거리를 봅니다(`mdp/capsules.py`). 캡슐과 검사 쌍은 리타게팅 도구와 같고,
@@ -281,6 +505,9 @@ URDF의 가속 한계(토르소 5, 팔 10 rad/s²)는 표준 URDF 속성이 아�
 캡슐 크기 확인(실제 메시 대비): 팔 캡슐은 약 1 cm 여유, 손목 캡슐은 그리퍼까지 감싸 약 3 cm 여유, 가슴 캡슐은 모서리가 최대 6.1 cm
 밖으로 나옵니다. 1:03–1:17 최적 조합에서 메시끼리 가장 가까운 곳은 상완–가슴 1.7 cm(팔을 내린 영점 자세에서도 1.4 cm인 구조적 간격)이고,
 손목–가슴은 7.6 cm라서 가슴 캡슐 보강은 하지 않았습니다. 정책 없는 재생의 최소 캡슐 거리는 3.4–3.5 cm로 패널티 문턱 위입니다.
+
+> → 현재 상태 '도구가 지금 하는 일' (2026-12-02): 캡슐은 17개, 92쌍이다. 손목 쪽 `link_*_arm_5` 캡슐이 arm_6와 닫힌 그리퍼의 손끝까지
+> 담고, 머리·베이스·`link_torso_3`·열린 손가락은 덮지 않는다. 평가는 캡슐 거리를 물리 스텝(250 Hz)마다 잰다('평가와 내보내기').
 
 ## 베이스 방향 고정 (2026-11-04, A·M 공통 기본)
 
@@ -516,6 +743,9 @@ v7(`tipping_margin` 최대값 5)은 Isaac 평가(16 env, model_999)에서 합격
 - Isaac 영 정책(v2 모션): 16/16, 최소 ZMP −11.83 cm, 관절 오차 2.84°, 캡슐 2.87 cm. v11 정책은 v2 모션에서 0/16(베이스 오차 22.8 cm) — 재학습 필요.
 - v12 학습: `logs/rsl_rl/dance_rby1_m/2026-11-13_01-03-45_upload_63-77_crisp_v12`, 2026-11-13 01:03 시작. 결과물 폴더 `logs/dance_videos/upload_63-77/crisp_v2/`.
 
+> → 2026-11-18 절 '관절 회전으로 손목 목표 잡기': 손목–손등 키포인트 간격(2.8 cm) 때문에 잡음에 민감하다는 위 원인 설명은 틀렸다.
+> 흔들림은 추정된 손목 회전 자체의 것이다.
+
 ## v12 결과 (2026-11-13)
 
 손목 수정 기준 모션(`upload_63-77_crisp_v2.npz`)으로 v11과 같은 설정으로 학습한 v12(model_999, 16 env).
@@ -685,6 +915,10 @@ v7(`tipping_margin` 최대값 5)은 Isaac 평가(16 env, model_999)에서 합격
 - 시뮬레이션 값은 250 Hz 위치를 12 ms로 평활해 미분한 것이라 수십 ms짜리 피크가 들어 있다. torso_1 최대는 평활 12/30/50 ms에서 정책 260/228/204, 정책 없는 재생 329/272/240 N·m(재생은 12 ms 기준 0.1 s 동안 270 초과: 0.4 s, 1.6 s, 11.3 s). Isaac의 암시적 구동기는 토크 한계를 넘는 힘을 낼 수 있어 이 피크는 실기와 다를 수 있다.
 - 실측은 실기 실행 로그(`state.npz`, 200 Hz 토크·전류)와 `tools/analyze_dance_run.py`로 얻는다. 이 모션의 실기 기록은 아직 없다.
 
+> → 현재 상태 '토크 한계 두 가지' (2026-12-02): 이 표의 한계는 측정 질량 URDF 전의 effort다. 지금 정격은 그 절의 표이고, 모션의 토크는
+> `feasibility.verdict`로 판정한다(`torque_ratio_p999`는 분모가 바뀌어 이 값과 비교할 수 없음, 아래 '정정: `torque_ratio_p999`').
+> crisp_v4는 실기에서 돌리지 않았고, 실기 토크 기록은 crisp_v6로 있다(로봇 1.60, 2026-11-23·24).
+
 ## 6초 부근 왼쪽 팔꿈치가 벌어지는 원인 (2026-11-19)
 
 - 증상(v14): 무용수가 6.2–6.5 s에 양 팔꿈치를 몸 앞으로 모으는데, 로봇은 link_left_arm_3이 어깨 높이에서 옆으로 벌어져 있다. 정책 탓이 아니다. v14 정책은 이 구간에서 기준 모션과 left_arm_0~3 오차 rms 1.4–3.1°로 같고, 기준 모션(`crisp_v4`)부터 벌어져 있다.
@@ -738,6 +972,9 @@ v7(`tipping_margin` 최대값 5)은 Isaac 평가(16 env, model_999)에서 합격
 - 재생 번들 `deploy/bundles/dance_upload_63-77_crisp_v6_playback`: 0.25/0.5/1배속 완주(3.99/3.94/3.07 cm).
 - UPC에는 올리지 않았다(사용자 확인 대기; 런타임 갱신과 함께 올려야 함).
 - 결과물: `logs/dance_videos/upload_63-77/crisp_v6/`(체크포인트 평가 `ck_evals/`, 롤아웃 `m900/`).
+
+> → 현재 상태 '평가와 내보내기' (2026-12-02): 이 절의 Isaac 수치는 평가 지표 1판이다(대체됨). v15의 지표 2판 값은 그 절의 B1·B2다.
+> v15 번들은 2026-11-23에 로봇 1.60의 UPC에 올렸다(아래 '1.60 UPC 전송' 절, 현재 상태 '배포물과 기록').
 
 ## 손끝 대응 검토 (2026-11-23, 구현하지 않음)
 
@@ -798,6 +1035,9 @@ v7(`tipping_margin` 최대값 5)은 Isaac 평가(16 env, model_999)에서 합격
 
 최소는 모두 모션 2.68초, 앞변(두 앞바퀴를 잇는 선)이다. 앞변은 삼각형 단순화와 무관한 실제 모서리다. 실기 0.8배속은 같은 배속의 이상 추종 계산보다 약 2.4 cm 나쁘다. 실기 정책 실행 기록은 아직 없다.
 
+> → 현재 상태 '배포물과 기록' (2026-12-02): 같은 날 실기 정책 실행 기록이 있다(다음 절). 위 표의 Isaac 정책·재생 수치는 평가 지표
+> 1판이다('평가와 내보내기').
+
 ## 1.60 실기 1배속: 재생과 정책 (2026-11-24, 사용자 실행)
 
 기록 `deploy/runs/upc_1.60/20261124_*`(11개), 분석 `logs/dance_videos/upload_63-77/real_1.60/analyze_runs.py`. 재생 1배속 4회 완주(속도 정지선 1.4·1.8배), 정책 v15 0.7배속 1회 완주, 정책 1배속은 정지선 1.4배에서 5.3초에 정지(left_arm_3), 2.0배에서 2회 완주.
@@ -843,6 +1083,9 @@ Isaac 롤아웃(m900, 영 정책; 250 Hz)과 실기 기록(정책 110731·112103
 - arm_3 추적(정책 110731, 5.0–5.3 s): 목표 속도 ±3.1 rad/s, 실제 지연 0.08–0.09 rad, 반전 때 오차 +0.098 rad, 실제 속도 4.16 rad/s(1.32배)에서 전류 0 A.
 - 앞선 보고의 torso_1 "모델 235 N·m"는 회전자 관성과 마찰을 뺀 역동역학 값이었다. 시뮬레이션 구동기 모델로는 432 N·m이다. 평가 리포트의 `torque_ratio_p999`(3.1배)는 PD 식을 유효 토크 한계 841 N·m로 자른 값이라 실제 토크로 쓸 수 없다.
 
+> → 측정 질량 URDF(2026-11-27) 뒤의 시뮬레이션–실기 비교는 `docs/urdf_update_plan.md` 11절이 기준이다. 이 절은 이전 자산의 값이고,
+> 두 문서의 같은 양이 다르면 11절의 값을 쓴다.
+
 ## 정정: 1.60 CAN 드라이버 패치 시점 (2026-11-27)
 
 1.60은 2026-11-24 10:33에 dev CI 패키지로 드라이버 패치가 적용됐다. 11-24 실행(10:53–11:21)은 모두 패치 뒤다. 앞 절의 "속도 잡음 ±25 %, 1.60 미패치로 추정"은 11-23 기록에만 해당한다.
@@ -885,3 +1128,124 @@ rby1-sdk dev 1ac54c7의 측정 질량 URDF를 자산·도구에 반영했다. �
 - **재현:** 11-28 기본값과 같은 방식(IK 내부 제한, 성형 없음)은 `--torque-limit --no-torque-shaping --range-margin-fraction 0
   --arm-frame heading`이다. arm_6 단위(12-01, S4)와 제한이 쓰는 베이스 가속 프레임(12-01, S6)을 고쳐서 11-28 파일과 비트 단위로
   같지는 않다. crisp_v6(11-19)는 이전 URDF로 만든 파일이라 어느 인자로도 비트 단위로는 나오지 않는다.
+
+## 정정: `torque_ratio_p999` (2026-12-02)
+
+- 2026-11-27 절의 "평가 지표 `link_torque`가 `torque_ratio_p999`를 대체했다"는 평가 리포트(`scripts/evaluate_dance.py`)에만 맞다.
+  리타게터가 쓰는 모션 메타데이터에는 `feasibility.torque_ratio_p999`(`motion_io.check_motion`)가 남아 있고, 판정에는 쓰지 않는다.
+- 이 키의 분모는 2026-11-27에 측정 질량 URDF의 effort(감속기 순간 정격, torso 270 → 647 N·m, arm_3 78 → 54 N·m)로 바뀌었고, 지금은
+  베이스 운동을 넣은 역동역학으로 계산한다. 그래서 그 전 값과 비교할 수 없다. crisp_v6에 저장된 값은 torso_1 0.815, 지금 코드로 다시
+  계산하면 torso_1 0.382(가장 큰 값은 left_arm_0 0.873)다.
+- 기준 모션의 토크는 `feasibility.verdict`(두 가속 추정의 감속기·구동 비)로 판정한다('현재 상태'의 '토크 한계 두 가지').
+
+## 2026-12 검토 수정 (2026-12-01–02)
+
+2026-11-29 검토(지적 134건)의 수정 계획을 단계 S0–S12로 적용했다. 이 절은 고객과 외부 개발자가 알아챌 변경과 이전 동작을 되살리는
+방법을 모은다. 지금 값은 '현재 상태'에 있다. 검증: 단위 테스트, 골든, 가짜 로봇, Isaac 평가 B1·B2 [시뮬]. 로봇과 벤더 시뮬레이터 [미실행].
+
+- **호환:** CLI 옵션 이름, 계약 schema 4, 모션 npz, 실행 기록(`steps.csv`, `run.json`, `state.npz`)의 형식은 유지했다. 새 키와 열은
+  뒤에만 붙였다. 사용자가 승인한 호환 깨짐은 두 가지(`--yes`는 루프백 주소에서만, 번들 체크섬 필수)다. 아래의 나머지 변경도 같은 명령의
+  결과, 종료 코드, 출력 문구, Python 예외를 바꿀 수 있다. 이전 동작을 되살리는 옵션이나 인자가 있으면 그 항목에 적었고, 적지 않은 변경은
+  되살릴 수 없다.
+
+**런타임 (`deploy/run_dance.py`, 자세한 내용은 RUNBOOK '댄스' 절):**
+
+- UPC에 올릴 때 새 파일 `rby1_reach_runtime/stop_signals.py`(신호 처리, 12-01)와 `rby1_reach_runtime/dance_command_law.py`(명령 법칙,
+  12-02)를 함께 올린다. 하나라도 없으면 `dance_session.py`를 불러오지 못해 어떤 모드도 시작하지 않는다(RUNBOOK '댄스' 절 머리말).
+- `--yes`는 hold·playback·control에서 루프백 주소일 때만 받는다(다른 주소면 연결 전에 종료 코드 2). 드라이런은 그대로다.
+- 새 정지: 스트림을 열 때 시작 자세에서 0.05 rad 넘게 먼 관절(`[posture]`, `--max-start-posture-error`), 베이스 방향 0.8 rad
+  (`[base_tracking]`, `--max-base-yaw-error`), 스케줄 슬립 max(0.1 s, 2 × `--max-loop-delay`)(`[loop_delay]`, `--max-schedule-slip`),
+  보낼 명령의 NaN·무한대(`[not_finite]`).
+- 로봇 모델(링크 거리 검사·관절 범위 제한)이 없으면 hold·playback·control을, 베이스를 쓰는 재생에서 오도메트리가 없으면 그 재생을
+  거부한다. 예전처럼 실행하려면 `--allow-missing-checks`. 베이스를 쓰는 control은 오도메트리 없이는 실행하지 않는다.
+- SIGTERM·SIGHUP도 Ctrl-C처럼 끝낸다(outcome `interrupted`, 정리와 기록). 정리 중의 신호는 무시한다. `nohup`으로 시작한 실행은 터미널이
+  닫혀도 계속된다(Reach도 같은 규칙. 예전 Reach는 SIGHUP에 멈췄다).
+- 그 밖의 예외는 outcome `error`로 끝나고 기록이 남는다(`run.json`의 `error`, `cleanup_errors`). 준비되지 않은 로봇도 스텝 0개의
+  `error` 기록을 남긴다. 정리 단계가 실패하면 `warning: could not ...`을 출력하고 나머지 단계를 계속한다. 확인 질문의 입력 끝(EOF)은
+  거절이다. 스텝이 2 s, 정리 단계가 5 s 넘게 멈추면 스택을 출력한다.
+- 기록: 같은 초의 기록 디렉터리에는 `_2`, `_3`이 붙는다. 확인 질문을 기다리는 동안 상태 기록을 멈춘다. 거절한 실행은 `stop` 상태 0.5 s와
+  `controller_idle_after_cancel`, `parameters_not_restored`를 남긴다. `steps.csv` 끝에 `wall_time`, `compute_time`, `send_time`,
+  `schedule_slip` 열, `run.json`에 `disabled_checks`, `start_posture_error_rad`, `schedule_slip_limit_s`, `bundle.base_velocity_source` 등이
+  붙는다. `--no-base`의 `base_error`는 0이 아니라 NaN이다.
+- `[joint_speed]` 메시지는 rad/s와 URDF 한계의 배수로 바뀌었다(`run.json`의 `outcome.reason`도 같음). 코드와 임계값은 그대로다.
+- `--start-time` > 0이면 기준 베이스 경로를 그 시점의 기준 자세로 옮긴다(0이면 비트 단위로 같음).
+- 옵션 오류(범위 밖 배속·시작 시각·길이, 0 이하·무한대·NaN 임계값, 한 제어 스텝보다 짧은 실행 등)는 연결 전에 종료 코드 2다.
+- 계약의 `policy.observation.base_velocity_source`가 `pose_difference`가 아닌 번들은 control을 거부한다(키가 없으면 `pose_difference`).
+
+**번들 (계약 schema 4):**
+
+- 모션·정책 파일의 체크섬이 필수다. 모르는 보간 방식을 거부하고, rate·한계·형상·정책 레이아웃을 검사하며, 정책 입출력 크기를 연결 전에
+  대조한다(오류는 `error:` 한 줄, 종료 코드 1). 저장소의 기존 번들은 모두 그대로 로드된다.
+- 새 선택 키: `policy.observation.base_velocity_source`, `training`, `assets`, `control_source`. 새로 내보낸 번들의 `checkpoint`,
+  `motion.source`는 프로젝트 상대 경로다.
+- 2026-12 전 run의 체크포인트를 다시 내보내면 `base_velocity_source`는 `pose_difference`, 학습한 소스는 `training.base_velocity_source`에
+  남고 경고가 나온다. trace는 정지 출발이고 관측 95–97열이 이전 번들과 다르다.
+
+**도구:**
+
+- `check_motion_clearance`: 기준이 모션의 `--min-distance` − 2 mm(하한 3.8 cm)로 바뀌었다(crisp_v6: 종료 코드 1 → 0). 예전 기준은
+  `--threshold 0.04`. 충돌 형상이 없는 URDF는 종료 코드 2. `--urdf`, `--robot-model`, 번들 디렉터리를 받는다.
+- `analyze_dance_run`: `summary_version` 2(온도 상승은 댄스 구간 기준, 1판 요약은 되살릴 수 없음). 새 키 `safety`, `closest_to_stop`(`stopped_the_run`),
+  `peak_current_over_firmware_limit`, `time_at_current_limit_s`, `warnings`. 4cea75c 이전 코어의 기록은 arm_6 토크를 ×0.4946으로
+  고친다(`arm6_torque_scale`). JSON에 NaN이 없고, `--export-motion`은 로봇 시계 기준이다. `--limits-from`(다른 모델이나 관절이 빠진
+  파일이면 경고).
+- `make_playback_bundle`: staging에서 만들고 검사한 뒤 바꿔 넣는다. `--overwrite`는 정확한 재생 번들만 바꾸고(아니면
+  `error: ...; nothing changed`, 종료 코드 1), 남은 `.staging`·`.previous`가 있으면 거부한다. `--control-from`, 판정 한 줄
+  `feasibility:`. 출력하는 가속 수치는 스텝 2차 차분 기준이다(test_groove 1.16 → 1.18).
+- `motion_io`: `check_motion`과 지지 수치가 처음·마지막 두 프레임에서 바뀐다(끝 프레임 가속 규칙. 예: `upload_63-77_urdf_accel` 최소
+  지지 여유 −11.84 cm(5.95 s) → −15.36 cm(0.04 s), 이전 규칙은 되살릴 수 없음). 메타데이터 `feasibility`에 `verdict`, 추정별 블록(`post_check`, `one_step`)과 구동
+  수치, `limits.core_limits_applied`가 붙는다. `urdf/core_joint_limits.json`에 없는 URDF는 경고한다. `joint_value`는 `StopIteration`
+  대신 `KeyError`, `write_motion`은 다른 로봇의 모델에 `ValueError`를 낸다. 새 공개 이름: `COULOMB_VELOCITY`, `drive_parameters`,
+  `drive_torque`, `joint_derivatives`, `one_step_accelerations`, `TORQUE_ESTIMATORS`, `torque_ratios`, `core_limits_listed`,
+  `link_torques(joint_acceleration=)`. 동역학 함수는 `tools/dance/motion_dynamics.py`로 옮겼고 `motion_io`가 같은 이름으로 다시
+  내보낸다. `motion_io`만 따로 복사하지 말고 `tools/dance`를 통째로 복사한다.
+- `motion_feasibility.py`(새): 기존 모션을 다시 쓰지 않고 판정한다. crisp_v6는 '구동 한계 초과'로 실패다.
+- `motion_torques.py`: 모션 형식(`dof_positions`)도 읽고, 구동 지표·판정·`--margin`·`skipped_runs`·`clipped_runs`를 낸다. 입력 오류는
+  종료 코드 2와 `error:` 줄이다(이전: traceback, 1). `--smoothing` 기본값이 파일 종류를 따른다(시뮬레이션·실기 기록 0.012 s, 기준 모션 0).
+- `make_test_motion.py`: 명령 한계 초과를 경고하고 `--strict`면 종료 코드 1이다. 메타데이터 `generator_revision`,
+  `command_limit_excess`. 출하한 테스트 모션은 다시 만들지 않았다.
+- arm_6 구동기 값은 코어의 새 토크 상수(0.0414 N·m/A) 단위다(로터 0.150, 마찰 1.99/1.55, 33.1 N·m). IK 내부 토크 제한으로 만든 모션은
+  arm_6가 최대 4.2e-3 rad 달라지고, 메타데이터 `drive_torque_over_current_limit`의 arm_6 값이 약 0.46으로 내려간다.
+- 자산·작업공간: `tools/assets/build_rby1_usd.py --check`(출하 파일과 빌더 출력이 다르면 종료 코드 1). USD 관절 범위를 허용 범위로
+  설정한다(오늘 출력은 같음). 작업공간 도구(`build_reach_bank`, `gear_workspace`, `gear_placement`, `build_reach_sequence`, `check_robot`)는
+  다음 실행부터 `urdf/core_joint_limits.json`의 코어 범위로 좁힌다(출하 bank는 다시 만들지 않음). 읽기 전용 `tools/workspace/gravity_caps.py`.
+
+**리타게터 (같은 옵션이면 새 모션 출력이 달라짐):**
+
+- 기본값이 바뀌었다: 토크 성형 켬(`--torque-shaping`, 최대 120 s, 못 지키면 `not_held` 경고와 IK 결과), IK 내부 제한 `--torque-limit` 끔,
+  `--arm-frame chest`, 관절 범위 여유 max(0.05 rad, 범위의 2.5 %). 새 옵션 `--com-wheels`(끔), `--strict`.
+- `retarget_revision` 2: IK 내부 토크 제한이 스텝 시작 프레임의 베이스 가속을 읽는다. IK가 막히면 토크 제한을 먼저 풀고 충돌 배리어는
+  마지막에 푼다. 관절 범위 하한에서도 제동이 이긴다.
+- 경고(모두 `--strict`면 종료 코드 1, 기본은 0): 배리어 해제, `--min-distance` − 2 mm 미만 간격, 토크 제한 완화, 가속 한계 충돌, 회전하는
+  베이스의 토크 제한, 판정 실패·경고. 지지 경고의 머리말이 `warning: `에서 `warning [support]: `로 바뀌었다. 실행마다 캡슐 없는
+  링크를 `note:` 한 줄로 알린다.
+- 팔에 충돌 캡슐이 없는 URDF는 거부한다(종료 코드 2). 머리는 충돌 배리어로 보호하지 않는다.
+- 팔 오차 통계는 자기 목표가 있는 프레임만 센다(G3 손목 평균 0.0088 → 0.0073 m).
+- 메타데이터 새 키(crisp_v6에는 없음): `retarget_revision`, `arm_frame`(없으면 heading), `arm_direction_error_deg`, `torque_shaping`,
+  `torque_limit`, `self_collision`(`shapes`, `pairs`, `moving_links_without_shape`), `closest_link_pair`, `min_link_distance_at_s`,
+  `barrier_dropped_steps`, `motion_limit_conflict_steps`, `com_includes_wheels`, `feasibility.verdict` 등.
+- Python 진입점 `dancer_reference(args)`, `solve(args, reference)`.
+- **재현:** crisp_v6 방식은 `--arm-frame heading --no-torque-shaping --no-torque-limit --range-margin-fraction 0`이다(crisp_v6 자체는 이전
+  URDF로 만들어 비트 단위로는 나오지 않음). 2026-11-28 기본값 방식은 `--no-torque-limit` 대신 `--torque-limit`이다.
+
+**평가·내보내기:**
+
+- 평가 리포트 `report_version` 2: 수치 정의가 바뀌어 이전 수치와 비교할 수 없다('현재 상태'의 '평가와 내보내기'). trace는
+  `trace_version` 2(`time` = 측정 상태 시각, `command_time` 추가). 1판 지표와 trace는 되살릴 수 없다.
+- 체크포인트는 모션 오버라이드가 없으면 학습한 모션으로 평가·내보내기하고, 제어·행동·관측 항 이름이 학습과 다르면 멈춘다. 이전처럼
+  실행하려면 `--allow-config-mismatch KEY,...`(또는 `all`).
+- 패리티가 NaN·ONNX 오차·런타임 명령 법칙 대조로 실패하고, 결정·스트림 rate를 검사한다. 토크 계산 하위 프로세스가 실패하면 평가가
+  종료 코드 1로 끝난다. `record_dance_rollout.py`를 체크포인트 없이 부르면 사용법 오류다.
+
+**학습 과제 (다음 학습부터, v15의 시뮬레이션 수치가 바뀜):**
+
+- 시작 때 기준 모션 검사(`reference_check` warn/error/off, `off`면 이전처럼 검사하지 않음), 모션 파일 형식 검사.
+- 베이스 속도 관측 = 결정 간 자세 차분(v15 방식은 `base_velocity` 항의 `source=instantaneous`). 오도메트리 잡음은 관측 항의 잡음 모델이라
+  평가·내보내기·비평가에서 꺼진다(`drift_std` 파라미터는 남음).
+- 정수 물리 스텝 스트림 시계와 공칭 전송 시각의 명령. Reach/Gear 공용 부모도 바뀌어 송신이 최대 물리 스텝 하나 일찍 된다(되살릴 수
+  없음).
+- `start_moving`: 첫 결정의 기준–관절 차이 0.112 → 0.068 rad(Isaac, 시드 0. 서보 지연은 덮지 않음). 행동 항 설정
+  `actions.joints.start_moving`을 끄면 이전처럼 정지 상태에서 시작한다.
+- 춤 구동기: arm_6 실제 단위(armature 0.150, 마찰 1.99/1.55, 강성 6866.3, 감쇠 7.52, effort 33.1 N·m), 머리 effort 38.5 N·m,
+  `RBY1_M_PLANAR_DANCE_CFG`의 중력 끔. Reach/Gear의 값은 그대로다. 춤 설정의 이전 구동기 값은 되살릴 수 없다(v15 평가도 이 값으로 돎).
+- Isaac 통합 테스트는 파일별로 실행한다. 여러 파일을 함께 수집하면 SciPy·Pinocchio가 Kit보다 먼저 올라와 Kit이 시작 중에 충돌한다.

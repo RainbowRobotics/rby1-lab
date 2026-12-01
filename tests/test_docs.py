@@ -267,3 +267,227 @@ def test_documented_torque_table_matches_the_code():
     )
     for text in rules:
         assert text in section_text, f"the torque section must say {text}"
+
+
+# -- docs/dance_pipeline.md: one present-state section, pinned to the code; the history below it is append-only
+
+PRESENT_HEADING = "## 현재 상태"
+HISTORY_HEADING = "## 개발 기록"
+CHANGE_RECORD_HEADING = "## 2026-12 검토 수정"
+POINTER = re.compile(r"> → 현재 상태 '([^']+)'")
+"""A line of the history that points a stale statement to the present-state subsection it names."""
+
+TOOLS_DANCE = PROJECT_ROOT / "tools" / "dance"
+SHIPPED_MOTION = PROJECT_ROOT / "src" / "rby1_lab" / "assets" / "data" / "motions" / "upload_63-77_crisp_v6.npz"
+"""The reference motion of the deployed v15 and crisp_v6_playback bundles."""
+
+VALUE_TABLE = ("<!-- dance-values:begin -->", "<!-- dance-values:end -->")
+FEASIBILITY_BLOCK = (
+    f"<!-- feasibility:{SHIPPED_MOTION.stem}:begin -->",
+    f"<!-- feasibility:{SHIPPED_MOTION.stem}:end -->",
+)
+
+REQUIRED_VALUE_ROWS = {
+    "retarget_dance.py --acceleration",
+    "retarget_dance.py --min-distance",
+    "retarget_dance.py --torso-velocity-scale",
+    "retarget_dance.py --torque-shaping",
+    "retarget_dance.py --torque-limit",
+    "retarget_dance.py --torque-margin",
+    "retarget_dance.py --arm-frame",
+    "retarget_dance.py --range-margin-fraction",
+    "retarget_dance.py --com-wheels",
+    "retarget_dance.py --strict",
+    "dance_env_cfg.ACCELERATION_LIMIT",
+    "dance_env_cfg.MOTION_FILE",
+    "DanceSafetyConfig.min_link_distance",
+    "DanceSafetyConfig.max_base_yaw_error",
+}
+"""Rows the value table keeps: values the history states differently and the defaults the 2026-12 fixes changed."""
+
+
+def marked_block(text: str, markers: tuple[str, str]) -> str:
+    """The text between a pair of markers, without them and the blank lines next to them."""
+    begin, end = markers
+    assert text.count(begin) == 1 and text.count(end) == 1, f"{begin} and {end} must occur once each"
+    return text[text.index(begin) + len(begin) : text.index(end)].strip("\n")
+
+
+def table_cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def test_present_state_is_one_section_before_the_history():
+    text = PIPELINE.read_text(encoding="utf-8")
+    headings = [line for line in text.splitlines() if line.startswith("## ")]
+    present = [i for i, line in enumerate(headings) if line.startswith(PRESENT_HEADING)]
+    history = [i for i, line in enumerate(headings) if line.startswith(HISTORY_HEADING)]
+    changes = [i for i, line in enumerate(headings) if line.startswith(CHANGE_RECORD_HEADING)]
+    assert len(present) == 1 and len(history) == 1, "one '현재 상태' and one '개발 기록' heading"
+    # the present state ends where the history starts, and the change record is one of the dated entries
+    assert history[0] == present[0] + 1
+    assert len(changes) == 1 and changes[0] > history[0]
+    present_text = section(text, PRESENT_HEADING)
+    for begin, _ in (TORQUE_TABLE, VALUE_TABLE, FEASIBILITY_BLOCK):
+        assert begin in present_text, f"{begin} belongs in the present state"
+
+
+def test_history_pointers_name_subsections_of_the_present_state():
+    text = PIPELINE.read_text(encoding="utf-8")
+    present_text = section(text, PRESENT_HEADING)
+    subsections = [line.removeprefix("### ") for line in present_text.splitlines() if line.startswith("### ")]
+    assert not any(POINTER.match(line) for line in present_text.splitlines()), "pointers belong in the history"
+    pointers = [match.group(1) for line in text.splitlines() if (match := POINTER.match(line))]
+    assert len(pointers) >= 5
+    for name in pointers:
+        assert any(title.startswith(name) for title in subsections), f"pointer '{name}': no '현재 상태' subsection"
+
+
+STALE_STATEMENTS = (
+    "자기충돌 배리어(기본 8 cm)",
+    "리포트 `torque_ratio_p999`",
+    "Model M 실기, UPC 실행은 아직 해보지 않았습니다",
+    "팔·머리 40 rad/s²로 맞췄습니다",
+    "손목 캡슐은 그리퍼까지 감싸",
+    "2.8 cm라 잡음에도 민감하다",
+    "이 모션의 실기 기록은 아직 없다",
+    "UPC에는 올리지 않았다(사용자 확인 대기",
+    "실기 정책 실행 기록은 아직 없다",
+    "`torque_ratio_p999`(3.1배)",
+)
+"""History statements that read as today's fact (review section 3 and the superseded evaluation figures)."""
+
+
+def test_stale_history_statements_keep_their_pointer():
+    lines = PIPELINE.read_text(encoding="utf-8").splitlines()
+    history_start = next(i for i, line in enumerate(lines) if line.startswith(HISTORY_HEADING))
+    for statement in STALE_STATEMENTS:
+        found = [i for i, line in enumerate(lines) if statement in line]
+        assert len(found) == 1 and found[0] > history_start, f"'{statement}' must occur once, in the history"
+        # the pointer follows in the same dated section: the first quote or heading after the statement
+        following = next((line for line in lines[found[0] + 1 :] if line.startswith((">", "## "))), "")
+        assert following.startswith("> →"), f"no '> →' pointer after '{statement}' in its section"
+
+
+def documented_value(value) -> str:
+    """A code value as the value table writes it: switches as 켬/끔, numbers in their shortest form."""
+    if isinstance(value, bool):
+        return "켬" if value else "끔"
+    if isinstance(value, int | float):
+        return f"{value:g}"
+    if isinstance(value, tuple | list):
+        return " ".join(f"{item:g}" for item in value)
+    if isinstance(value, dict):
+        return ", ".join(f"{key} {item:g}" for key, item in value.items())
+    if isinstance(value, Path):
+        return value.name
+    return str(value)
+
+
+def module_constant(path: Path, name: str):
+    """A literal module-level constant, read without importing the module (the deploy tools edit ``sys.path``)."""
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign) and any(getattr(target, "id", None) == name for target in node.targets):
+            return ast.literal_eval(node.value)
+    raise AssertionError(f"{path.name} defines no constant {name}")
+
+
+def value_rows() -> dict[str, str]:
+    """Rows of the value table: the code reference of the backticked second cell -> the backticked third cell.
+
+    Every row below the header must have both: a row written without the backticks would otherwise drop out of the
+    comparison with the code and nothing would say so."""
+    header, separator, *body = marked_block(PIPELINE.read_text(encoding="utf-8"), VALUE_TABLE).splitlines()
+    assert header.startswith("| ") and separator.startswith("|---"), "value table: a header row and |---| first"
+    rows = {}
+    for line in body:
+        cells = table_cells(line)
+        source, value = (re.fullmatch(r"`([^`]+)`", cell) for cell in (cells + ["", ""])[1:3])
+        assert source and value, f"value table: write the code and its value in backticks: {line}"
+        assert source.group(1) not in rows, f"value table: {source.group(1)} has two rows"
+        rows[source.group(1)] = value.group(1)
+    return rows
+
+
+def test_pipeline_values_are_the_code_values(runtime, monkeypatch):
+    _, session = runtime
+    monkeypatch.syspath_prepend(str(TOOLS_DANCE))
+    import motion_io
+    import retarget_dance
+
+    from rby1_lab.tasks.dance.config.rby1 import dance_env_cfg
+
+    parser = retarget_dance.build_parser()
+    required = ["--keypoints", "k", "--output", "o"]
+    defaults = parser.parse_args(required)
+    safety = session.DanceSafetyConfig()
+
+    def resolved_twist(base_yaw: str) -> float:
+        # --max-twist is None on the command line and resolved from --base-yaw after parsing
+        return retarget_dance.resolve_options(parser.parse_args([*required, "--base-yaw", base_yaw])).max_twist
+
+    def code_value(source: str) -> str:
+        if match := re.fullmatch(r"retarget_dance\.py (--[a-z-]+)", source):
+            if match.group(1) == "--max-twist":
+                return ", ".join(f"{yaw} {resolved_twist(yaw):g}" for yaw in ("fixed", "follow"))
+            return documented_value(getattr(defaults, match.group(1)[2:].replace("-", "_")))
+        module, _, name = source.partition(".")
+        sources = {
+            "dance_env_cfg": lambda: getattr(dance_env_cfg, name),
+            "motion_io": lambda: getattr(motion_io, name),
+            "DanceSafetyConfig": lambda: getattr(safety, name),
+            "check_motion_clearance": lambda: module_constant(DEPLOY_DIR / "tools" / "check_motion_clearance.py", name),
+        }
+        assert module in sources, f"value table: no rule to read {source} from the code"
+        return documented_value(sources[module]())
+
+    rows = value_rows()
+    assert set(rows) >= REQUIRED_VALUE_ROWS, f"the value table lacks {sorted(REQUIRED_VALUE_ROWS - set(rows))}"
+    for source, documented in rows.items():
+        code = code_value(source)
+        assert documented == code, f"value table row {source}: documents `{documented}`, the code has `{code}`"
+
+
+def feasibility_block(path: Path) -> str:
+    """The present state's table of a motion's feasibility, from a check with today's tables and URDF."""
+    import motion_feasibility
+    from motion_io import verdict_summary
+
+    result = motion_feasibility.recheck(path)
+    check = result["feasibility"]
+    torque, support = check["torque"], check["support"]
+    post_check, one_step = torque["post_check"], torque["one_step"]
+
+    def ranked(ratios: dict[str, float], count: int) -> str:
+        top = sorted(ratios.items(), key=lambda item: -item[1])[:count]
+        return ", ".join(f"{name} {value:g}" for name, value in top) or "없음"
+
+    margin = f"{support['min_support_margin_cm']:+g}".replace("-", "−")
+    rows = (
+        ("파일", f"`{path.name}`, sha256 `{result['sha256'][:12]}`, {result['frames']}프레임, {result['fps']:g} Hz"),
+        ("판정", verdict_summary(check["verdict"])),
+        ("구동 토크 / 구동기 전류 한계 토크, 사후 검사", ranked(post_check["drive_peak_over_current_limit"], 3)),
+        ("구동 토크 / 구동기 전류 한계 토크, 1스텝", ranked(one_step["drive_peak_over_current_limit"], 3)),
+        (
+            "링크 토크 / 감속기 순간 정격 최대, 사후 검사 · 1스텝",
+            f"{post_check['max_gear_joint']} {post_check['max_gear_ratio']:g}"
+            f" · {one_step['max_gear_joint']} {one_step['max_gear_ratio']:g}",
+        ),
+        ("감속기 반복 정격 위 시간 최대 [s]", ranked(torque["time_above_repeated_rating_s"], 1)),
+        (
+            "ZMP 최소 여유 [cm] (시각), 지지면 밖 시간",
+            f"{margin} ({support['min_support_margin_at_s']:g} s), {support['outside_support_s']:g} s",
+        ),
+        ("관절 범위 밖", ", ".join(check["limit_violations"]) or "없음"),
+        ("관절 최대 속도 / URDF 속도 한계", f"{max(check['peak_speed_ratio'].values()):g}"),
+        ("95 % 범위 밖 [rad]", ranked(check["limits"]["outside_runtime_range_rad"], 3)),
+    )
+    return "\n".join(("| 항목 | 값 |", "|---|---|", *(f"| {name} | {value} |" for name, value in rows)))
+
+
+def test_documented_feasibility_of_the_shipped_motion(monkeypatch):
+    # crisp_v6 is read, never written: a change of the motion tables or the URDF changes this block on purpose
+    monkeypatch.syspath_prepend(str(TOOLS_DANCE))
+    expected = feasibility_block(SHIPPED_MOTION)
+    documented = marked_block(PIPELINE.read_text(encoding="utf-8"), FEASIBILITY_BLOCK)
+    assert documented == expected, f"the check of {SHIPPED_MOTION.name} changed; paste between the markers:\n{expected}"

@@ -814,8 +814,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--hand-smoothing",
         type=float,
         default=0.08,
-        help="--smoothing of the keypoints the hand direction comes from [s]. The wrist-to-knuckle segment is 3 cm"
-        " long: keypoint noise turns it by tens of degrees.",
+        help="--smoothing of the keypoints the hand direction comes from [s]. The direction jitters with the wrist"
+        " rotation the pose estimate gives the body model, whose forward kinematics the keypoints are; the joint"
+        " rotations give the same direction (2026-11-18).",
     )
     parser.add_argument(
         "--hand-frame",
@@ -846,8 +847,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--com-target-x",
         type=float,
         default=COM_TARGET_X,
-        help="Where the whole robot's center of mass is held, ahead of the base origin [m]. The point of the support"
-        " triangle that is equally far from its edges is at 0.092; torso_1 pays 1.7 N*m per millimeter for it.",
+        help="Where the center of mass of the upper body and the base link (the whole robot's with --com-wheels) is"
+        " held, ahead of the base origin [m]. The point of the support triangle that is equally far from its edges is"
+        " at 0.092; torso_1 pays about 1.6 N*m per millimeter of this target (1.7 per millimeter of the whole robot's"
+        " center of mass, which --com-wheels holds).",
     )
     parser.add_argument(
         "--com-wheels",

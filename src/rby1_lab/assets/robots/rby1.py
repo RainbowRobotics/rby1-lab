@@ -49,7 +49,7 @@ vendor profile for the head.
   URDF). The measured masses raise the arm link inertia at the ready pose (Model M with grippers)
   by 10-12 % (arm_0-3), 20 % (arm_4-5) and 48 % (arm_6), so the simulated total inertia is
   0.2-7 % above the identified one. Coulomb friction is the mean of that identification and the
-  vendor profile, which agree within a few percent; the vendor's viscous friction is 2-5x higher
+  vendor profile, which agree within a few percent; the vendor's viscous friction is 1.7-5x higher
   than measured. The torso armature keeps the vendor profile because the robot-side estimate is
   an unreliable difference of large numbers.
 * Effort limits are the measured driver saturation where steps revealed it (shoulder 136.5,
@@ -63,12 +63,17 @@ vendor profile for the head.
   ``fix/arm6-torque-constant`` 4aeb0a3, ``docs/reports/ARM6_TORQUE_CONSTANT_2026-11-27.md``). Ratios
   (overshoot, realized-to-commanded stiffness) are unaffected. The dance uses the real values; Reach
   and Gear keep these, which their policies were trained with, until the owner decides.
-* ``HIGH_PD`` stiffness is the position-servo gain identified from small chirps (about twice the
-  vendor gains). The real servo has almost no derivative term and a 14-16 ms delay (command to
-  reported current; about 4 ms of it is the driver's current report filter); a simulator
-  without that delay oscillates with kd ~ 0, so the damping here reproduces the measured step
-  overshoot (shoulder 11 %, elbow 12 %, wrist 24 %, wrist roll 55 %, torso 5 %) in Isaac Lab
-  replays of the recorded steps.
+* ``HIGH_PD`` stiffness is the position-servo gain identified on the robot (arm_0-5 about twice the
+  vendor gains): a delayed PD fit to each joint's position-mode records, small chirps and steps,
+  the median per joint and then over the group (rby1_sysid ``robot/runs/sysid/identified_params.json``).
+  arm_6's rests on its chirps (r^2 0.8, uncertain) and is in the old arm_6 units (above). A refit of
+  the chirps that models the driver's current report filter agrees within about 10 % on the other
+  groups but gives 1.5 times this on arm_6 (rby1-sysid
+  ``docs/reports/identified_params_2026-10_cad_urdf.json``, ``kp_chirp``). The real servo has almost
+  no derivative term and a 14-16 ms delay (command to reported current; about 4 ms of it is the
+  driver's current report filter); a simulator without that delay oscillates with kd ~ 0, so the
+  damping here reproduces the measured step overshoot (shoulder 11 %, elbow 12 %, wrist 24 %,
+  wrist roll 55 %, torso 5 %) in Isaac Lab replays of the recorded steps.
 * The default arm profile is the joint impedance mode. For the commonly commanded stiffness
   (900/500/500/1000 N·m/rad) the robot's controller realizes about 1.2-1.4x that stiffness (wrist
   roll 1.03x; sysid evaluation 2026-10-14, section 7b); the values set here (1.45/1.38/1.31/1.06x)
@@ -220,7 +225,8 @@ _ARM_ACTUATORS = {
 """Arm actuators with the compliant joint-impedance stiffness profile (realized stiffness of the robot)."""
 
 _ARM_HIGH_PD_ACTUATORS = {
-    # stiffness: position-servo gain identified from chirps on the robot (vendor 10640 / 4655 / 2151.3 / 4365.12);
+    # stiffness: position-servo gain identified on the robot from chirps and steps, see the module docstring
+    # (vendor 10640 / 4655 / 2151.3 / 4365.12);
     # damping: matched to the measured step overshoot in Isaac replays (the real servo has kd ~ 0 and a 15 ms delay);
     # arm_wrist_roll in the old arm_6 units (the dance's real-unit gains are in rby1_drive_data)
     "arm_shoulder": ImplicitActuatorCfg(stiffness=20377.9, damping=198.3, **_ARM_MOTOR_PARAMS["arm_shoulder"]),
@@ -355,6 +361,7 @@ _TORSO_HEAD_ACTUATORS = {
         friction=1.61256,
         dynamic_friction=1.61256,
         viscous_friction=9.1138,
+        # vendor USD value, above the drive's 38.5 N*m at its 7 A (rby1_drive_data), which the dance takes
         joint_effort_limit=70.0,
         joint_velocity_limit=math.radians(180.0),
     ),

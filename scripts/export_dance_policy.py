@@ -23,7 +23,9 @@ target streamed in each decision (``joint_stream_target``, measured joints at it
 and the last base command (``se2_command``) must be what ``deploy/run_dance.py --mode control`` sends at speed 1
 without the correction ramp, within :data:`COMMAND_TOLERANCE`. The joint range of that check is the task's
 (:data:`COMMAND_RANGE`, also in the contract's ``parity``): the runtime clips to its robot model's range, which the
-check does not cover.
+check does not cover. The trace's ``time`` is the motion command's time that the decision's observation was built
+with and its actions are processed at (:class:`CommandRecorder`); ``joint_target`` is that decision's target, not a
+streamed command.
 
 Before the simulation starts, the checkpoint is checked against the configuration its run recorded
 (``params/env.yaml``, ``params/agent.yaml``; :func:`rby1_lab.tasks.dance.rollout.require_training_config`).

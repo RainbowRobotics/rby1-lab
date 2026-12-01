@@ -344,9 +344,13 @@ python3 run_reach.py --bundle $B --address $ADDR --mode control --enable-motion 
 
 ## 댄스 (`run_dance.py`, 계약 schema 4)
 
-이 절은 2026-12-01 저장소의 `run_dance.py`와 댄스 도구(`tools/`)를 설명합니다. 이 동작을 바꾸는 코드 변경은 같은 단계에서 이 절도 고칩니다.
+이 절은 2026-12-02 저장소의 `run_dance.py`와 댄스 도구(`tools/`)를 설명합니다. 이 동작을 바꾸는 코드 변경은 같은 단계에서 이 절도 고칩니다.
 UPC에는 이 `RUNBOOK.md`를 `run_dance.py`, `rby1_reach_runtime/`, `tools/`와 함께 올립니다. 이전 런타임이 깔린 로봇(1.80 UPC는
-2026-11-13 런타임)에서는 그 런타임과 함께 올라간 이전 RUNBOOK이 맞습니다.
+2026-11-13 런타임)에서는 그 런타임과 함께 올라간 이전 RUNBOOK이 맞습니다. 바뀐 파일만 골라 올릴 때는 2026-12-01·02에 새로 생긴
+`rby1_reach_runtime/stop_signals.py`(신호 처리)와 `rby1_reach_runtime/dance_command_law.py`(명령 법칙: 스텝마다 보내는 관절 목표와
+베이스 속도, 정책 관측의 계산)를 빠뜨리지 않습니다. 하나라도 없으면 `dance_session.py`를 불러오지 못해 어떤 모드도 시작하지 않습니다.
+올린 뒤 UPC에서 `python3 run_dance.py --help`가 도움말을 내면 댄스 런타임 모듈이 모두 있는 것입니다(`rby1_sdk`는 연결할 때 불러옴).
+새로 내보낸 정책 번들은 그 번들을 내보낸 저장소의 런타임과 함께 올립니다(아래 "정책 번들과 런타임").
 
 번들은 Model M용입니다. Model A 로봇에서는 같은 번들로 토르소·팔·머리만 `--robot-model a --no-base`로 춥니다(아래 "Model A 로봇").
 몸(토르소·양팔)과 머리를 관절 위치로, 베이스를 SE(2) 속도로 한 스트림에 보냅니다.
@@ -356,8 +360,10 @@ UPC에는 이 `RUNBOOK.md`를 `run_dance.py`, `rby1_reach_runtime/`, `tools/`와
 없어 그대로 받습니다. 로봇의 포트를 루프백으로 포워딩하면 이 검사를 지나므로 그렇게 쓰지 않습니다.
 
 > **검증 범위 (실행 기록 `deploy/runs/`, 저장소에는 없음).** 이 절의 런타임(2026-12-01: 신호 처리, 시작 자세 관문, 스케줄 슬립,
-> outcome `error`, `--yes` 제한)은 가짜 로봇 테스트만 했고, 실기와 벤더 시뮬레이터에서는 아직 실행하지 않았습니다.
-> 아래는 이전 런타임으로 한 실행입니다.
+> outcome `error`, `--yes` 제한; 2026-12-02: 정책의 베이스 속도 소스 검사, 첫 결정의 베이스 속도 관측 0, 명령 법칙을
+> `dance_command_law.py`로 분리)은 가짜 로봇 테스트만 했고, 실기와 벤더 시뮬레이터에서는 아직 실행하지 않았습니다. 명령 법칙 분리는
+> 보내는 명령을 바꾸지 않습니다(가짜 로봇의 명령 골든과 v15 가짜 리허설의 `steps.csv`가 분리 전과 같음). 아래는 이전 런타임으로 한
+> 실행입니다.
 >
 > - **로봇 1.60 (Model M), 재생 번들 `dance_upload_63-77_crisp_v6_playback`:** 2026-11-23(구동기 CAN 드라이버 패치 전) 0.25배 완주,
 >   0.8배 2회 완주, 0.9·0.93·1.0배는 0.2–0.6초에 `[joint_speed]`(right_arm_3)로 정지. 2026-11-24(10:33 패치 뒤) 0.9배는 기본
@@ -384,7 +390,7 @@ UPC에는 이 `RUNBOOK.md`를 `run_dance.py`, `rby1_reach_runtime/`, `tools/`와
 | D2 자세 유지 | `--mode hold --enable-motion` | `completed`, `start_posture_error_rad` ≤ 0.05, `steps.csv`의 `odometry_*`가 숫자(오도메트리 읽힘) |
 | D3 재생 0.25배 | `--mode playback --enable-motion --speed-scale 0.25 --stage-half-size 1.5 1.5` | `completed`. 다음 배속(D4)은 이 기록이 아래 "다음 배속 조건"을 만족할 때만 |
 | D4 재생 0.5배 → 0.8배 → 0.9배 | `--speed-scale 0.5`, `0.8`, `0.9` | 배속마다 `completed`, 넘어짐 징후 없음. 각 배속은 바로 아래 배속의 기록이 "다음 배속 조건"을 만족할 때만 실행. 고객 절차는 0.9배에서 끝납니다(1.0배는 1.60에서 기본 정지선으로 `[joint_speed]` 정지) |
-| D5 정책 | `--mode control --enable-motion --speed-scale 0.5` (정책 번들)부터 D4에서 완주한 가장 높은 재생 배속까지, 같은 "다음 배속 조건"으로 올림 | 배속마다 `completed`, 같은 배속의 재생보다 추종 오차가 작음. 기본 정지선으로 한 실기 기록은 아직 없음 |
+| D5 정책 | `--mode control --enable-motion --speed-scale 0.5` (정책 번들. 정책의 베이스 속도 소스가 `pose_difference`인 번들만, 아래 "정책 번들과 런타임")부터 D4에서 완주한 가장 높은 재생 배속까지, 같은 "다음 배속 조건"으로 올림 | 배속마다 `completed`, 같은 배속의 재생보다 추종 오차가 작음. 기본 정지선으로 한 실기 기록은 아직 없음 |
 | D6 음악 | `--audio song.mp3 --audio-song-time <s> --audio-latency <s>` | 박수 테스트로 지연 측정 후 맞춤. 음악은 `--speed-scale 1`에서만 쓰므로 v15·crisp_v6에서는 소유자 전용 실행에 속함 |
 
 **다음 배속 조건 (제안 기준, 2026-12-01 기준 소유자 확인 전):** `python3 tools/analyze_dance_run.py runs/<run>`의 `closest_to_stop`에서 관절 속도(`joint_speed`) `fraction` ≤ 0.95,
@@ -401,8 +407,9 @@ D0는 기준 모션만 검사하며 로봇에서의 여유를 보장하지 않�
 **기록:** 실행마다 `runs/<날짜>_<시각>_dance-<모드>/`에 세 파일이 남습니다. 같은 초에 기록이 또 생기면 `_2`, `_3`이 붙고
 덮어쓰지 않습니다. 기록이 남지 않는 경우는 "댄스 정지 코드" 아래에 있습니다.
 
-- `run.json`: 옵션(`options.safety`가 그 실행의 정지선), 번들, 결과 `outcome.result`(`completed`, `stopped`, `declined`, `interrupted`,
-  `error`)와 `outcome.reason`, 오류의 `error`(type, message, traceback), 실패한 정리 단계 `cleanup_errors`, `controller_idle_after_cancel`,
+- `run.json`: 옵션(`options.safety`가 그 실행의 정지선), 번들(`bundle.base_velocity_source`는 정책의 베이스 속도 소스, 정책 없는
+  번들은 `null`), 결과 `outcome.result`(`completed`, `stopped`, `declined`, `interrupted`, `error`)와 `outcome.reason`, 오류의
+  `error`(type, message, traceback), 실패한 정리 단계 `cleanup_errors`, `controller_idle_after_cancel`,
   `parameters_not_restored`, `state_record`(states, dropped), `disabled_checks`, `start_posture_error_rad`, `schedule_slip_limit_s`,
   요약 `summary`(`step_period_ms`, `compute_time_ms`, `send_time_ms`, `schedule_slip_ms_max`, 추종·베이스 오차, 최소 링크 거리).
 - `steps.csv`(제어 스텝 100 Hz): `time`(스텝 번호 × 주기), `step_lateness`, `state_age`, `motion_time`, `link_distance`,
@@ -418,12 +425,40 @@ D0는 기준 모션만 검사하며 로봇에서의 여유를 보장하지 않�
 
     python3 tools/analyze_dance_run.py runs/<run>   # 관절별 최대 속도/URDF, 기준 오차, 토크, 전류(Model M은 펌웨어 전류 한계 대비), 댄스 구간 온도 상승, 최소 링크 거리; safety(실행에 적용된 정지선)와 closest_to_stop(정지선까지의 비율, 1이 정지선; stopped_the_run은 실행을 멈춘 검사)
     python3 tools/analyze_dance_run.py runs/<run> --export-motion measured.npz   # 로봇 시계(robot_time) 기준; VM의 tools/dance/render_motion.py로 영상화, motion_torques.py의 모델 토크는 참고값
+    python3 tools/analyze_dance_run.py runs/<run> --limits-from rby1_m_limits.json   # dance_phase에 감속기 정격·전류 한계 대비 추가
 
 요약은 `summary_version` 2입니다(온도 상승이 실행 전체가 아니라 댄스 구간 기준). 기록의 구동 한계 판정은 측정 전류
 (`peak_current_over_firmware_limit`, `time_at_current_limit_s`)로 합니다. rby1 코어 dev 4cea75c(2026-11-30) 이전 코어의 기록(1.60의
 11-23/24 포함)은 arm_6 토크가 2.02배 크게 찍혀 있어 도구가 ×0.4946으로 고칩니다(`arm6_torque_scale`). 정지한 실행은 정지선을 넘은
 스텝이 기록되지 않으므로 `stopped_the_run` 항목의 비율이 1보다 작을 수 있고, 정지 값은 `outcome.reason`에 있습니다.
-`warning:` 줄은 기록이 잘렸다는 뜻입니다.
+`warning:` 줄은 기록이 잘렸거나, `--limits-from` 파일이 기록과 다른 모델용이거나 기록의 댄스 관절을 빠뜨렸다는 뜻입니다.
+
+`--limits-from`은 관절별 한계 파일을 읽어 `dance_phase`에 감속기 순간 정격 대비 최대 토크(`peak_torque_over_gear_rating`, arm_6
+보정 뒤), 반복 정격을 넘은 시간(`time_above_repeated_rating_s`), 파일의 전류 한계 대비 최대 전류(`peak_current_over_limit`)를 더하고,
+읽은 파일을 `limits_from`에 적습니다. 파일은 손으로 쓰지 않고 VM의 저장소 루트에서 만듭니다.
+
+    .venv/bin/python tools/dance/write_limits_file.py rby1_m_limits.json   # 구동기 표(rby1_drive_data)와 저장소 rby1_m_v1.2.urdf의 effort, Model M v1.2 값
+
+UPC에서는 이 파일을 `run_dance.py`, `tools/`와 같은 디렉터리(올린 배포 디렉터리의 최상위)에 두어 위 명령을 그대로 씁니다. 파일의
+`source`에 만든 URDF와 구동기 표의 sha256이 있으므로, 둘 중 하나가 바뀌면 다시 만들어 올립니다. Model A 기록에 쓰면 모델이
+다르다는 `warning:`이 나오고 비율은 Model M 한계로 계산됩니다. 읽을 수 없거나 표가 빠진 파일은 기록을 읽기 전에 종료 코드 2로 끝납니다.
+
+**정책 번들과 런타임 (2026-12-02):** 정책 번들은 VM의 `scripts/export_dance_policy.py`가 만듭니다. 내보내기는 번들을 쓰기 전에
+시뮬레이션 기록(`trace.npz`)을 이 런타임의 코드로 다시 계산해 대조하고, 다르면 번들을 쓰지 않습니다. 관측은 항목별로 런타임의 관측
+계산과, 관절 목표와 베이스 명령은 런타임의 명령 법칙(`rby1_reach_runtime/dance_command_law.py`)과 같아야 합니다. 명령 대조는 학습과
+같은 조건의 control만 봅니다: 1배속, 정책 보정 램프 없음, 베이스 사용, 머리 고정 없음, 시뮬레이션 기록의 모션 시각, 학습 과제의 관절
+범위(`contract.json`의 `parity.command_range`에 `"task soft limits"`로 적힘). 그래서 `--speed-scale`, `--policy-ramp-time`(기본 1 s),
+`--no-base`, `--freeze-head`, `--start-time`과 로봇 모델의 관절 범위로 자르는 것은 대조 밖입니다. 대조는 내보낸 저장소의 런타임
+파일로 했으므로 새 정책 번들은 같은 저장소의 `rby1_reach_runtime/`과 함께 올립니다.
+
+정책은 베이스 속도를 관측하고, 계약의 `policy.observation.base_velocity_source`가 그 정의입니다. 이 런타임은 결정 사이 오도메트리
+자세의 차분을 두 상태를 받은 시각의 차(명목상 결정 주기 0.1 s)로 나눈 값(`pose_difference`)만 계산하므로, 다른 값(`instantaneous`)이
+적힌 번들의 control은 연결하기 전에 종료 코드 2로 끝납니다. 첫 결정은 정지 상태에서 시작하므로 0을 관측하고(2026-12-02부터. 이전
+런타임은 스트림을 연 때의 상태부터 몇 ms 사이의 차분), 새 상태가 오지 않은 결정은 이전 값을 유지합니다. playback·hold·dry-run은 정책에
+관측을 넣지 않으므로 그대로 실행합니다. 키가 없는 이전 번들(v15 등)은 `pose_difference`로 읽으며, 첫 결정을 빼면 2026-11-24 실기와
+같은 입력을 받습니다. 이 키가 생기기 전에 학습한 체크포인트를 다시 내보내면
+계약에는 `pose_difference`가, `training.base_velocity_source`에는 학습 때의 `instantaneous`가 적히고 내보내기가 경고를 냅니다.
+`instantaneous`가 적힌 번들은 학습 설정에서 소스를 `instantaneous`로 바꿔 학습한 실행에서만 나오며 재생 전용입니다.
 
 **재생 번들 만들기 (NumPy만으로 동작):**
 
@@ -434,6 +469,11 @@ D0는 기준 모션만 검사하며 로봇에서의 여유를 보장하지 않�
 번들은 `<output>.staging`에서 만들어 런타임의 로더로 검사한 뒤 바꿔 넣습니다. `--overwrite`는 빈 디렉터리나 정확한 재생 번들(정책 없음,
 `contract.json`과 거기 적힌 파일뿐)만 바꿉니다. 거부하면 `error: ...; nothing changed` 한 줄과 종료 코드 1로 끝나고 아무것도 바뀌지
 않습니다. 이전 실행이 남긴 `.staging`·`.previous` 디렉터리가 있으면 거부하므로 확인하고 지웁니다.
+요약의 `feasibility:` 줄은 모션을 로봇의 관절 범위·속도·토크 한계에 대본 판정(`failed:`)과 경고(`warnings:` 토크 정격 여유, ZMP 지지
+여유, 런타임이 자르는 관절 범위, 코어 관절 범위 없이 한 검사)입니다(랩의 `tools/dance/motion_feasibility.py`, Pinocchio 필요). 저장소의
+`.venv/bin/python`으로 만들면 판정이 나오고, 랩 도구나 Pinocchio가 없으면(`deploy/`만 있는 UPC 등) `not computed`로 나오므로 VM의
+저장소 루트에서 `.venv/bin/python tools/dance/motion_feasibility.py <motion.npz>`로 봅니다. 판정은 번들을 막지 않습니다. crisp_v6는
+구동 한계 초과로 `failed: torque_ratings; warnings: torque_margin, runtime_range`입니다(아래 "관절 가속과 구동 한계").
 
 **Model A 로봇 (`--robot-model a`):** 토르소·팔·머리가 Model M과 같으므로(torso_0 원점만 16 mm 낮음) 같은 번들을 관절 이름으로
 옮겨 실행합니다. 베이스가 다르므로(차동 구동, 옆 이동 불가) `playback`과 `control`은 `--no-base`가 있어야 시작합니다.
@@ -452,7 +492,8 @@ D0는 기준 모션만 검사하며 로봇에서의 여유를 보장하지 않�
 - `--no-move-to-start`: 시작 자세 이동을 건너뜁니다. 스트림을 열 때 관절이 시작 자세에서 `--max-start-posture-error`(0.05 rad)보다
   멀면 `[posture]`로 멈춥니다.
 - 종료 코드: 0 완주, 130 중단(Ctrl-C·신호), 1 정지·거절·오류, 2 옵션 오류. 옵션 오류는 연결하기 전에 끝납니다: `--enable-motion`
-  없는 hold·playback·control, 루프백이 아닌 주소의 `--yes`, 정책 없는 번들의 control, `--robot-model a`에서 `--no-base` 없는 playback·control, 범위 밖
+  없는 hold·playback·control, 루프백이 아닌 주소의 `--yes`, 정책 없는 번들의 control, 정책의 베이스 속도 소스가
+  `pose_difference`가 아닌 번들의 control, `--robot-model a`에서 `--no-base` 없는 playback·control, 범위 밖
   `--speed-scale`·`--start-time`·`--duration`, 1배가 아닌 배속의 `--audio`, 한 제어 스텝보다 짧은 실행, hold의 `--duration inf`,
   NaN 임계값, 0 이하나 무한대인 `--max-start-posture-error`·`--max-base-yaw-error`·`--max-schedule-slip`.
 
@@ -462,7 +503,8 @@ URDF 값을 대부분 구간에서 넘습니다.
 
 - 기준 모션 `crisp_v6`(v15 정책과 `crisp_v6_playback` 번들의 모션)은 측정 질량 URDF(rby1-sdk dev 1ac54c7, 2026-11-27)로 계산하면
   구동기 전류 한계 토크의 1.20배(left_arm_0), 1.07배(right_arm_3), 1.03배(left_arm_3)가 필요하고, left_arm_0은 감속기 순간
-  정격(URDF effort)의 1.005배입니다(`tools/dance/motion_io.check_motion`). 구동 한계 안에 들지 않는 모션입니다.
+  정격(URDF effort)의 1.005배입니다(`tools/dance/motion_io.check_motion`). 스트림이 스텝마다 명령하는 가속(1스텝 추정)으로는
+  left_arm_0이 구동 한계의 1.38배, 감속기 정격의 1.13배입니다(`tools/dance/motion_feasibility.py`). 구동 한계 안에 들지 않는 모션입니다.
 - 로봇 1.60의 1배속 실행(2026-11-24, 재생과 정책)에서 right_arm_3·left_arm_3는 전류 상한 9 A에 닿았고, 제어기 기준 오차가
   0.10–0.11 rad(정지선 0.15 rad)까지 커졌으며, 속도는 URDF 한계의 1.2–1.4배까지 올라갔습니다. 1배속의 속도 정지는 보고 속도 잡음이
   아니라 이 실제 넘침 때문입니다.
