@@ -3,7 +3,8 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""The joint limit proximity penalty of the reach and gear assembly tasks; the penalty terms of the dance task."""
+"""The joint limit proximity penalty of the reach and gear assembly tasks; the dance task's penalty terms, the action
+term accessors they read and its self-collision capsule sets."""
 
 from types import SimpleNamespace
 from xml.etree import ElementTree
@@ -125,12 +126,13 @@ def test_joint_velocity_penalty_fires_above_the_command_limit():
 def test_motion_command_aliases():
     import math
 
-    from rby1_lab.tasks.dance.mdp import commands, events, rewards
+    from rby1_lab.tasks.dance.mdp import commands, events, observations, rewards
 
     # the former private names stay importable and are the public functions
     assert rewards._command is commands.motion_command
     assert rewards._wrap is commands.wrap_angle
     assert events._command is commands.motion_command
+    assert observations._command is commands.motion_command
     term = object()
     env = SimpleNamespace(command_manager=SimpleNamespace(get_term={"motion": term}.__getitem__))
     assert commands.motion_command(env, "motion") is term

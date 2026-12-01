@@ -445,9 +445,11 @@ _UNREPORTED_KEYS: tuple[str, ...] = (
     "sim.logging_level",
     "sim.save_logs_to_file",
     "sim.log_dir",
+    "actions.joints.reference_check",
 )
-"""Keys under :data:`DANCE_PLANT_KEYS` that are not compared: the motion (compared by content) and the display, logging
-and device settings, which change with the Isaac Lab version and the command line rather than the simulated robot."""
+"""Keys under :data:`DANCE_PLANT_KEYS` that are not compared: the motion (compared by content), the display, logging
+and device settings, which change with the Isaac Lab version and the command line rather than the simulated robot, and
+the start-up check of the reference motion, which only warns."""
 
 _MOTION_OVERRIDE = re.compile(r"^\+{0,2}(?:env\.)?commands\.motion\.motion_file=")
 """A Hydra override of the motion file in any of its spellings (``x=``, ``+x=``, ``++x=``)."""

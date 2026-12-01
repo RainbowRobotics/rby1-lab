@@ -11,10 +11,13 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from .rewards import _command
+from .commands import motion_command
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
+
+_command = motion_command
+"""Former private name of :func:`~.commands.motion_command`, kept for code that imports it."""
 
 
 def reset_to_reference(
@@ -33,7 +36,7 @@ def reset_to_reference(
     time; joint positions get uniform noise of ``joint_position_noise`` [rad] and the reference
     velocities a random scale. Must run in ``reset`` mode; the motion command then starts from that time.
     """
-    command = _command(env, command_name)
+    command = motion_command(env, command_name)
     robot = command.robot
     if env_ids is None or isinstance(env_ids, slice):
         env_ids = torch.arange(env.num_envs, device=env.device)[env_ids if isinstance(env_ids, slice) else slice(None)]

@@ -117,6 +117,8 @@ def main() -> None:
         )
     env_cfg.scene.num_envs = 1
     seed = prepare_rollout_cfg(env_cfg, agent_cfg, whole_motion=True)
+    # the task's odometry noise goes with the corruption; this keeps an override of drift_std, which applies
+    # whatever the corruption says, out of the deterministic recording
     env_cfg.observations.policy.base_pose_error.params["drift_std"] = 0.0
 
     with launch_simulation(env_cfg, args_cli):

@@ -9,9 +9,17 @@ The capsules are the shapes the robot's own model (rby1-sdk) uses for its self-c
 ones the retargeting tool keeps apart (``tools/dance/collision_model.py``, same pair rules). Simulated
 self-collision stays off: the vendor's collision meshes overlap at rest.
 
-Measured against the robot's meshes, the arm capsules fit within about 1 cm, the wrist capsule includes
-the gripper (about 3 cm of margin), and the chest capsule leaves the chest's corners out (up to 6 cm);
-the arms' closest approaches to the chest are covered.
+What they cover in the URDF copies of this repository (``rby1_m_v1.2.urdf``, which the task and the retargeter
+read, and ``rby1_a_v1.2.urdf``): 17 capsules, on ``link_torso_0/1/2/4/5`` and on ``link_right_arm_0`` to
+``link_right_arm_5`` and ``link_left_arm_0`` to ``link_left_arm_5``, in 92 checked pairs. The ``link_*_arm_5``
+capsule (radius 0.075 m, axis from +0.025 to -0.196 m along the arm_6 axis) contains the wrist (``link_*_arm_6``),
+the tool flange (``ee_*``, -0.126 m) and the fingertips of a closed gripper (-0.262 m). Not covered: the head
+(``link_head_*``), the base and its wheels, ``link_torso_3`` and the fingers of an open gripper, so a hand near the
+head or the base is neither penalized nor ends an episode. The runtime checks the model it reads from the robot
+(``deploy/rby1_reach_runtime/dance_io.py``), which matches these copies as far as the repository shows.
+
+Measured against the robot's meshes, the arm capsules fit within about 1 cm and the chest capsule leaves the
+chest's corners out (up to 6 cm); the arms' closest approaches to the chest are covered.
 """
 
 from __future__ import annotations
@@ -27,7 +35,10 @@ DEFAULT_URDF = Path(__file__).resolve().parents[3] / "assets/data/robots/rby1/ur
 """URDF of Model M v1.2 with the robot's collision capsules."""
 
 MOVING_PREFIXES = ("link_right_arm_", "link_left_arm_", "link_head_")
-"""Links whose distances to the rest of the robot are checked (the torso does not touch itself)."""
+"""Prefixes of the links whose capsules are checked against the rest of the robot (the torso does not touch itself).
+
+``link_head_`` is kept for a URDF with head capsules; the repository's copies have none, so the head is not checked.
+"""
 
 
 @dataclass(frozen=True)

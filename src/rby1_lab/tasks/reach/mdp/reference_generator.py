@@ -22,6 +22,9 @@ Compared with the robot's reported reference over a recorded 7-joint reach run, 
 within 0.03 deg RMS, against 0.2 deg for a per-joint time-optimal law (rby1_sysid
 ``tools/check_impedance_generator.py``, 2026-10-15). The NumPy port with the same behavior is
 ``deploy/rby1_reach_runtime/reference_model.py:TrapezoidalMotionGenerator``.
+
+The runtime streams a command every ``1 / stream_rate`` seconds; the action terms place those commands on the physics
+steps with :func:`stream_tick` and interpolate between decisions with :func:`stream_fraction`, as the runtime does.
 """
 
 from __future__ import annotations
@@ -30,6 +33,58 @@ import torch
 
 # segment fields
 _START, _END, _P0, _V0, _A = range(5)
+
+_TICK_GUARD = 1e-6
+"""Fraction of a stream period added before the floor of :func:`stream_tick`: a product that rounding leaves just
+below a whole number of periods still counts as that period. The double-precision product is off by far less."""
+
+
+def stream_tick(
+    step: torch.Tensor, physics_dt: float, stream_rate: float, delay: torch.Tensor | None = None
+) -> torch.Tensor:
+    """Index of the newest stream period that has begun at physics step ``step``: the runtime's last command.
+
+    The product is taken in double precision from the integer step count, so that a command falls on the physics step
+    of its nominal time however long the episode runs. A float32 clock summed step by step at 250 Hz falls 3.6e-4 s
+    behind in 15 s (1.0e-3 s in 24 s) and put 441 of 1500 commands one physics step late.
+
+    Args:
+        step: Physics steps since the stream started, any shape, integer.
+        physics_dt: Physics step [s].
+        stream_rate: Commands per second [Hz].
+        delay: Time a command takes to reach the controller [s], shaped like ``step``. With a delay the result is the
+            newest command that has arrived; None gives the newest command sent. The delay is applied in the same
+            double-precision product, so a zero delay gives the send index exactly.
+
+    Returns:
+        The stream index, shaped like ``step``, int64; -1 before the first command arrives.
+    """
+    ticks = step.double() * (physics_dt * stream_rate)
+    if delay is not None:
+        ticks = ticks - delay.double() * stream_rate
+    return torch.floor(ticks + _TICK_GUARD).long()
+
+
+def stream_fraction(
+    send: torch.Tensor, decision_send: torch.Tensor, step_dt: float, stream_rate: float
+) -> torch.Tensor:
+    """How far a command is through the interpolation between two decisions, in [0, 1], as the runtime computes it.
+
+    The runtime (``deploy/rby1_reach_runtime/dance_session.py``, control mode) interpolates the policy's correction
+    with ``(step - decision_step) / decision_every``: in stream periods since the decision, over the periods of a
+    decision. The same from stream indices; a decision that is not a whole number of periods divides by the fraction.
+
+    Args:
+        send: Stream index of the command (:func:`stream_tick`).
+        decision_send: Stream index of the decision's first command, broadcastable to ``send``.
+        step_dt: Decision period [s].
+        stream_rate: Commands per second [Hz].
+
+    Returns:
+        The fraction, shaped like ``send``, float32.
+    """
+    periods = (send - decision_send).double() / (step_dt * stream_rate)
+    return torch.clamp(periods, 0.0, 1.0).float()
 
 
 def _plan(cp: torch.Tensor, cv: torch.Tensor, tp: torch.Tensor, v_max: torch.Tensor, a_max: torch.Tensor):

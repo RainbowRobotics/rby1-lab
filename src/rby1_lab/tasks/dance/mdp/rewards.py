@@ -310,7 +310,8 @@ def self_collision_penalty(
     """Squared depth [m^2] by which capsule pairs come closer than ``threshold`` [m], summed over pairs.
 
     The capsules are the robot's own self-collision shapes (:mod:`.capsules`) of ``urdf``, see
-    :func:`capsule_distances`; overlapping capsules (negative distance) keep growing the penalty.
+    :func:`capsule_distances`. Overlapping capsules (negative distance) grow the penalty until their axes cross, where
+    the distance stops at minus the sum of their radii; the head and the base have no capsules (:mod:`.capsules`).
     """
     distances = capsule_distances(env, asset_cfg, urdf)
     return torch.sum(torch.square(torch.clamp(threshold - distances, min=0.0)), dim=1)

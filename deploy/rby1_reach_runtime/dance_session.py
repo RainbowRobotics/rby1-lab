@@ -62,6 +62,10 @@ from .state_recorder import StateRecorder
 from .stop_signals import StopSignals
 
 DANCE_MODES = ("dry-run", "hold", "playback", "control")
+RUNTIME_BASE_VELOCITY_SOURCE = "pose_difference"
+"""The base velocity control feeds the policy (:func:`odometry_velocity_body`), one of
+:data:`~.dance_contract.BASE_VELOCITY_SOURCES`; control refuses a bundle whose
+``policy.observation.base_velocity_source`` is another."""
 _STALL_TIME = 2.0
 _SHUTDOWN_STALL_TIME = 5.0
 """Time after which a shutdown step that has not finished prints where it hangs [s]; cancelling the stream alone may
@@ -224,6 +228,32 @@ def base_error_in_body(reference: np.ndarray, odometry: np.ndarray) -> np.ndarra
             math.atan2(math.sin(delta[2]), math.cos(delta[2])),
         ]
     )
+
+
+def odometry_velocity_body(odometry: np.ndarray, previous: np.ndarray, dt: float, out: np.ndarray) -> np.ndarray:
+    """Base velocity ``(vx, vy, wz)`` in the base frame of ``odometry`` from two odometry poses ``dt`` apart.
+
+    The policy's ``base_velocity`` observation (contract ``base_velocity_source`` ``pose_difference``): the yaw change
+    wrapped into [-pi, pi], the position change rotated by the newer yaw. Training computes the same in
+    ``tasks/dance/mdp/motion.py`` (``pose_difference_velocity_body``). Scalar arithmetic into ``out``: the control loop
+    calls it every decision and allocates nothing for it.
+
+    Args:
+        odometry: The newer pose ``(x, y, yaw)`` [m, m, rad].
+        previous: The older pose.
+        dt: Time between the two [s], more than 0.
+        out: Array of 3 the velocity is written into [m/s, m/s, rad/s].
+
+    Returns:
+        ``out``.
+    """
+    vx, vy = (odometry[0] - previous[0]) / dt, (odometry[1] - previous[1]) / dt
+    yaw = odometry[2]
+    cos, sin = math.cos(yaw), math.sin(yaw)
+    out[0] = cos * vx + sin * vy
+    out[1] = -sin * vx + cos * vy
+    out[2] = math.atan2(math.sin(yaw - previous[2]), math.cos(yaw - previous[2])) / dt
+    return out
 
 
 def rebase_motion(motion: DanceMotion, start_time: float) -> DanceMotion:
@@ -513,6 +543,14 @@ class DanceSession:
             raise ValueError(f"Unknown mode '{options.mode}'.")
         if options.mode == "control" and (self.policy is None or contract.policy is None):
             raise ValueError("Mode 'control' needs a bundle with a policy.")
+        if options.mode == "control" and contract.policy.base_velocity_source != RUNTIME_BASE_VELOCITY_SOURCE:
+            raise ValueError(
+                f"The policy was trained on the base velocity {contract.policy.base_velocity_source!r}"
+                " (policy.observation.base_velocity_source), which is not supported by this runtime: it feeds"
+                f" {RUNTIME_BASE_VELOCITY_SOURCE!r}, the odometry difference over a decision. Run this bundle in"
+                " mode playback, hold or dry-run, which do not feed the policy, or train with the task's default"
+                f" (source={RUNTIME_BASE_VELOCITY_SOURCE!r}) and export again."
+            )
         if (
             options.mode in ("playback", "control")
             and options.use_base
@@ -662,7 +700,12 @@ class DanceSession:
         metadata = {
             "mode": options.mode,
             "options": asdict(options),
-            "bundle": {"directory": str(contract.directory), "contract_sha256": contract.sha256, "task": contract.task},
+            "bundle": {
+                "directory": str(contract.directory),
+                "contract_sha256": contract.sha256,
+                "task": contract.task,
+                "base_velocity_source": contract.policy.base_velocity_source if contract.policy is not None else None,
+            },
             "robot_model": io.robot_model,
             "motion": {"duration_s": motion.duration, "metadata": motion.metadata},
             "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -779,8 +822,11 @@ class DanceSession:
             joint_target = snapshot.position.copy()
             se2 = np.zeros(3)
             last_action = np.zeros(len(contract.joint_names) + 3, dtype=np.float32)
-            previous_odometry, previous_odometry_time = snapshot.odometry, snapshot.received
+            # the policy's base velocity: the odometry difference since the pose of the previous decision, kept in
+            # these buffers (odometry_velocity_body); NaN time: no pose kept yet
+            previous_odometry, previous_odometry_time = np.zeros(3), math.nan
             base_velocity_b = np.zeros(3)
+            motion_time_velocity = np.zeros(3)
             smooth = options.mode == "control" and contract.target_interpolation == "smooth"
             smooth_base = options.mode == "control" and contract.se2_reference_interpolation == "smooth"
             n_joints = len(contract.joint_names)
@@ -839,26 +885,21 @@ class DanceSession:
                     targets, se2 = start_q, np.zeros(3)
                 elif options.mode == "control":
                     if step % decision_every == 0:
-                        if (
-                            odometry is not None
-                            and previous_odometry is not None
-                            and snapshot.received > previous_odometry_time
-                        ):
-                            delta = (odometry - previous_odometry) / (snapshot.received - previous_odometry_time)
-                            delta[2] = math.atan2(
-                                math.sin(odometry[2] - previous_odometry[2]),
-                                math.cos(odometry[2] - previous_odometry[2]),
-                            ) / (snapshot.received - previous_odometry_time)
-                            c, s = math.cos(odometry[2]), math.sin(odometry[2])
-                            base_velocity_b = np.array(
-                                [c * delta[0] + s * delta[1], -s * delta[0] + c * delta[1], delta[2]]
-                            )
-                        previous_odometry, previous_odometry_time = odometry, snapshot.received
+                        if odometry is not None:
+                            elapsed = snapshot.received - previous_odometry_time
+                            if elapsed > 0.0:
+                                odometry_velocity_body(odometry, previous_odometry, elapsed, base_velocity_b)
+                            # Decision 0 only keeps its pose and observes zero: the robot starts at rest, and a state
+                            # from before the stream opened can hold a pose from before the odometry reset. A decision
+                            # without a newer state keeps the velocity and the pose it was measured from.
+                            if elapsed > 0.0 or math.isnan(elapsed):
+                                previous_odometry[:] = odometry
+                                previous_odometry_time = snapshot.received
                         t_command = t + decision_every * period * speed
                         if options.use_base:
                             # base speed in motion time, the clock the policy was trained on
                             seen_pose = odometry if odometry is not None else np.zeros(3)
-                            seen_velocity = base_velocity_b / speed
+                            seen_velocity = np.divide(base_velocity_b, speed, out=motion_time_velocity)
                         else:
                             seen_pose = motion.sample(motion.base_pose, t_command)
                             seen_velocity = motion.sample(motion.base_vel_b, t_command)

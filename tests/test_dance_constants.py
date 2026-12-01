@@ -34,14 +34,33 @@ V15_CONTRACT = DEPLOY_DIR / "bundles" / "dance_upload_63-77_crisp_v15" / "contra
 
 sys.path.insert(0, str(TOOLS_DANCE_DIR))
 
-DANCE_GROUPS_PENDING_DRIVE_DATA = {
-    "arm_wrist_roll": frozenset({"armature", "friction", "dynamic_friction", "viscous_friction", "joint_effort_limit"}),
-    "head": frozenset({"joint_effort_limit"}),
+DANCE_GRAVITY_SHARE = {
+    "torso_lower": 145.0,
+    "torso_upper": 10.0,
+    "arm_shoulder": 8.0,
+    "arm_elbow": 12.0,
+    "arm_wrist": 2.0,
+    "arm_wrist_roll": 0.0,
+    "head": 0.0,
 }
-"""Dance actuator groups that keep the values of ``RBY1_M_PLANAR_CFG`` until the drive data is applied with the next
-retraining (arm_6 in the units of the corrected torque constant, head 38.5 N*m), with the fields in which they differ
-from the drive tables. Their effort limits are above the drive's current limit until then; a group that takes the
-drive data must leave this table."""
+"""Gravity torque the robot's controller spends from each dance group's drive current [N*m] (torso_1, torso_4, arm_0,
+arm_3, arm_5; none on arm_6 and the head), kept here apart from ``rby1_drive_data.GRAVITY_SHARE`` so that a change of
+the simulated effort limits has to be made on purpose in both places."""
+
+PRE_DRIVE_DATA_DANCE_OVERRIDES = (
+    "env.scene.robot.actuators.arm_wrist_roll.armature=0.303734",
+    "env.scene.robot.actuators.arm_wrist_roll.friction=4.03049",
+    "env.scene.robot.actuators.arm_wrist_roll.dynamic_friction=4.03049",
+    "env.scene.robot.actuators.arm_wrist_roll.viscous_friction=3.13564",
+    "env.scene.robot.actuators.arm_wrist_roll.stiffness=13882.5",
+    "env.scene.robot.actuators.arm_wrist_roll.damping=15.2",
+    "env.scene.robot.actuators.arm_wrist_roll.joint_effort_limit=44.0",
+    "env.scene.robot.actuators.head.joint_effort_limit=70.0",
+)
+"""Task overrides that give the dance the arm_wrist_roll and head actuators it had until 2026-12-02 (the values of
+``RBY1_M_PLANAR_CFG``; the other groups already took the drive data then). Appended to the overrides of
+``scripts/evaluate_dance.py``, they give the before side of an A/B evaluation of these two groups' drive data. They do
+not give the plant of v15 and earlier, which simulated every group with the values of ``RBY1_M_PLANAR_CFG``."""
 
 ARM6_TORQUE_CONSTANT = 0.0414
 """Corrected core torque constant of the arm_6 drive [N*m/A] (core dev 4cea75c)."""
@@ -119,32 +138,32 @@ def test_drive_data_imports_without_isaac_lab():
 
 @pytest.mark.unit
 def test_dance_actuators_are_the_drive_tables():
+    from rby1_lab.assets.robots import RBY1_M_PLANAR_CFG
+
     actuators = dict(RBY1_M_PLANAR_DANCE_CFG.actuators)
     # a group name that is misspelt on either side cannot be skipped silently
     assert set(rby1_drive_data.DRIVE_GROUPS) == set(actuators) - {"base_planar"}
+    gain_tables = {"stiffness": rby1_drive_data.SERVO_STIFFNESS, "damping": rby1_drive_data.SERVO_DAMPING}
+    assert set(rby1_drive_data.SERVO_STIFFNESS) == set(rby1_drive_data.SERVO_DAMPING)
+    assert set(rby1_drive_data.SERVO_STIFFNESS) <= set(rby1_drive_data.DRIVE_GROUPS)
     names = _dance_joint_names()
     for group in rby1_drive_data.DRIVE_GROUPS:
         cfg = actuators[group]
         driven = {name for name in names if any(re.fullmatch(expr, name) for expr in cfg.joint_names_expr)}
         assert driven == {name for name in names if rby1_drive_data.drive_group(name) == group}, group
-        built = {
-            "armature": cfg.armature,
-            "friction": cfg.friction,
-            "dynamic_friction": cfg.dynamic_friction,
-            "viscous_friction": cfg.viscous_friction,
-            "joint_effort_limit": cfg.joint_effort_limit,
-        }
+        built = {field: getattr(cfg, field) for field in ("armature", "friction", "dynamic_friction")}
+        built |= {field: getattr(cfg, field) for field in ("viscous_friction", "joint_effort_limit", *gain_tables)}
+        # the servo gains of a group the drive data leaves out are the stiff profile of the planar robot
+        general = RBY1_M_PLANAR_CFG.actuators[group]
         tables = {
             "armature": rby1_drive_data.ROTOR_INERTIA[group],
             "friction": rby1_drive_data.COULOMB_FRICTION[group],
             "dynamic_friction": rby1_drive_data.COULOMB_FRICTION[group],
             "viscous_friction": rby1_drive_data.VISCOUS_FRICTION[group],
             "joint_effort_limit": rby1_drive_data.DANCE_EFFORT_LIMIT[group],
+            **{field: table.get(group, getattr(general, field)) for field, table in gain_tables.items()},
         }
-        # the fields a pending group keeps must still differ, so the table cannot go stale; every other field is equal
-        differing = {field for field in built if built[field] != tables[field]}
-        pending = DANCE_GROUPS_PENDING_DRIVE_DATA.get(group, frozenset())
-        assert differing == pending, f"{group}: update DANCE_GROUPS_PENDING_DRIVE_DATA if it takes the drive data now"
+        assert built == tables, group
 
 
 @pytest.mark.unit
@@ -152,16 +171,23 @@ def test_arm6_drive_data_is_in_the_corrected_torque_constant_units():
     from rby1_lab.assets.robots import RBY1_M_PLANAR_CFG
 
     # user decision 2026-12-01: the Model A identification, which the general profile keeps in the old core units,
-    # scaled to the corrected torque constant
+    # scaled to the corrected torque constant; the servo gains turn position error into current, so they scale too
     identified = RBY1_M_PLANAR_CFG.actuators["arm_wrist_roll"]
     scale = ARM6_TORQUE_CONSTANT / ARM6_OLD_TORQUE_CONSTANT
     group = "arm_wrist_roll"
     assert rby1_drive_data.ROTOR_INERTIA[group] == pytest.approx(identified.armature * scale, abs=5e-3)
     assert rby1_drive_data.COULOMB_FRICTION[group] == pytest.approx(identified.friction * scale, abs=5e-3)
     assert rby1_drive_data.VISCOUS_FRICTION[group] == pytest.approx(identified.viscous_friction * scale, abs=5e-3)
+    assert rby1_drive_data.SERVO_STIFFNESS[group] == pytest.approx(identified.stiffness * scale, rel=5e-4)
+    assert rby1_drive_data.SERVO_DAMPING[group] == pytest.approx(identified.damping * scale, rel=5e-4)
     peak = rby1_drive_data.CURRENT_LIMIT_A[group] * ARM6_TORQUE_CONSTANT * ARM6_GEAR_RATIO
     assert rby1_drive_data.DRIVE_PEAK_TORQUE[group] == pytest.approx(peak, abs=0.05)
     assert rby1_drive_data.DANCE_EFFORT_LIMIT[group] == rby1_drive_data.DRIVE_PEAK_TORQUE[group]
+    # the damping ratio of the identification is kept: damping, stiffness and rotor inertia scale alike
+    ratio = identified.damping / (identified.stiffness * identified.armature) ** 0.5
+    real = rby1_drive_data.SERVO_DAMPING[group]
+    real /= (rby1_drive_data.SERVO_STIFFNESS[group] * rby1_drive_data.ROTOR_INERTIA[group]) ** 0.5
+    assert real == pytest.approx(ratio, rel=5e-3)
 
 
 @pytest.mark.unit
@@ -195,8 +221,76 @@ def test_simulated_effort_limits_stay_under_the_drive_limits():
         assert abs(effort[group] - left) <= 0.01 * peak[group], group
     actuators = RBY1_M_PLANAR_DANCE_CFG.actuators
     above = {group for group in rby1_drive_data.DRIVE_GROUPS if actuators[group].joint_effort_limit > peak[group]}
-    # only the groups that wait for their drive data, and each of them, so the named table cannot go stale
-    assert above == set(DANCE_GROUPS_PENDING_DRIVE_DATA)
+    assert above == set()
+
+
+@pytest.mark.unit
+def test_dance_effort_limits_follow_the_drive_limits():
+    from motion_io import drive_peak_torque
+
+    # per joint, as the simulation applies them: the drive's current-limit torque less the gravity its controller
+    # compensates from the same current; within -0.5 (arm_3 is 0.1 above) and +2 N*m (rounding down)
+    assert set(DANCE_GRAVITY_SHARE) == set(rby1_drive_data.DRIVE_GROUPS)
+    shares = {group: rby1_drive_data.GRAVITY_SHARE.get(group, 0.0) for group in DANCE_GRAVITY_SHARE}
+    assert shares == DANCE_GRAVITY_SHARE
+    actuators = {group: cfg for group, cfg in RBY1_M_PLANAR_DANCE_CFG.actuators.items() if group != "base_planar"}
+    matched = set()
+    for name in _dance_joint_names():
+        groups = [
+            group
+            for group, cfg in actuators.items()
+            if any(re.fullmatch(expression, name) for expression in cfg.joint_names_expr)
+        ]
+        assert len(groups) == 1, (name, groups)
+        group = groups[0]
+        matched.add(group)
+        limit = actuators[group].joint_effort_limit
+        limit = limit[name] if isinstance(limit, dict) else limit
+        left = drive_peak_torque(name) - DANCE_GRAVITY_SHARE[group]
+        assert -0.5 <= left - limit <= 2.0, (name, left, limit)
+    assert matched == set(DANCE_GRAVITY_SHARE)
+
+
+@pytest.mark.unit
+def test_dance_robot_is_simulated_without_gravity():
+    from isaaclab_physx.sim.schemas import PhysxRigidBodyCfg
+
+    from rby1_lab.assets.robots import RBY1_M_HIGH_PD_CFG, RBY1_M_PLANAR_CFG
+
+    def gravity_settings(cfg) -> list[bool]:
+        props = cfg.spawn.rigid_props
+        props = props if isinstance(props, list | tuple) else [props]
+        return [prop.disable_gravity for prop in props if isinstance(prop, PhysxRigidBodyCfg)]
+
+    # the dance's effort limits leave gravity out, so the configuration itself carries gravity off
+    for cfg in (RBY1_M_PLANAR_DANCE_CFG, RBY1MDanceEnvCfg().scene.robot):
+        settings = gravity_settings(cfg)
+        assert settings and all(settings)
+    # the configurations it derives from keep gravity on
+    for cfg in (RBY1_M_PLANAR_CFG, RBY1_M_HIGH_PD_CFG):
+        assert gravity_settings(cfg) == [False]
+
+
+@pytest.mark.unit
+def test_pre_drive_data_dance_actuators_come_back_by_overrides():
+    from isaaclab_tasks.utils import resolve_task_config
+
+    import rby1_lab.tasks  # noqa: F401
+    from rby1_lab.assets.robots import RBY1_M_PLANAR_CFG
+
+    # env.* overrides are set on the configuration directly: no simulator and no Hydra run (no outputs/ directory)
+    overrides = ["env.seed=0", *PRE_DRIVE_DATA_DANCE_OVERRIDES]
+    task = "Rby1Lab-Dance-RBY1-M"
+    env_cfg, _ = resolve_task_config(task, "rsl_rl_cfg_entry_point", play_mode=True, overrides=overrides)
+    assert env_cfg.seed == 0
+    resolved = env_cfg.scene.robot.actuators
+    # every field the drive data changed in these two groups comes back, and the other groups keep the drive data
+    restored = {"arm_wrist_roll", "head"}
+    for group, cfg in RBY1_M_PLANAR_DANCE_CFG.actuators.items():
+        expected = RBY1_M_PLANAR_CFG.actuators[group] if group in restored else cfg
+        assert resolved[group] == expected, group
+    # the overrides change the resolved copy, not the module's configuration
+    assert RBY1_M_PLANAR_DANCE_CFG.actuators["head"].joint_effort_limit == rby1_drive_data.DANCE_EFFORT_LIMIT["head"]
 
 
 @pytest.mark.unit

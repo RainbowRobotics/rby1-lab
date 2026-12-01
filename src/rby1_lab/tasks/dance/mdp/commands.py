@@ -13,7 +13,7 @@ import torch
 from isaaclab.assets import Articulation
 from isaaclab.managers import CommandTerm
 
-from .motion import BASE_DOF_NAMES, DanceMotion
+from .motion import BASE_DOF_NAMES, DanceMotion, pose_difference_velocity_body
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -72,6 +72,14 @@ class MotionPhaseCommand(CommandTerm):
         self.ref_keypoints_b = torch.zeros(self.num_envs, num_bodies, 3, device=self.device)
         self.previous_base_vel_w = torch.zeros(self.num_envs, 3, device=self.device)
         """Measured base velocity at the previous command update; with the current one it gives the acceleration."""
+        self.previous_base_pose = torch.zeros(self.num_envs, 3, device=self.device)
+        """Measured base pose at the previous decision, the start of :attr:`base_vel_difference_b`'s interval."""
+        self.base_vel_difference_b = torch.zeros(self.num_envs, 3, device=self.device)
+        """Base velocity in the base frame from the pose difference over the last decision, as the runtime measures it
+        from the odometry (:func:`~.motion.pose_difference_velocity_body`). Shape is (num_envs, 3).
+
+        At an episode's start no decision has passed: it is then the instantaneous :attr:`base_vel_b`. On the robot the
+        first decision observes zero, the velocity of a robot that starts at rest."""
         self.metrics["joint_error"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["base_position_error"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["base_yaw_error"] = torch.zeros(self.num_envs, device=self.device)
@@ -186,11 +194,21 @@ class MotionPhaseCommand(CommandTerm):
         self.time[env_ids] = self.start_time[env_ids] + self._env.step_dt
         self._compute_references(env_ids)
         self.previous_base_vel_w[env_ids] = self.base_vel_w[env_ids]
+        # env.reset() observes right after this without an update: the start state's own velocity stands in
+        self.previous_base_pose[env_ids] = self.base_pose[env_ids]
+        self.base_vel_difference_b[env_ids] = self.base_vel_b[env_ids]
 
     def _update_command(self):
         self.time[:] = self.start_time + (self._env.episode_length_buf.float() + 1.0) * self._env.step_dt
         self._compute_references(slice(None))
         self.previous_base_vel_w[:] = self.base_vel_w
+        pose = self.base_pose
+        difference = pose_difference_velocity_body(pose, self.previous_base_pose, self._env.step_dt)
+        # environments reset inside this step keep the velocity _resample_command took: their previous pose is the
+        # start pose, no decision has passed
+        started = (self._env.episode_length_buf == 0).unsqueeze(-1)
+        self.base_vel_difference_b[:] = torch.where(started, self.base_vel_difference_b, difference)
+        self.previous_base_pose[:] = pose
 
     def _compute_references(self, env_ids: Sequence[int] | slice):
         motion, times = self.motion, self.time[env_ids]

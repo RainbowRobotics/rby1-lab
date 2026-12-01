@@ -3,10 +3,12 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""The dance task's capsule self-collision distances against the retargeting tool's Coal model."""
+"""The dance task's capsule self-collision distances against the retargeting tool's Coal model, and what the
+capsules cover."""
 
 import sys
 from pathlib import Path
+from xml.etree import ElementTree
 
 import numpy as np
 import pytest
@@ -14,6 +16,7 @@ import torch
 
 from rby1_lab.tasks.dance.mdp.capsules import (
     DEFAULT_URDF,
+    MOVING_PREFIXES,
     CapsuleSet,
     capsule_pairs,
     load_capsules,
@@ -69,3 +72,66 @@ def test_capsules_match_coal_model():
         ours = capsule_set.distances(position, rotation)[0].numpy()
         expected = np.array([r.min_distance for r in gdata.distanceResults])
         np.testing.assert_allclose(ours, expected, atol=2e-4)
+
+
+COVERED_LINKS = [
+    *(f"link_torso_{i}" for i in (0, 1, 2, 4, 5)),
+    *(f"link_{side}_arm_{i}" for side in ("right", "left") for i in range(6)),
+]
+"""The links with a capsule, as the capsules module documents them."""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("urdf", [DEFAULT_URDF, DEFAULT_URDF.with_name("rby1_a_v1.2.urdf")], ids=lambda p: p.stem)
+def test_capsule_coverage_is_the_documented_set(urdf):
+    capsules = load_capsules(urdf)
+    pairs = capsule_pairs(capsules, urdf)
+    links = [capsule.link for capsule in capsules]
+    assert sorted(links) == sorted(COVERED_LINKS)
+    assert len(capsules) == 17 and len(pairs) == 92
+    # the uncovered links the module names exist: they are left out, not missing from the URDF
+    urdf_links = {link.get("name") for link in ElementTree.parse(urdf).getroot().findall("link")}
+    uncovered = {"link_head_0", "link_head_1", "link_head_2", "base", "link_torso_3", "link_right_arm_6", "ee_right"}
+    assert uncovered <= urdf_links
+    assert any(name.startswith("wheel_") for name in urdf_links)
+    # no pair reaches an uncovered link, checked by name and not through COVERED_LINKS
+    paired = {capsules[k].link for pair in pairs for k in pair}
+    uncovered_prefixes = ("link_head_", "base", "wheel_", "link_torso_3", "link_right_arm_6", "link_left_arm_6")
+    assert not [link for link in paired if link.startswith(uncovered_prefixes)]
+    # the head prefix is checked but finds no capsule: the head is not covered
+    assert "link_head_" in MOVING_PREFIXES and not any(link.startswith("link_head_") for link in links)
+
+
+def _origin(joint: ElementTree.Element) -> tuple[np.ndarray, np.ndarray]:
+    """Rotation and translation of a URDF joint's origin (child frame in the parent frame)."""
+    from scipy.spatial.transform import Rotation
+
+    origin = joint.find("origin")
+    xyz = np.array([float(v) for v in origin.get("xyz", "0 0 0").split()])
+    rpy = [float(v) for v in origin.get("rpy", "0 0 0").split()]
+    return Rotation.from_euler("xyz", rpy).as_matrix(), xyz
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("side", ["right", "left"])
+def test_forearm_capsule_contains_the_tool_flange_and_closed_fingertips(side):
+    from rby1_lab.assets.robots.rby1 import RBY1_GRIPPER_TCP_OFFSET
+
+    capsule = next(c for c in load_capsules() if c.link == f"link_{side}_arm_5")
+    axis = capsule.rotation[:, 2]
+    start = capsule.position - capsule.half_length * axis
+    end = capsule.position + capsule.half_length * axis
+    # the figures of the capsules module: radius 0.075 m, axis from +0.025 to -0.196 m
+    assert capsule.radius == pytest.approx(0.075)
+    np.testing.assert_allclose(axis, [0.0, 0.0, 1.0], atol=1e-12)
+    assert (end[2], start[2]) == (pytest.approx(0.025, abs=5e-4), pytest.approx(-0.196, abs=5e-4))
+    joints = {joint.get("name"): joint for joint in ElementTree.parse(DEFAULT_URDF).getroot().findall("joint")}
+    wrist_rotation, wrist_origin = _origin(joints[f"{side}_arm_6"])
+    _, flange = _origin(joints[f"tool_{side}"])
+    # points of the link_*_arm_6 frame: its origin, the gripper mount (ee_*) and the closed fingertips
+    for point in (np.zeros(3), flange, np.array(RBY1_GRIPPER_TCP_OFFSET)):
+        in_arm_5 = wrist_rotation @ point + wrist_origin
+        along = np.clip(np.dot(in_arm_5 - start, end - start) / np.dot(end - start, end - start), 0.0, 1.0)
+        distance = np.linalg.norm(in_arm_5 - (start + along * (end - start)))
+        assert distance < capsule.radius, point
+    assert flange[2] == pytest.approx(-0.1261) and RBY1_GRIPPER_TCP_OFFSET[2] == pytest.approx(-0.2616)

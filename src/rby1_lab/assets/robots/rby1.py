@@ -13,25 +13,56 @@ The following configurations are available:
 * :obj:`RBY1_M_HIGH_PD_CFG`: RB-Y1 Model M v1.2 with stiffer PD control of the arms.
 * :obj:`RBY1_A_GRIPPER_CFG`: RB-Y1 Model A v1.2 with RB grippers mounted, fingers locked.
 * :obj:`RBY1_M_GRIPPER_CFG`: RB-Y1 Model M v1.2 with RB grippers mounted, fingers locked.
+* :obj:`RBY1_A_PLANAR_CFG`, :obj:`RBY1_M_PLANAR_CFG`: RB-Y1 with RB grippers on a planar base (x, y
+  and yaw joints in place of the wheels), for tasks that move the base.
+* :obj:`RBY1_M_PLANAR_DANCE_CFG`: :obj:`RBY1_M_PLANAR_CFG` with the drive data of the dance and
+  gravity off.
+* :obj:`RBY1_A_GRIPPER_ACTUATED_CFG`: RB-Y1 Model A v1.2 with an actuated right gripper, for grasping.
+* :obj:`RBY1_A_GEAR_RIGHT_ARM_CFG`: RB-Y1 Model A v1.2 with only the right arm and its actuated
+  gripper free, for the gear task.
+
+Building blocks of the tasks:
+
 * :obj:`RBY1_ARM_WORK_JOINT_POS`: Arm joint positions with both hands in front of the chest.
+* :obj:`RBY1_GRIPPER_TCP_OFFSET`: Tool centre point of an RB gripper in its wrist link.
+* :obj:`RBY1_RIGHT_GRIPPER_FINGER_ACTUATOR`: Position drive of the actuated right fingers.
+* :func:`rby1_impedance_arm_actuators`, :func:`rby1_core_impedance_arm_actuators`: Arm actuators
+  of the robot's joint impedance controller (its simplified law in the drives, or the core's law
+  applied as joint effort).
 
 Both models share the upper body: a 6-DoF torso, two 7-DoF arms and a 2-DoF head. The USD files
 are built by ``tools/assets/build_rby1_usd.py``; see ``data/robots/rby1/PROVENANCE.md``.
 
 The USD files only carry placeholder drive gains and no motor model, so every actuator parameter
 is defined here. The arm and torso values were identified on a Model A v1.2 robot on 2026-10-13/15
-with the ``rby1_sysid`` toolchain (see its ``robot/runs/sysid/EVALUATION_2026-10-14.md``); the
-vendor simulator's values (``rby1-sim-isaac/src/motor_profiles.py``, ``_MOTOR_PD_GAINS``) are kept
-in comments next to each number.
+with the ``rby1_sysid`` toolchain (see its ``robot/runs/sysid/EVALUATION_2026-10-14.md``), against
+the URDF masses before 2026-11-27 (rby1-sdk 610870a, the link masses of the robot core's 300a585);
+the assets now carry the measured masses. The vendor simulator's values
+(``rby1-sim-isaac/src/motor_profiles.py``, ``_MOTOR_PD_GAINS``) are kept in comments next to each
+number. The dance replaces part of them with the drive data of ``rby1_drive_data``
+(:obj:`RBY1_M_PLANAR_DANCE_CFG`): fits to its records on the measured masses for the torso and
+arm_3, the Model A identification for the other arm groups with arm_6 in real units, and the
+vendor profile for the head.
 
 * Armature, Coulomb and viscous friction of the arms come from zero-torque coast-downs and
-  constant-velocity ramps (armature = total inertia - URDF link inertia). Coulomb friction is the
-  mean of that identification and the vendor profile, which agree within a few percent; the
-  vendor's viscous friction is 2-5x higher than measured. The torso armature keeps the vendor
-  profile because the robot-side estimate is an unreliable difference of large numbers.
+  constant-velocity ramps (armature = identified total inertia - link inertia of that earlier
+  URDF). The measured masses raise the arm link inertia at the ready pose (Model M with grippers)
+  by 10-12 % (arm_0-3), 20 % (arm_4-5) and 48 % (arm_6), so the simulated total inertia is
+  0.2-7 % above the identified one. Coulomb friction is the mean of that identification and the
+  vendor profile, which agree within a few percent; the vendor's viscous friction is 2-5x higher
+  than measured. The torso armature keeps the vendor profile because the robot-side estimate is
+  an unreliable difference of large numbers.
 * Effort limits are the measured driver saturation where steps revealed it (shoulder 136.5,
-  elbow 78, wrist roll 44 N·m); elsewhere the vendor Model M USD values remain. The rby1-sdk URDF
-  limits (270/120/70/40/10/8) are not the saturation.
+  elbow 78, wrist roll 44 N·m in the old arm_6 units below); elsewhere the vendor Model M USD
+  values remain. URDF efforts are not the saturation: 270/120/70/40/10/8 N·m (torso_0-2, torso_3-5,
+  arm_0-2, arm_3, arm_4-5, arm_6) are those of the core's URDF (300a585), and the reference URDF's
+  647/232.3/110/54/31 N·m (31 for arm_4-6 and the head) are the gears' momentary peak ratings.
+* arm_6 (``right_arm_6``, ``left_arm_6``) was identified with the core's old arm_6 torque constant
+  (0.0837 instead of 0.0414 N·m/A): the real values of its armature, friction, measured saturation,
+  position-servo gains and impedance-law gains and friction are 0.4946 times those here (rby1-sysid
+  ``fix/arm6-torque-constant`` 4aeb0a3, ``docs/reports/ARM6_TORQUE_CONSTANT_2026-11-27.md``). Ratios
+  (overshoot, realized-to-commanded stiffness) are unaffected. The dance uses the real values; Reach
+  and Gear keep these, which their policies were trained with, until the owner decides.
 * ``HIGH_PD`` stiffness is the position-servo gain identified from small chirps (about twice the
   vendor gains). The real servo has almost no derivative term and a 14-16 ms delay (command to
   reported current; about 4 ms of it is the driver's current report filter); a simulator
@@ -42,7 +73,8 @@ in comments next to each number.
   (900/500/500/1000 N·m/rad) the robot's controller realizes about 1.2-1.4x that stiffness (wrist
   roll 1.03x; sysid evaluation 2026-10-14, section 7b); the values set here (1.45/1.38/1.31/1.06x)
   are the earlier 2026-10-15 fit; the damping is half the critical-damping law
-  ``2 * sqrt(K * link inertia)``, the value at which replays matched the measured impedance steps.
+  ``2 * sqrt(K * link inertia)`` with the link inertia of the earlier URDF, the value at which
+  replays matched the measured impedance steps.
   The identified Coulomb friction makes PhysX impedance responses too sluggish; if a policy is
   trained in this profile, consider halving the friction (see the evaluation, section 3c).
 * The robot has structural resonances at 2.5-2.75 Hz (torso) and 8-10 Hz (arms) that a rigid
@@ -160,12 +192,15 @@ _ARM_MOTOR_PARAMS = {
         joint_velocity_limit=math.radians(360.0),
     ),
     "arm_wrist_roll": dict(
+        # old core units of the arm_6 torque constant: 0.4946 times these in real units (module docstring)
         joint_names_expr=[".*_arm_6"],
         armature=0.303734,  # vendor 0.12 (copied from the wrist profile; the 200:1 roll drive measures 0.30)
         friction=4.03049,  # vendor 3.903784765
         dynamic_friction=4.03049,
         viscous_friction=3.13564,  # vendor 15.625317589
-        joint_effort_limit=44.0,  # measured driver output on steps (>= 44); vendor USD 70.0 (Model A USD 140)
+        # measured driver output on steps (>= 44, 21.8 real; the drive's 4 A give 33.1 real);
+        # vendor USD 70.0 (Model A USD 140)
+        joint_effort_limit=44.0,
         joint_velocity_limit=math.radians(120.0),
     ),
 }
@@ -173,8 +208,10 @@ _ARM_MOTOR_PARAMS = {
 
 _ARM_ACTUATORS = {
     # stiffness: what the robot's joint impedance controller realizes for the commonly commanded 900/500/500/1000
-    # (fit of 2026-10-15: 1.06-1.45x; re-fit about 1.2-1.4x);
-    # damping: 0.5 x critical-damping law 2*sqrt(K * link inertia) (Isaac replays)
+    # (fit of 2026-10-15: 1.06-1.45x; re-fit about 1.2-1.4x; arm_wrist_roll in the old arm_6 units);
+    # damping: 0.5 x critical-damping law 2*sqrt(K * link inertia) (Isaac replays), link inertia before 2026-11-27;
+    # with the measured masses the law gives 5-6 % (arm_0-3), 9 % (arm_4-5) and 22 % (arm_6) more at the ready pose,
+    # kept for the trained checkpoints (owner decision)
     "arm_shoulder": ImplicitActuatorCfg(stiffness=1301.66, damping=36.9686, **_ARM_MOTOR_PARAMS["arm_shoulder"]),
     "arm_elbow": ImplicitActuatorCfg(stiffness=688.664, damping=14.591, **_ARM_MOTOR_PARAMS["arm_elbow"]),
     "arm_wrist": ImplicitActuatorCfg(stiffness=652.792, damping=3.1242, **_ARM_MOTOR_PARAMS["arm_wrist"]),
@@ -184,7 +221,8 @@ _ARM_ACTUATORS = {
 
 _ARM_HIGH_PD_ACTUATORS = {
     # stiffness: position-servo gain identified from chirps on the robot (vendor 10640 / 4655 / 2151.3 / 4365.12);
-    # damping: matched to the measured step overshoot in Isaac replays (the real servo has kd ~ 0 and a 15 ms delay)
+    # damping: matched to the measured step overshoot in Isaac replays (the real servo has kd ~ 0 and a 15 ms delay);
+    # arm_wrist_roll in the old arm_6 units (the dance's real-unit gains are in rby1_drive_data)
     "arm_shoulder": ImplicitActuatorCfg(stiffness=20377.9, damping=198.3, **_ARM_MOTOR_PARAMS["arm_shoulder"]),
     "arm_elbow": ImplicitActuatorCfg(stiffness=9079.95, damping=53.7, **_ARM_MOTOR_PARAMS["arm_elbow"]),
     "arm_wrist": ImplicitActuatorCfg(stiffness=4043.89, damping=11.2, **_ARM_MOTOR_PARAMS["arm_wrist"]),
@@ -199,9 +237,15 @@ _ARM_IMPEDANCE_LAW = {
     # D, Coulomb, viscous: matched to the robot's 5 deg impedance steps (overshoot within 1 %p on the right
     # arm, rise 5-17 % faster) by Isaac replays of the recorded commands through the controller's generator
     # (rby1_sysid replay_isaac --mode impedance --profile training, 2026-10-15). Coulomb/viscous start from
-    # the position-mode identification halved; the wrist roll is friction-dominated and was fitted on all three.
+    # the position-mode identification halved; the wrist roll is friction-dominated and was fitted on all three
+    # (its K, D and friction in the old arm_6 units; its effort 20 is the commanded limit, not identified).
     # Effort: the commanded torque limit 70/70/70/40/15/15/20 minus the largest gravity torque over the
     # reach pose bank, which the controller also spends from that limit (the simulation has no gravity).
+    # The gravity is that of the URDF masses before 2026-11-27: the measured masses lower the rule's result by up
+    # to 2.5 N*m (right_arm_1; tools/workspace/gravity_caps.py prints every joint).
+    # This rule contradicts rby1_core_impedance_arm_actuators, which follows the core in clipping the impedance
+    # torque before gravity is added: by that order gravity is not spent from the commanded limit, and these limits
+    # are lower than the robot's law by the gravity torque. Kept for the trained Reach checkpoints (owner decision).
     "0": (1302.0, 90.9, 1.667, 3.464, 44.0, "arm_shoulder"),
     "1": (1302.0, 69.5, 1.667, 3.464, 44.0, "arm_shoulder"),
     "2": (1185.0, 16.9, 1.667, 3.464, 58.0, "arm_shoulder"),
@@ -260,7 +304,8 @@ def rby1_core_impedance_arm_actuators(side: str) -> dict[str, ImplicitActuatorCf
     drives have no stiffness or damping, and the motor model (armature, Coulomb and viscous friction, driver
     torque limit) is the identification of :obj:`_ARM_MOTOR_PARAMS`, not the halved friction of
     :obj:`_ARM_IMPEDANCE_LAW`, which compensated the simplified law of :func:`rby1_impedance_arm_actuators`. The
-    law itself clips its torque to the commanded torque limit, as the core does before adding gravity.
+    law itself clips its torque to the commanded torque limit, as the core does before adding gravity; the effort
+    limits of :obj:`_ARM_IMPEDANCE_LAW` assume instead that gravity is spent from that limit (see there).
 
     Args:
         side: ``"right"`` or ``"left"``.
@@ -420,9 +465,9 @@ RBY1_A_GRIPPER_CFG = replace(
 )
 """Configuration of RB-Y1 Model A v1.2 with RB grippers mounted.
 
-Each gripper adds 0.534 kg at the wrist (links ``ee_*`` and ``ee_finger_*``). The fingers are
-locked at the closed position by fixed joints, as in the robot's own dynamics model, so the
-articulation has the same joints as :obj:`RBY1_A_CFG`. The grippers have no colliders.
+Each gripper adds 0.68 kg at the wrist (``ee_*`` 0.60 kg and two ``ee_finger_*`` of 0.04 kg).
+The fingers are locked at the closed position by fixed joints, as in the robot's own dynamics
+model, so the articulation has the same joints as :obj:`RBY1_A_CFG`. The grippers have no colliders.
 """
 
 RBY1_M_GRIPPER_CFG = replace(
@@ -440,7 +485,7 @@ RBY1_RIGHT_GRIPPER_FINGER_ACTUATOR = ImplicitActuatorCfg(
     joint_effort_limit=30.0,
     joint_velocity_limit=0.05,
 )
-"""Position drive of each actuated right finger [N/m, N*s/m], about critically damped for the 33 g finger.
+"""Position drive of each actuated right finger [N/m, N*s/m], critically damped for the 40 g finger.
 
 The drive is stiff so that a target a few millimetres inside the grasped object saturates it: the effort limit is
 then the grip force of one finger [N], as with a current-limited gripper. The real force is unknown, so tasks
@@ -460,12 +505,21 @@ so the asset must not rest on a ground plane at the height of the wheels. The ar
 profile of the deployment Reach task; the grippers are mounted and locked.
 """
 
-_DANCE_DRIVE_GROUPS = ("torso_lower", "torso_upper", "arm_shoulder", "arm_elbow", "arm_wrist")
-"""Dance actuator groups that take the drive data of :mod:`rby1_lab.assets.rby1_drive_data`.
+_DANCE_BASE_ACTUATORS = {**_TORSO_HEAD_ACTUATORS, **_ARM_HIGH_PD_ACTUATORS}
 
-arm_wrist_roll and head keep the values of :obj:`RBY1_M_PLANAR_CFG` (arm_6: the Model A identification in the old core
-units, effort 44 N*m; head: the vendor profile, effort 70 N*m; both efforts are above the drive's current limit): their
-drive data changes the simulation the shipped dance policies were trained in, so it comes with the next retraining."""
+# a misspelt group would otherwise keep the Model A values without notice; failing here, before the drive tables are
+# read by group, stops every configuration of this module from loading, which only an edit of the drive data or of the
+# groups above can cause
+if not set(rby1_drive_data.DRIVE_GROUPS) <= set(_DANCE_BASE_ACTUATORS):
+    _unknown = sorted(set(rby1_drive_data.DRIVE_GROUPS) - set(_DANCE_BASE_ACTUATORS))
+    raise ValueError(
+        f"rby1_drive_data.DRIVE_GROUPS names groups without a dance actuator {_unknown}: its groups must be those of"
+        " RBY1_M_PLANAR_DANCE_CFG (tests/test_dance_constants.py::test_dance_actuators_are_the_drive_tables)."
+    )
+
+_DANCE_SERVO_GAINS = {"stiffness": rby1_drive_data.SERVO_STIFFNESS, "damping": rby1_drive_data.SERVO_DAMPING}
+"""Drive-data tables of the servo gains that replace those of ``_ARM_HIGH_PD_ACTUATORS`` and ``_TORSO_HEAD_ACTUATORS``
+in the groups they name, by actuator field."""
 
 _DANCE_ACTUATOR_CHANGES = {
     group: dict(
@@ -474,25 +528,46 @@ _DANCE_ACTUATOR_CHANGES = {
         dynamic_friction=rby1_drive_data.COULOMB_FRICTION[group],
         viscous_friction=rby1_drive_data.VISCOUS_FRICTION[group],
         joint_effort_limit=rby1_drive_data.DANCE_EFFORT_LIMIT[group],
+        **{field: table[group] for field, table in _DANCE_SERVO_GAINS.items() if group in table},
     )
-    for group in _DANCE_DRIVE_GROUPS
+    for group in rby1_drive_data.DRIVE_GROUPS
 }
-"""Actuator values of the dance that replace the identification on Model A (2026-10-13/15).
+"""Actuator values of the dance that replace the identification on Model A (2026-10-13/15), per actuator group.
 
 The values and their basis are in :mod:`rby1_lab.assets.rby1_drive_data`: rotor inertia and friction fitted to the
-1x dance records of robot 1.60 where those differ from the Model A identification, and effort limits that are the
-firmware current-limit torque less the controller's gravity compensation (the dance simulates no gravity).
+1x dance records of robot 1.60 where those differ from the Model A identification, arm_6 (rotor inertia, friction and
+servo gains) in the units of the corrected core torque constant, and effort limits that are the firmware
+current-limit torque less the controller's gravity compensation.
 """
 
 _DANCE_ACTUATORS = {
-    name: replace(cfg, **_DANCE_ACTUATOR_CHANGES.get(name, {}))
-    for name, cfg in {**_TORSO_HEAD_ACTUATORS, **_ARM_HIGH_PD_ACTUATORS}.items()
+    name: replace(cfg, **_DANCE_ACTUATOR_CHANGES.get(name, {})) for name, cfg in _DANCE_BASE_ACTUATORS.items()
 }
 
-RBY1_M_PLANAR_DANCE_CFG = replace(RBY1_M_PLANAR_CFG, actuators={**_DANCE_ACTUATORS, **_PLANAR_BASE_ACTUATORS})
-"""Configuration of :obj:`RBY1_M_PLANAR_CFG` with the drive data of :mod:`rby1_lab.assets.rby1_drive_data`, identified
-on the robot's dance records (:data:`_DANCE_ACTUATOR_CHANGES`). Other tasks keep the Model A identification until
-they are checked against it."""
+RBY1_M_PLANAR_DANCE_CFG = replace(
+    RBY1_M_PLANAR_CFG,
+    spawn=replace(
+        RBY1_M_PLANAR_CFG.spawn,
+        # the effort limits leave out the gravity the robot's controller compensates from the same current
+        rigid_props=replace(RBY1_M_PLANAR_CFG.spawn.rigid_props, disable_gravity=True),
+    ),
+    actuators={**_DANCE_ACTUATORS, **_PLANAR_BASE_ACTUATORS},
+)
+"""Configuration of :obj:`RBY1_M_PLANAR_CFG` with the drive data of the dance and gravity off.
+
+Every actuator group of the upper body takes its rotor inertia, friction and effort limit from
+:mod:`rby1_lab.assets.rby1_drive_data` (:data:`_DANCE_ACTUATOR_CHANGES`), whose tables give the basis of each value;
+arm_6 also takes its position-servo gains there, in the units of the corrected core torque constant. The other servo
+gains are those of :obj:`RBY1_M_PLANAR_CFG`.
+
+The effort limits are the torque each drive delivers at its firmware current limit less the gravity share of the
+group's representative joint (``rby1_drive_data.GRAVITY_SHARE``, which also names the joints that carry more), because
+the robot's controller compensates gravity from the same current. They assume gravity off: a simulation that switches
+it on subtracts it twice. For the arms and the head the gears' momentary peak ratings (the URDF efforts 110/54/31 N*m,
+31 for arm_4-6 and the head) are below these limits; the motion checks of ``tools/dance`` report them.
+
+Other tasks keep the Model A identification until they are checked against it.
+"""
 
 RBY1_A_PLANAR_CFG = replace(
     RBY1_A_GRIPPER_CFG,

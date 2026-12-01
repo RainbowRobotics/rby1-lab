@@ -10,10 +10,9 @@ motion checks) and the simulated dance actuators (``rby1_lab.assets.robots.rby1`
 take from the robot's drives and gears. The drive tables are keyed by the dance actuator groups; :data:`DRIVE_GROUPS`
 names the joints of each group.
 
-The dance tools use every group. The simulated dance actuators take arm_wrist_roll and head with the next retraining of
-the dance policy (``rby1._DANCE_DRIVE_GROUPS``): the shipped policies were trained without them, so until then those
-two groups simulate the values of ``RBY1_M_PLANAR_CFG`` (arm_6 in the old core units with effort 44 N*m, head effort
-70 N*m).
+The dance tools and the simulated dance actuators use every group. Dance policies up to v15 (trained 2026-11-19)
+simulated every group with the values of ``RBY1_M_PLANAR_CFG``. From 2026-11-27 until 2026-12-02 the dance actuators
+took these tables for every group except arm_wrist_roll (old core units, effort 44 N*m) and head (effort 70 N*m).
 
 This module uses the standard library only: ``rby1_lab.assets.robots`` imports Isaac Lab, and the tools run without
 it. The deployment runtime (``deploy/``) is installed on the robot's UPC on its own and keeps its own literals;
@@ -163,12 +162,26 @@ DANCE_EFFORT_LIMIT = {
     "arm_wrist_roll": 33.1,
     "head": 38.5,
 }
-"""Effort limit of the simulated dance actuators: the torque a drive has left for motion [N*m] (arm_wrist_roll and
-head: see the module note).
+"""Effort limit of the simulated dance actuators: the torque a drive has left for motion [N*m].
 
 The dance simulates no gravity because the robot's controller compensates it, and that compensation takes its share
 of the same current: the limit is :data:`DRIVE_PEAK_TORQUE` less :data:`GRAVITY_SHARE`, within 1 % (697 - 145 = 552
--> 550). The robot reached its limit on torso_4, arm_0 and arm_3 (robot 1.60, 2026-11-24)."""
+-> 550). The robot reached its limit on torso_4, arm_0 and arm_3 (robot 1.60, 2026-11-24). Switching gravity on in a
+simulation with these limits subtracts it twice."""
+
+SERVO_STIFFNESS = {"arm_wrist_roll": 6866.3}
+"""Position-servo stiffness of the dance actuators where the ``HIGH_PD`` gain of ``rby1.py`` is in other units
+[N*m/rad]; the other groups keep the gains of ``rby1.py``.
+
+arm_wrist_roll: the Model A identification's 13882.5 (old core units) times 0.4946 (see the module note). The servo
+turns position error into current, so a gain identified from the reported torque scales with the torque constant."""
+
+SERVO_DAMPING = {"arm_wrist_roll": 7.52}
+"""Position-servo damping of the dance actuators where the ``HIGH_PD`` value of ``rby1.py`` is in other units
+[N*m*s/rad].
+
+arm_wrist_roll: 15.2 (old core units) times 0.4946. It was matched to the measured step overshoot, a ratio that the
+torque unit does not change, so it scales with the stiffness and the rotor inertia."""
 
 
 def drive_group(joint_name: str) -> str:

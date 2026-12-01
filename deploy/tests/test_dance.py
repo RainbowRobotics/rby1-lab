@@ -16,7 +16,14 @@ from fake_sdk import ControlManagerState, FakeClock, FakeRobot, FakeSdk
 
 from rby1_reach_runtime.dance_contract import load_dance_contract
 from rby1_reach_runtime.dance_io import DanceRobotIO
-from rby1_reach_runtime.dance_session import DanceObservationBuilder, DanceOptions, DanceSafetyConfig, DanceSession
+from rby1_reach_runtime.dance_session import (
+    RUNTIME_BASE_VELOCITY_SOURCE,
+    DanceObservationBuilder,
+    DanceOptions,
+    DanceSafetyConfig,
+    DanceSession,
+    odometry_velocity_body,
+)
 
 DEPLOY_DIR = Path(__file__).resolve().parents[1]
 MOTION = DEPLOY_DIR.parent / "src/rby1_lab/assets/data/motions/test_groove.npz"
@@ -480,3 +487,124 @@ def test_contract_carries_urdf_and_command_velocity_limits(bundle, tmp_path):
 
     with pytest.raises(ContractError, match="exceeds the URDF velocity limits"):
         load_dance_contract(rewritten("too_fast", too_fast))
+
+
+# -- the base velocity the policy observes (task-1): the odometry difference over a decision
+
+BASE_VELOCITY = slice(3 + 88 + 4, 3 + 88 + 4 + 3)
+"""The ``base_velocity`` term in the observation of :func:`policy_bundle`."""
+
+V15_BUNDLE = DEPLOY_DIR / "bundles/dance_upload_63-77_crisp_v15"
+
+
+def recording_rig(bundle, dynamics, tmp_path, monkeypatch, **rig_options):
+    """A rig whose zero-action policy records, per decision, its observation and the odometry and receive time of the
+    snapshot its step read (the loop reads one snapshot per step, right before it decides)."""
+    latest, decisions = {}, []
+
+    def policy(observation):
+        snapshot = latest["snapshot"]
+        decisions.append((observation.copy(), snapshot.odometry.copy(), snapshot.received))
+        return np.zeros(25)
+
+    rig = make_rig(bundle, dynamics, tmp_path, policy=policy, **rig_options)
+    snapshot = rig.io.snapshot
+
+    def recorded_snapshot():
+        latest["snapshot"] = snapshot()
+        return latest["snapshot"]
+
+    monkeypatch.setattr(rig.io, "snapshot", recorded_snapshot)
+    return rig, decisions
+
+
+def test_odometry_velocity_is_the_pose_difference_in_the_newer_base_frame():
+    out = np.full(3, np.nan)
+    # driving straight at 0.4 m/s forward and 0.1 m/s left, heading 0.7 rad
+    yaw, body = 0.7, np.array([0.4, 0.1])
+    rotation = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
+    previous = np.array([1.0, -2.0, yaw])
+    odometry = previous + np.append(0.1 * rotation @ body, 0.0)
+    assert odometry_velocity_body(odometry, previous, 0.1, out) is out
+    np.testing.assert_allclose(out, [0.4, 0.1, 0.0], atol=1e-12)
+    # turning in place across +-pi: the wrapped yaw change
+    odometry_velocity_body(np.array([1.0, -2.0, -3.1]), np.array([1.0, -2.0, 3.1]), 0.1, out)
+    np.testing.assert_allclose(out, [0.0, 0.0, (2.0 * np.pi - 6.2) / 0.1], atol=1e-9)
+
+
+@pytest.mark.parametrize("speed_scale", [1.0, 0.5])
+def test_control_observes_the_odometry_difference_over_a_decision(bundle, dynamics, tmp_path, monkeypatch, speed_scale):
+    controlled, _ = policy_bundle(bundle, tmp_path)
+    rig, decisions = recording_rig(controlled, dynamics, tmp_path, monkeypatch)
+    options = DanceOptions(mode="control", speed_scale=speed_scale, duration=2.0, posture_duration=2.0)
+    result = rig.session.run(options)
+    assert result.outcome == "completed", result.reason
+    assert len(decisions) == 20
+    # decision 0: the robot starts at rest
+    assert np.array_equal(decisions[0][0][BASE_VELOCITY], np.zeros(3))
+    observed, expected = [], []
+    for (observation, odometry, received), (_, previous, previous_received) in zip(
+        decisions[1:], decisions[:-1], strict=True
+    ):
+        # the snapshots of two decision steps, 10 stream steps apart
+        assert received - previous_received == pytest.approx(0.1, abs=0.006)
+        expected.append(odometry_velocity_body(odometry, previous, received - previous_received, np.zeros(3)))
+        observed.append(observation[BASE_VELOCITY])
+    # the velocity in motion time, the clock the policy was trained on
+    np.testing.assert_allclose(observed, np.array(expected) / speed_scale, rtol=0.0, atol=1e-6)
+    # the base drives along its path: the check compares velocities, not zeros
+    assert np.abs(expected).max() > 0.05
+    run = json.loads((result.log_directory / "run.json").read_text())
+    assert run["bundle"]["base_velocity_source"] == "pose_difference"
+
+
+def test_stale_first_odometry_does_not_reach_the_policy(bundle, dynamics, tmp_path, monkeypatch):
+    controlled, _ = policy_bundle(bundle, tmp_path)
+    rig, decisions = recording_rig(controlled, dynamics, tmp_path, monkeypatch)
+    open_stream = rig.io.open_stream
+
+    def open_while_the_odometry_jumps():
+        # the state the stream opened from holds the old pose, the first step's 0.3 m away a few ms later: a
+        # runtime that differences these two states observes 75 m/s at decision 0 in this scenario
+        open_stream()
+        rig.robot.base_pose[0] += 0.3
+        rig.clock.sleep(0.006)
+
+    monkeypatch.setattr(rig.io, "open_stream", open_while_the_odometry_jumps)
+    result = rig.session.run(DanceOptions(mode="control", duration=1.0, posture_duration=2.0))
+    assert result.outcome == "completed", result.reason
+    (first, first_odometry, first_received), (second, second_odometry, second_received) = decisions[:2]
+    assert first_odometry[0] > 0.29
+    assert np.array_equal(first[BASE_VELOCITY], np.zeros(3))
+    # decision 1 differences the snapshots of steps 0 and 10
+    expected = odometry_velocity_body(second_odometry, first_odometry, second_received - first_received, np.zeros(3))
+    np.testing.assert_allclose(second[BASE_VELOCITY], expected, rtol=0.0, atol=1e-6)
+    assert np.abs(second[BASE_VELOCITY]).max() < 1.0
+
+
+@pytest.mark.parametrize("source", ["instantaneous", "wheel_velocity"])
+def test_unknown_base_velocity_source_is_refused_only_in_control(bundle, dynamics, tmp_path, source):
+    controlled, _ = policy_bundle(bundle, tmp_path)
+    raw = json.loads((controlled / "contract.json").read_text())
+    raw["policy"]["observation"]["base_velocity_source"] = source
+    (controlled / "contract.json").write_text(json.dumps(raw))
+    rig = make_rig(controlled, dynamics, tmp_path, policy=lambda observation: np.zeros(25))
+    # the message says what the operator can do instead
+    with pytest.raises(ValueError, match=f"{source}.*not supported by this runtime.*playback.*export again"):
+        rig.session.run(DanceOptions(mode="control", duration=1.0, posture_duration=2.0))
+    # refused before anything was sent or recorded
+    assert rig.robot.commands == [] and rig.session.last_result is None
+    # a run that does not feed the policy does not need the source
+    result = rig.session.run(DanceOptions(mode="dry-run", duration=1.0))
+    assert result.outcome == "completed", result.reason
+    run = json.loads((result.log_directory / "run.json").read_text())
+    assert run["bundle"]["base_velocity_source"] == source
+
+
+@pytest.mark.skipif(not (V15_BUNDLE / "contract.json").is_file(), reason="the v15 bundle is not in deploy/bundles")
+def test_v15_bundle_loads_with_the_pose_difference_source():
+    contract = load_dance_contract(V15_BUNDLE)
+    # exported before the key: it ran on 2026-11-24 with the odometry difference, which the default keeps
+    assert "base_velocity_source" not in contract.raw["policy"]["observation"]
+    assert contract.policy.base_velocity_source == RUNTIME_BASE_VELOCITY_SOURCE == "pose_difference"
+    assert contract.policy.observation_size == 110

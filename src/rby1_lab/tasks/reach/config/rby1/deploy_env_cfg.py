@@ -283,9 +283,10 @@ IMPEDANCE_TORQUE_LIMIT = (70.0, 70.0, 70.0, 40.0, 15.0, 15.0, 20.0)
 Shoulder and elbow keep the URDF effort limits (70, 40) of the rby1-sdk release the robots are assumed to run
 (300a585, not read from the robots); the measured-mass URDF of this repository (rby1-sdk dev 1ac54c7, since
 2026-11-27) rates these gears at 110 and 54 N*m momentary. The URDF wrist limits (10, 8) are not the
-drives' saturation (the roll drive delivers at least 44 N*m) and are too low for the impedance law: the roll's
-Coulomb friction alone is 4 N*m, and a replay of the trained trajectory through the vendor controller held the
-roll at 8 N*m (2026-10-15). 15 and 20 N*m leave room for the motion.
+drives' saturation and are too low for the impedance law. In the old core units of the arm_6 torque constant, which
+report twice the real torque (``rby1.py``), the roll drive delivered at least 44 N*m on steps (21.8 N*m real; its
+4 A current limit gives 33.1 N*m), the roll's Coulomb friction alone is 4 N*m, and a replay of the trained
+trajectory through the vendor controller held the roll at 8 N*m (2026-10-15). 15 and 20 N*m leave room for the motion.
 """
 
 IMPEDANCE_COMMAND_DELAY_RANGE = (0.004, 0.014)

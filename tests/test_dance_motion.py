@@ -5,15 +5,19 @@
 
 """The dance task's motion loader and the retargeting helpers, without a simulator."""
 
+import functools
+import logging
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
 
 from rby1_lab.assets import RBY1_LAB_ASSETS_DIR
-from rby1_lab.tasks.dance.mdp.motion import BASE_DOF_NAMES, DanceMotion
+from rby1_lab.tasks.dance.mdp.motion import BASE_DOF_NAMES, DanceMotion, reference_limit_report
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "dance"))
 
@@ -1092,3 +1096,286 @@ def test_read_motion_reads_any_dof_order_and_names_what_is_missing(tmp_path):
     positions[2, 5] = 0.0
     np.savez(path, fps=50.0, dof_names=np.array(names), dof_positions=positions, metadata="{not json")
     assert read_motion(path)[3] == {}
+
+
+MOTIONS_DIR = RBY1_LAB_ASSETS_DIR / "motions"
+
+
+@functools.cache
+def _task_names() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Joints and keypoints of the registered dance task (RBY1MDanceEnvCfg), the joints in its patterns' order."""
+    from motion_io import JOINT_NAMES
+
+    from isaaclab.utils.string import resolve_matching_names
+
+    from rby1_lab.tasks.dance.config.rby1.dance_env_cfg import RBY1MDanceEnvCfg
+
+    cfg = RBY1MDanceEnvCfg()
+    _, joints = resolve_matching_names(cfg.actions.joints.joint_names, list(JOINT_NAMES), preserve_order=True)
+    return tuple(joints), tuple(cfg.commands.motion.body_names)
+
+
+def _command_limits(names: list[str]) -> tuple[np.ndarray, np.ndarray]:
+    """Velocity and acceleration limits of the task's joint commands, resolved as the action term resolves them."""
+    from isaaclab.utils.string import resolve_matching_names_values
+
+    from rby1_lab.tasks.dance.config.rby1.dance_env_cfg import RBY1MDanceEnvCfg
+
+    joints = RBY1MDanceEnvCfg().actions.joints
+    limits = []
+    for table in (joints.velocity_limit, joints.acceleration_limit):
+        ids, _, values = resolve_matching_names_values(table, names)
+        limits.append(np.array([values[ids.index(i)] for i in range(len(names))]))
+    return limits[0], limits[1]
+
+
+def _soft_limits(names: list[str]) -> tuple[np.ndarray, np.ndarray]:
+    """The range the task clips targets to: the middle 95 % of the ranges the robot enforces (Isaac Lab's rule)."""
+    from motion_io import joint_limits, load_model
+
+    lower, upper, _ = joint_limits(load_model(), names)
+    middle, half = 0.5 * (lower + upper), 0.5 * (upper - lower)
+    return middle - 0.95 * half, middle + 0.95 * half
+
+
+def _task_report(path: Path) -> list[str]:
+    joints, keypoints = _task_names()
+    motion = DanceMotion(path, joints, keypoints, "cpu")
+    lower, upper = _soft_limits(joints)
+    velocity, acceleration = _command_limits(joints)
+    return reference_limit_report(joints, motion.joint_pos.numpy(), motion.dt, lower, upper, velocity, acceleration)
+
+
+@pytest.mark.unit
+def test_reference_report_names_joints_outside_the_range():
+    joint_pos = np.zeros((100, 3))
+    joint_pos[40:60, 1] = 0.53
+    # float32 storage puts a frame at the limit about 1e-7 rad past it: within the position tolerance
+    joint_pos[:, 2] = -0.5 - 5e-7
+    lines = reference_limit_report(["torso_0", "right_arm_1", "head_0"], joint_pos, 0.01, -0.5, 0.5, np.inf, np.inf)
+    assert lines == ["right_arm_1: 0.030 rad outside the range targets are clipped to, for 0.20 s"]
+
+
+@pytest.mark.unit
+def test_reference_report_flags_speed_and_acceleration():
+    dt, t = 0.01, np.arange(200) * 0.01
+    omega = 2.0 * np.pi * 2.0
+    joint_pos = np.stack(
+        (
+            23.7 / omega**2 * np.sin(omega * t),  # 23.7 rad/s^2 against 20
+            1.05 * 2.0 * t,  # 5 % over its speed limit
+            1.005 * 20.0 / omega**2 * np.sin(omega * t),  # 0.5 % over its acceleration limit: inside the tolerance
+            1.005 * 2.0 * t,  # 0.5 % over its speed limit: inside the tolerance
+        ),
+        axis=1,
+    )
+    lines = reference_limit_report(
+        ["torso_2", "right_arm_3", "left_arm_3", "head_0"],
+        joint_pos,
+        dt,
+        -10.0,
+        10.0,
+        [5.0, 2.0, 5.0, 2.0],
+        [20.0, 80.0, 20.0, 80.0],
+    )
+    assert len(lines) == 2
+    assert lines[0].startswith("torso_2: acceleration 23.6") and "1.18 times the commanded 20 rad/s^2" in lines[0]
+    assert lines[1] == "right_arm_3: speed 2.10 rad/s, 1.05 times the commanded 2 rad/s"
+
+
+@pytest.mark.unit
+def test_crisp_v6_report_is_the_three_known_joints():
+    path = MOTIONS_DIR / "upload_63-77_crisp_v6.npz"
+    if not path.exists():
+        pytest.skip(f"{path.name} is not in this checkout")
+    # retargeted 0.05 rad inside the ranges, where the task's 95 % band is narrower (REVIEW.md:551); its rates keep to
+    # the commanded limits but for float32 storage (20.0033 and 80.0014 rad/s^2 against 20 and 80)
+    assert _task_report(path) == [
+        "right_arm_1: 0.029 rad outside the range targets are clipped to, for 0.77 s",
+        "right_arm_3: 0.016 rad outside the range targets are clipped to, for 0.33 s",
+        "left_arm_1: 0.019 rad outside the range targets are clipped to, for 0.46 s",
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["test_groove.npz", "test_groove_stance.npz"])
+def test_shipped_test_motions_report_torso_2(name):
+    # written before the generator kept to the commanded accelerations; kept as they are (tests and goldens use them)
+    lines = _task_report(MOTIONS_DIR / name)
+    assert len(lines) == 1
+    assert lines[0].startswith("torso_2: acceleration 23.56 rad/s^2, 1.18 times the commanded 20")
+
+
+@pytest.mark.unit
+def test_test_motion_generator_respects_the_command_accelerations():
+    from make_test_motion import command_limit_excess, make_motion
+    from motion_io import JOINT_NAMES
+
+    fps = 50.0
+    joint_pos, _ = make_motion(24.0, fps, 120.0, 1.0, 0.8)
+    peak = dict(zip(JOINT_NAMES, np.abs(np.diff(joint_pos, 2, axis=0)).max(axis=0) * fps**2, strict=True))
+    assert max(value for name, value in peak.items() if name.startswith("torso_")) <= 20.0
+    assert max(value for name, value in peak.items() if not name.startswith("torso_")) <= 80.0
+    # 0.12 (1 - cos) at 120 bpm: the frame steps of a cosine of 4 pi rad/s at 50 fps
+    assert peak["torso_2"] == pytest.approx(0.12 * (2.0 - 2.0 * np.cos(4.0 * np.pi / fps)) * fps**2, rel=1e-3)
+    assert command_limit_excess(joint_pos, fps) == []
+    # a faster tempo leaves the limits, and the generator's self-check says where
+    faster, _ = make_motion(24.0, fps, 140.0, 1.0, 0.8)
+    assert any(entry.startswith("torso_2 acceleration") for entry in command_limit_excess(faster, fps))
+
+
+@pytest.mark.unit
+def test_test_motion_generator_warns_and_fails_only_with_strict(tmp_path):
+    import json
+
+    script = Path(__file__).resolve().parents[1] / "tools" / "dance" / "make_test_motion.py"
+    for strict, status in ((False, 0), (True, 1)):
+        output = tmp_path / f"strict_{strict}.npz"
+        command = [sys.executable, str(script), "--output", str(output), "--bpm", "140", "--duration", "6"]
+        result = subprocess.run(
+            [*command, *(["--strict"] if strict else [])], capture_output=True, text=True, timeout=120
+        )
+        # the retargeter's rule: written and warned about either way, status 1 only with --strict
+        assert result.returncode == status, result.stderr[-2000:]
+        assert "warning [command_limits]: torso_2 acceleration 25.61 rad/s^2 > 20" in result.stderr
+        with np.load(output) as data:
+            metadata = json.loads(str(data["metadata"]))
+        assert metadata["generator_revision"] == 2
+        assert "torso_2 acceleration 25.61 rad/s^2 > 20" in metadata["command_limit_excess"]
+    # the shipped test motions predate the revision and its check
+    with np.load(MOTIONS_DIR / "test_groove_stance.npz") as data:
+        assert "generator_revision" not in json.loads(str(data["metadata"]))
+
+
+@pytest.mark.unit
+def test_every_shipped_motion_passes_the_load_checks():
+    joints, keypoints = _task_names()
+    assert "link_head_1" in keypoints and len(joints) == 22
+    paths = sorted(MOTIONS_DIR.glob("*.npz"))
+    assert len(paths) >= 3
+    for path in paths:
+        motion = DanceMotion(path, joints, keypoints, "cpu")
+        assert motion.num_frames >= 2 and motion.fps > 0.0, path.name
+
+
+def _rewritten(source: Path, target: Path, **arrays) -> Path:
+    """A copy of a motion file with some arrays replaced."""
+    with np.load(source) as data:
+        content = {key: data[key] for key in data.files}
+    np.savez(target, **{**content, **arrays})
+    return target
+
+
+@pytest.mark.unit
+def test_motion_with_one_frame_or_nan_is_refused(tmp_path):
+    with np.load(MOTION) as data:
+        positions, velocities, bodies = data["dof_positions"], data["dof_velocities"], data["body_positions"]
+        dof_names = data["dof_names"]
+    nan_positions = positions.copy()
+    nan_positions[7, 3] = np.nan
+    nan_bodies = bodies.copy()
+    nan_bodies[5, 0, 2] = np.inf
+    cases = {
+        "one_frame": (
+            {"dof_positions": positions[:1], "dof_velocities": velocities[:1], "body_positions": bodies[:1]},
+            "'dof_positions' has 1 frame",
+        ),
+        "nan": (
+            {"dof_positions": nan_positions},
+            "'dof_positions' has 1 values that are not finite, the first at frame 7",
+        ),
+        "inf_body": ({"body_positions": nan_bodies}, "'body_positions' has 1 values that are not finite"),
+        "short_velocities": ({"dof_velocities": velocities[:-1]}, "'dof_velocities' has the shape"),
+        "body_frames": ({"body_positions": bodies[:-1]}, "'body_positions' has the shape"),
+        "columns": (
+            {"dof_names": np.array([*dof_names, "extra"])},
+            rf"'dof_positions' has the shape \({len(positions)}, {len(dof_names)}\); its 'dof_names' need",
+        ),
+        "no_rate": ({"fps": np.float32(0.0)}, "'fps' is 0"),
+    }
+    for name, (arrays, message) in cases.items():
+        path = _rewritten(MOTION, tmp_path / f"{name}.npz", **arrays)
+        with pytest.raises(ValueError, match=f"{path.name}.*{message}"):
+            DanceMotion(path, JOINTS, BODIES, "cpu")
+
+
+def _tracking_term(motion: DanceMotion, check: str, clip: torch.Tensor | None = None):
+    """The dance joint action as its start-up check sees it, built without a simulator."""
+    from rby1_lab.tasks.dance.mdp.actions import ReferenceTrackingJointPositionAction
+
+    term = ReferenceTrackingJointPositionAction.__new__(ReferenceTrackingJointPositionAction)
+    term.cfg = SimpleNamespace(reference_check=check, clip=None if clip is None else {".*": (-1.0, 1.0)})
+    term._clip = clip
+    term._num_joints = len(motion.joint_names)
+    term._joint_names = list(motion.joint_names)
+    term._velocity_limit = torch.tensor([10.0])
+    term._acceleration_limit = torch.tensor([20.0, 80.0, 80.0])
+    # two environments: the check takes the tightest range of them
+    term._limits = torch.tensor([[[-3.0, 3.0]] * 3, [[-3.0, 2.5]] * 3])
+    term._command = SimpleNamespace(motion=motion)
+    return term
+
+
+@pytest.mark.unit
+def test_reference_check_warns_refuses_or_stays_quiet_at_start(caplog):
+    from rby1_lab.tasks.dance.config.rby1.dance_env_cfg import RBY1MDanceEnvCfg
+
+    assert RBY1MDanceEnvCfg().actions.joints.reference_check == "warn"
+    motion = DanceMotion(MOTION, ["torso_2", "right_arm_0", "head_1"], BODIES, "cpu")
+    logger = "rby1_lab.tasks.dance.mdp.actions"
+    with caplog.at_level(logging.WARNING, logger=logger):
+        _tracking_term(motion, "warn")._check_reference()
+    [record] = [r for r in caplog.records if r.name == logger]
+    assert "test_groove.npz" in record.getMessage()
+    assert "torso_2: acceleration 23.56 rad/s^2" in record.getMessage() and "right_arm_0" not in record.getMessage()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=logger):
+        _tracking_term(motion, "off")._check_reference()
+    assert not caplog.records
+    with pytest.raises(ValueError, match="test_groove.npz.*torso_2: acceleration"):
+        _tracking_term(motion, "error")._check_reference()
+    with pytest.raises(ValueError, match="'warn', 'error' or 'off'"):
+        _tracking_term(motion, "warning")._check_reference()
+    # a clip narrows the range the targets keep to: right_arm_0's raise to -1.0 rad leaves it
+    clip = torch.tensor([[[-0.5, 0.5]] * 3] * 2)
+    with pytest.raises(ValueError, match="right_arm_0: 0.500 rad outside the range targets are clipped to"):
+        _tracking_term(motion, "error", clip)._check_reference()
+
+
+@pytest.mark.unit
+def test_joint_action_checks_its_reference_when_built(monkeypatch, caplog):
+    from rby1_lab.tasks.dance.config.rby1.dance_env_cfg import RBY1MDanceEnvCfg
+    from rby1_lab.tasks.dance.mdp.actions import ReferenceTrackingJointPositionAction
+    from rby1_lab.tasks.reach.mdp.actions import ReferenceJointPositionAction
+
+    cfg = RBY1MDanceEnvCfg()
+    joints, keypoints = _task_names()
+    lower, upper = _soft_limits(list(joints))
+    velocity, acceleration = _command_limits(list(joints))
+    num_envs = 2
+
+    def simulated_parent_init(self, cfg, env):
+        # what the parent term reads from the simulated robot: the soft limits, the command limits, the start pose
+        self.cfg, self._env = cfg, env
+        self._joint_names, self._num_joints, self._clip = list(joints), len(joints), None
+        self._limits = torch.tensor(np.stack((lower, upper), axis=-1), dtype=torch.float32).repeat(num_envs, 1, 1)
+        self._velocity_limit = torch.tensor(velocity, dtype=torch.float32)
+        self._acceleration_limit = torch.tensor(acceleration, dtype=torch.float32)
+        self._ref_pos = torch.zeros(num_envs, len(joints))
+
+    monkeypatch.setattr(ReferenceJointPositionAction, "__init__", simulated_parent_init)
+    motion = DanceMotion(cfg.commands.motion.motion_file, joints, keypoints, "cpu")
+    command = SimpleNamespace(joint_names=list(joints), motion=motion)
+    env = SimpleNamespace(
+        num_envs=num_envs, device="cpu", command_manager=SimpleNamespace(get_term={"motion": command}.__getitem__)
+    )
+    logger = "rby1_lab.tasks.dance.mdp.actions"
+    # the registered task's default motion: one warning, at construction (the environment's start)
+    with caplog.at_level(logging.WARNING, logger=logger):
+        ReferenceTrackingJointPositionAction(cfg.actions.joints, env)
+    [record] = [r for r in caplog.records if r.name == logger]
+    assert "test_groove_stance.npz" in record.getMessage()
+    assert "torso_2: acceleration 23.56 rad/s^2, 1.18 times the commanded 20 rad/s^2" in record.getMessage()
+    cfg.actions.joints.reference_check = "error"
+    with pytest.raises(ValueError, match="test_groove_stance.npz.*torso_2: acceleration 23.56"):
+        ReferenceTrackingJointPositionAction(cfg.actions.joints, env)

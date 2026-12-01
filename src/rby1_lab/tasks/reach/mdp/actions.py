@@ -15,7 +15,7 @@ import isaaclab.utils.string as string_utils
 from isaaclab.envs.mdp.actions.joint_actions import JointPositionAction
 
 from .core_impedance import ARM_TORQUE_DELAY, CoreImpedanceLaw
-from .reference_generator import TrapezoidalGenerator
+from .reference_generator import TrapezoidalGenerator, stream_tick
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -49,7 +49,9 @@ class ReferenceJointPositionAction(JointPositionAction):
       (:class:`~.reference_generator.TrapezoidalGenerator`), one per
       :attr:`~ReferenceJointPositionActionCfg.synchronization_groups`. The runtime streams a command every
       ``1 / stream_rate`` seconds; each command reaches the controller after a per-episode delay
-      and re-plans the generator from the position and velocity it generated last.
+      and re-plans the generator from the position and velocity it generated last. A command is computed on the
+      first physics step at or after its nominal send time (:func:`~.reference_generator.stream_tick`); the
+      last one sent is :attr:`streamed_target`.
 
     In joint position mode the trajectory is then filtered with a first-order low-pass filter,
 
@@ -109,12 +111,18 @@ class ReferenceJointPositionAction(JointPositionAction):
                 self.num_envs, num_joints, self.device, groups=self._synchronization_groups(num_joints)
             )
             self._generator.reset(slice(None), joint_pos)
+            # the clock is the integer physics step: a float32 sum of steps drifts and sends a command a step late
+            self._step = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
             self._time = torch.zeros(self.num_envs, device=self.device)
+            """Time since the reset at the current physics step [s], ``_step * physics_dt`` (not a running sum)."""
             self._origin = torch.zeros(self.num_envs, device=self.device)
             self._delay = torch.zeros(self.num_envs, device=self.device)
             self._sent = torch.full((self.num_envs,), -1, dtype=torch.long, device=self.device)
+            self._send_now = torch.full((self.num_envs,), -1, dtype=torch.long, device=self.device)
+            """Stream index of the current physics step, for subclasses that compute a command for its send time."""
             self._arrived = torch.full((self.num_envs,), -1, dtype=torch.long, device=self.device)
             self._goals = joint_pos.unsqueeze(1).repeat(1, self._SEND_SLOTS, 1)
+            self._env_index = torch.arange(self.num_envs, device=self.device)
         # gravity-model error and friction-band bias
         self._gravity_error = torch.zeros(self.num_envs, 1, device=self.device)
         self._bias = torch.zeros_like(self._ref_pos)
@@ -167,6 +175,22 @@ class ReferenceJointPositionAction(JointPositionAction):
     def reference_velocity(self) -> torch.Tensor:
         """The velocity of the generated trajectory. Shape is (num_envs, action_dim)."""
         return self._ref_vel
+
+    @property
+    def streamed_target(self) -> torch.Tensor:
+        """The joint position target of the last command streamed to the controller [rad].
+
+        What the runtime sends: the commanded position clipped to the soft limits and to
+        :attr:`~ReferenceJointPositionActionCfg.max_target_lead` around the joints measured at the send. A subclass that
+        computes every command for its own send time streams something else than :attr:`processed_actions`, the
+        target of the decision. The approximate generator has no stream and returns the target it follows now. Shape
+        is (num_envs, action_dim); a new tensor.
+        """
+        if self.cfg.generator != "exact":
+            # without a lead limit the goal is the term's own processed actions
+            return self._lead_limited_goal().clone()
+        # the goals ring keeps every command in flight; before the first send all its slots hold the reset posture
+        return self._goals[self._env_index, self._sent.clamp(min=0) % self._SEND_SLOTS]
 
     @property
     def joint_names(self) -> list[str]:
@@ -276,9 +300,11 @@ class ReferenceJointPositionAction(JointPositionAction):
             self._alpha[env_ids] = omega / (1.0 + omega)
         if self.cfg.generator == "exact":
             self._generator.reset(env_ids, joint_pos)
+            self._step[env_ids] = 0
             self._time[env_ids] = 0.0
             self._origin[env_ids] = 0.0
             self._sent[env_ids] = -1
+            self._send_now[env_ids] = -1
             self._arrived[env_ids] = -1
             self._goals[env_ids] = joint_pos.unsqueeze(1)
             if self.cfg.command_delay_range is not None:
@@ -360,7 +386,8 @@ class ReferenceJointPositionAction(JointPositionAction):
         rate = cfg.stream_rate
         now = self._time
         # the runtime sends a command every stream period with the target it computed then
-        send = torch.floor(now * rate + 1e-6).long()
+        send = stream_tick(self._step, self._dt, rate)
+        self._send_now[:] = send
         sending = send > self._sent
         if bool(sending.any()):
             ids = sending.nonzero(as_tuple=False).squeeze(-1)
@@ -368,7 +395,7 @@ class ReferenceJointPositionAction(JointPositionAction):
             self._goals[ids, slots] = self._lead_limited_goal()[ids]
             self._sent[ids] = send[ids]
         # a command re-plans the generator when it reaches the controller
-        arrive = torch.floor((now - self._delay) * rate + 1e-6).long()
+        arrive = stream_tick(self._step, self._dt, rate, self._delay)
         arriving = (arrive > self._arrived) & (arrive >= 0)
         if bool(arriving.any()):
             ids = arriving.nonzero(as_tuple=False).squeeze(-1)
@@ -389,7 +416,8 @@ class ReferenceJointPositionAction(JointPositionAction):
             self._filtered[:] = position
         else:
             self._filtered += self._alpha * (position - self._filtered)
-        self._time += self._dt
+        self._step += 1
+        self._time.copy_(self._step.double() * self._dt)
 
     def _filter_gain(self, cutoff_frequency: float) -> float:
         omega = 2.0 * math.pi * cutoff_frequency * self._dt

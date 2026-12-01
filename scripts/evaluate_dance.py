@@ -7,8 +7,9 @@
 
 Every environment starts at the beginning of the motion, seeded and without joint noise or observation
 corruption, and runs the decisions the runtime takes for the motion (:mod:`rby1_lab.tasks.dance.rollout`).
-The odometry drift the ``base_pose_error`` observation adds itself is no corruption and stays on, as in
-training (``observation_drift_std_m`` in the report).
+The odometry noise of the ``base_pose_error`` observation is part of that corruption, so the policy observes
+without noise; only a ``drift_std`` override of the term would add some (``observation_drift_std_m`` in the
+report, 0 without it).
 The motion's end is no termination here, so every episode that ends is a failure; the report lists each
 with its time and the termination terms that fired. The figures are what decides whether a motion may go
 on the robot: joint and keypoint tracking error and base pose error against the reference at the time of
@@ -98,6 +99,7 @@ from isaaclab_tasks.utils import resolve_task_config  # noqa: E402
 
 import rby1_lab.tasks  # noqa: F401, E402
 from rby1_lab.tasks.dance.mdp.capsules import DEFAULT_URDF  # noqa: E402
+from rby1_lab.tasks.dance.mdp.noise_cfg import odometry_position_noise_std  # noqa: E402
 from rby1_lab.tasks.dance.mdp.rewards import capsule_distances, capsule_pair_names  # noqa: E402
 from rby1_lab.tasks.dance.mdp.support_reaction import support_edge_distances, support_zmp_windows  # noqa: E402
 from rby1_lab.tasks.dance.rollout import (  # noqa: E402
@@ -310,7 +312,10 @@ def main() -> None:
                 "Not comparable with reports without report_version: tracking is now measured against the reference"
                 " at the time of the measured state (before: one decision later), the whole motion runs"
                 f" ({num_steps} decisions), the run is seeded and the extrema are sampled every physics step. The"
-                " odometry drift of the base_pose_error observation stays on (observation_drift_std_m)."
+                " 1 cm odometry noise of base_pose_error is observation corruption now and off;"
+                " observation_drift_std_m is what a drift_std override of the term still adds (0 without one)."
+                " Reports made before the odometry noise became corruption show observation_drift_std_m 0.01 and had"
+                " the noise in the observation."
             ),
             "seed": seed,
             "ended_early_reason": [ended_terms[i] for i in ended_early.nonzero().squeeze(-1).tolist()],
@@ -336,7 +341,7 @@ def main() -> None:
                 " less its gravity share (rby1_drive_data.DANCE_EFFORT_LIMIT), this saturation is the simulation's only"
                 " sign of that limit."
             ),
-            "observation_drift_std_m": env_cfg.observations.policy.base_pose_error.params.get("drift_std", 0.0),
+            "observation_drift_std_m": odometry_position_noise_std(env_cfg.observations.policy),
             "checkpoint_sha256": training["checkpoint_sha256"] if training else None,
             "motion_sha256": file_sha256(command.motion.path),
             "assets": assets,

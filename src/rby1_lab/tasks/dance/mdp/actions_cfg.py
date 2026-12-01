@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import MISSING
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from isaaclab.managers import ActionTermCfg
 from isaaclab.utils import configclass
@@ -36,6 +36,26 @@ class ReferenceTrackingJointPositionActionCfg(ReferenceJointPositionActionCfg):
     ahead of the current motion time plus the policy's correction, interpolated from the previous decision's to this
     one's. Needs the exact generator. Matches ``run_dance.py`` with a bundle whose ``target_interpolation`` is
     ``smooth``; holding targets for a decision steps them at the decision rate, which shakes the real arms."""
+
+    reference_check: Literal["warn", "error", "off"] = "warn"
+    """What to do at start when the reference motion asks for more than the joint commands allow.
+
+    The motion is compared with the range the targets are clipped to (the soft joint limits), the velocity limit and
+    the acceleration limit (:func:`~.motion.reference_limit_report`): ``"warn"`` logs what it finds, ``"error"``
+    refuses to start, ``"off"`` skips the check. Nothing is clipped: the tracking terms keep comparing the robot with
+    the reference as it is, so a reference beyond the limits rewards a motion the robot cannot make."""
+
+    start_moving: bool = False
+    """Start the controller's reference generator with the joints' measured velocity at a reset.
+
+    An episode may start on a moving reference (``reset_to_reference`` writes the reference's joint velocities). When
+    False the generator holds still at the measured positions, as on a robot that starts at rest, and the joint drives
+    brake the moving joints until the first command re-plans from rest. When True the generator coasts at the measured
+    velocity for one decision, from where the joints are plus the reference filter's lag, so that the first command,
+    which arrives after the command delay (0-19 ms in the dance task), re-plans from that motion, as
+    :class:`Se2VelocityAction` continues the base's velocity. A measured velocity above ``velocity_limit`` coasts at
+    the limit. A joint whose coast would start or end outside the soft joint limits is held. A joint at rest starts as
+    when False."""
 
 
 @configclass

@@ -3,8 +3,14 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""The zero-moment point of the dance task's balance penalty."""
+"""The zero-moment point of the dance task's balance penalty and the wrench history it reads."""
 
+import importlib.util
+import sys
+import types
+from types import SimpleNamespace
+
+import numpy as np
 import pytest
 import torch
 
@@ -210,3 +216,88 @@ def test_step_history_windows_are_those_of_the_samples_in_time_order():
     for sample in samples:
         history.write(sample)
     torch.testing.assert_close(sliding_means(history.ordered, 2), sliding_means(samples[2:].transpose(0, 1), 2))
+
+
+class _RingBeforeStepHistory:
+    """The sensor's wrench history as it was before it held a :class:`StepHistory` (``support_reaction_sensor.py`` at
+    a9b48d1), kept to show that the windows did not change."""
+
+    def __init__(self, num_envs: int, history_steps: int):
+        self._window = torch.zeros(num_envs, history_steps, 6)
+        self._cursor = 0
+
+    @property
+    def history(self) -> torch.Tensor:
+        return torch.roll(self._window, -self._cursor, dims=1)
+
+    def reset(self, env_ids=None) -> None:
+        self._window[slice(None) if env_ids is None else env_ids] = 0.0
+
+    def update(self, force: torch.Tensor, torque: torch.Tensor) -> None:
+        self._window[:, self._cursor, :3] = force
+        self._window[:, self._cursor, 3:] = torque
+        self._cursor = (self._cursor + 1) % self._window.shape[1]
+
+
+@pytest.fixture
+def support_reaction_sensor_class(monkeypatch):
+    """:class:`SupportReactionSensor` on a stand-in for Isaac Lab's PhysX joint wrench sensor, which needs Kit."""
+    from rby1_lab.tasks.dance.mdp import support_reaction
+
+    base_name = "isaaclab_physx.sensors.joint_wrench.joint_wrench_sensor"
+
+    class JointWrenchSensor:
+        def __init__(self, cfg):
+            self.cfg = cfg
+
+        def _initialize_impl(self) -> None:
+            pass
+
+        def reset(self, env_ids=None, env_mask=None) -> None:
+            pass
+
+        def update(self, dt: float, force_recompute: bool = False) -> None:
+            pass
+
+    monkeypatch.setitem(sys.modules, base_name, types.SimpleNamespace(JointWrenchSensor=JointWrenchSensor))
+    # loaded under its own name but outside sys.modules: the stand-in base must not outlive this test
+    path = support_reaction.__file__.replace("support_reaction.py", "support_reaction_sensor.py")
+    spec = importlib.util.spec_from_file_location("rby1_lab.tasks.dance.mdp.support_reaction_sensor", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.SupportReactionSensor
+
+
+@pytest.mark.unit
+def test_sensor_windows_are_those_of_its_former_ring_buffer(support_reaction_sensor_class):
+    import warp as wp
+
+    from rby1_lab.tasks.dance.mdp.support_reaction import SupportReactionSensorCfg
+
+    num_envs, bodies, base = 3, 4, 2
+    cfg = SupportReactionSensorCfg(prim_path="/World/envs/env_.*/Robot", history_steps=7, window_steps=3)
+    sensor = support_reaction_sensor_class(cfg)
+    sensor.body_names = ["base_root", "base_dummy_x", "base", "link_torso_0"]
+    sensor._num_envs, sensor._device = num_envs, "cpu"
+    sensor._initialize_impl()
+    former = _RingBeforeStepHistory(num_envs, cfg.history_steps)
+    generator = torch.Generator().manual_seed(0)
+    # resets of one environment by a list, by a tensor, by a warp mask and of all of them, between random wrenches
+    resets = {5: [1], 11: torch.tensor([0, 2]), 16: np.array([False, True, True]), 23: None}
+    for step in range(30):
+        force = torch.randn(num_envs, bodies, 3, generator=generator)
+        torque = torch.randn(num_envs, bodies, 3, generator=generator)
+        sensor._data = SimpleNamespace(force=SimpleNamespace(torch=force), torque=SimpleNamespace(torch=torque))
+        sensor.update(0.004)
+        former.update(force[:, base], torque[:, base])
+        if step in resets:
+            ids = resets[step]
+            if isinstance(ids, np.ndarray):
+                sensor.reset(env_mask=wp.array(ids, dtype=wp.bool, device="cpu"))
+                former.reset(torch.from_numpy(ids).nonzero().squeeze(-1))
+            else:
+                sensor.reset(ids)
+                former.reset(ids)
+        assert torch.equal(sensor.history, former.history), step
+        assert torch.equal(sensor.window_means, sliding_means(former.history, cfg.window_steps)), step
+    assert sensor.history.shape == (num_envs, cfg.history_steps, 6)

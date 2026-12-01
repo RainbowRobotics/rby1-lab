@@ -45,7 +45,13 @@ from ... import mdp
 ##
 
 MOTION_FILE = RBY1_LAB_ASSETS_DIR / "motions" / "test_groove_stance.npz"
-"""Reference motion. A synthetic test motion around the dance stance until the retargeted choreography exists."""
+"""Default reference motion: a synthetic test motion around the dance stance (``tools/dance/make_test_motion.py``),
+kept as the default until the v16 reference motion (owner decision). Choreographies are trained with
+``env.commands.motion.motion_file=<npz>``, e.g. ``upload_63-77_crisp_v6.npz`` in the same motions folder; evaluation
+and export take the run's motion. At start the joint action compares the motion with its command limits
+(``reference_check``): this file asks torso_2 for 23.6 rad/s^2 against the commanded 20. It stays as it is (owner
+decision: not regenerated; tests and the test_groove_stance playback bundle use it); its generator now keeps to the
+limits."""
 
 JOINT_NAMES = ["torso_[0-5]", "right_arm_[0-6]", "left_arm_[0-6]", "head_[0-1]"]
 """Upper-body joints commanded through the joint position stream (articulation order).
@@ -108,10 +114,13 @@ BASE_ACTION_SCALE = (0.3, 0.3, 0.5)
 """Correction of the SE(2) velocity for a unit action [m/s, m/s, rad/s]."""
 
 BASE_VELOCITY_LIMIT = (1.5, 1.5, 6.0)
+"""Velocity limit of the SE(2) command [m/s, m/s, rad/s]. To be confirmed on the robot."""
+
 BASE_ACCELERATION_LIMIT = (4.0, 4.0, 12.0)
+"""Acceleration limit sent with every SE(2) command [m/s^2, m/s^2, rad/s^2]. To be confirmed on the robot."""
+
 WHEEL_SPEED_LIMIT = 180.0 * 2.0 * math.pi / 60.0
 """Wheel speed limit [rad/s]: 180 rpm. The SE(2) command is scaled as a whole to keep every mecanum wheel below it."""
-"""SE(2) command limits [m/s, m/s, rad/s] and [m/s^2, m/s^2, rad/s^2]. To be confirmed on the robot."""
 
 SUPPORT_POLYGON = ((0.243, -0.245), (0.243, 0.245), (-0.247, 0.0))
 """Support polygon of Model M in the base frame [m], counterclockwise: the two front wheel contacts and the
@@ -193,6 +202,9 @@ class ActionsCfg:
         stream_rate=STREAM_RATE,
         command_delay_range=COMMAND_DELAY_RANGE,
         smooth_targets=True,
+        # episodes start at a random time of the moving reference: without it every start brakes the joints, a
+        # transient the robot, which starts at rest at t = 0, never has
+        start_moving=True,
     )
     base = mdp.Se2VelocityActionCfg(
         asset_name="robot",
@@ -212,13 +224,19 @@ class ObservationsCfg:
     class PolicyCfg(ObsGroup):
         phase = ObsTerm(func=mdp.motion_phase, params={"command_name": "motion"})
         reference_joints = ObsTerm(func=mdp.reference_joint_window, params={"command_name": "motion"})
+        # the 1 cm odometry noise is the term's noise, so that the critic and the deterministic scripts observe
+        # without it; drift_std stays (at 0) so that overrides of it keep working
         base_pose_error = ObsTerm(
             func=mdp.reference_base_pose_error,
-            params={"command_name": "motion", "drift_std": 0.01},
-            noise=Unoise(n_min=-0.01, n_max=0.01),
+            params={"command_name": "motion", "drift_std": 0.0},
+            noise=mdp.OdometryErrorNoiseCfg(),
         )
+        # what the runtime computes from the odometry; "instantaneous" reproduces the input v15 was trained on. The
+        # critic inherits it like every term here: it observes the policy's input without the noise
         base_velocity = ObsTerm(
-            func=mdp.base_velocity_body, params={"command_name": "motion"}, noise=Unoise(n_min=-0.03, n_max=0.03)
+            func=mdp.base_velocity_body,
+            params={"command_name": "motion", "source": "pose_difference"},
+            noise=Unoise(n_min=-0.03, n_max=0.03),
         )
         reference_base_velocity = ObsTerm(func=mdp.reference_base_velocity_window, params={"command_name": "motion"})
         # no last action: the policy sees no joint state, so the term only closes a loop through the network

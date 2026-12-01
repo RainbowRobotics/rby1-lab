@@ -29,7 +29,7 @@ import yaml
 from rby1_lab.assets import RBY1_LAB_ASSETS_DIR
 from rby1_lab.tasks.dance import rollout
 from rby1_lab.tasks.dance.mdp.commands import MotionPhaseCommand
-from rby1_lab.tasks.dance.mdp.motion import DanceMotion
+from rby1_lab.tasks.dance.mdp.motion import DanceMotion, pose_difference_velocity_body
 from rby1_lab.tasks.dance.rollout import (
     DANCE_CONTROL_KEYS,
     DANCE_PLANT_KEYS,
@@ -180,7 +180,7 @@ def test_rollout_cfg_is_seeded_noise_free_and_runs_to_the_end():
     assert env_cfg.observations.policy.enable_corruption is False
     assert env_cfg.episode_length_s >= 1.0e4
     assert env_cfg.terminations.motion_finished is None
-    # a noise the observation term adds itself is the task's to move into its noise model (plan S9, task-4)
+    # the odometry noise is the term's noise model, which the corruption switch removes; the parameters stay
     assert env_cfg.observations.policy.base_pose_error.params == observation_params
 
     env_cfg, agent_cfg = _dance_cfgs()
@@ -652,7 +652,8 @@ def test_evaluate_runs_the_whole_motion_at_the_physics_rate(run_script, tmp_path
     assert set(report["peak_applied_effort_over_sim_limit"].values()) == {0.5}
     assert set(report["peak_computed_effort_over_sim_limit"].values()) == {0.6}
     assert set(report["applied_effort_at_sim_limit_s"].values()) == {0.0}
-    assert report["observation_drift_std_m"] == 0.01
+    # the odometry noise is corruption, which the evaluation switches off
+    assert report["observation_drift_std_m"] == 0.0
 
 
 @pytest.mark.unit
@@ -1100,10 +1101,24 @@ def test_v15_needs_no_allowance_and_brings_its_motion(capsys):
     env_cfg, agent_cfg = resolve_task_config(TASK, "rsl_rl_cfg_entry_point", play_mode=True, overrides=[])
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
     training = require_training_config(V15_CHECKPOINT, env_cfg, agent_cfg)
-    assert training["config_differences"] == [] and training["observation_differences"] == []
-    # the plant it was not trained on (the 2026-11-27 drive data): actuator settings only
+    assert training["config_differences"] == []
+    # v15 drew its 1 cm odometry noise through drift_std; the task's noise model has it now (reported, not refused)
+    # and v15 observed the instantaneous base velocity, which its run did not name (reported, not refused)
+    assert [d["key"] for d in training["observation_differences"]] == [
+        "observations.policy.base_pose_error.params.drift_std",
+        "observations.policy.base_pose_error.noise.func",
+        "observations.policy.base_pose_error.noise.position_std",
+        "observations.policy.base_velocity.params.source",
+    ]
+    source = next(d for d in training["observation_differences"] if d["key"].endswith("base_velocity.params.source"))
+    assert (source["trained"], source["now"]) == ("not recorded", "pose_difference")
+    # the plant it was not trained on: actuator settings (drive data of 2026-11-27, arm_6 in real units of 2026-12-01)
+    # and the episode start that keeps the joints moving (2026-12-02)
     assert training["plant_differences"]
-    assert all(d["key"].startswith("scene.robot.actuators.") for d in training["plant_differences"])
+    assert all(
+        d["key"].startswith("scene.robot.actuators.") or d["key"] == "actions.joints.start_moving"
+        for d in training["plant_differences"]
+    )
     assert training["motion"] == "src/rby1_lab/assets/data/motions/upload_63-77_crisp_v6.npz"
     assert training["motion_source"] == "run"
     # the same file as deploy/bundles/dance_upload_63-77_crisp_v15/motion.npz
@@ -1192,6 +1207,120 @@ def test_export_refuses_a_task_the_runtime_cannot_run(
     with pytest.raises(RuntimeError, match=message):
         run_script("export_dance_policy", "--checkpoint", str(checkpoint), "--output", str(tmp_path / "bundle"))
     assert not (tmp_path / "bundle").exists()
+
+
+# -- the base velocity the export checks: the runtime's (task-1)
+
+
+class _SimulationStarted(Exception):
+    """Raised in place of the simulation, once the exporter has prepared its configuration."""
+
+
+@pytest.fixture
+def export_script(run_script, monkeypatch):
+    """The exporter's module, loaded as :func:`run_script` loads it, without running ``main``."""
+    monkeypatch.setattr(sys, "argv", ["export_dance_policy.py", "--checkpoint", "model.pt"])
+    # the exporter puts deploy/ on the path when it is loaded
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    spec = importlib.util.spec_from_file_location("_script_export_helpers", SCRIPTS_DIR / "export_dance_policy.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.unit
+def test_export_rebuilds_the_base_velocity_by_the_runtime_rule(export_script):
+    motion = DanceMotion(DANCE_MOTION, DANCE_JOINTS, BODIES, "cpu")
+    poses = motion.sample(motion.base_pose, torch.arange(0.0, 5.0, STEP_DT)).double()
+    rebuilt = export_script.runtime_base_velocities(poses.numpy(), STEP_DT)
+    # the robot starts at rest; after a start at rest the simulation's first observation is zero too
+    assert np.array_equal(rebuilt[0], np.zeros(3))
+    # then the term the task trains on: the pose difference over a decision
+    expected = pose_difference_velocity_body(poses[1:], poses[:-1], STEP_DT).numpy()
+    np.testing.assert_allclose(rebuilt[1:], expected, rtol=0.0, atol=1e-9)
+    assert np.abs(expected).max() > 0.1
+
+
+@pytest.mark.unit
+def test_export_parity_names_the_observation_term(export_script):
+    terms, sizes = ("phase", "base_velocity", "actions"), (3, 3, 25)
+    observed = np.random.default_rng(0).normal(size=(10, 31)).astype(np.float32)
+    built = observed.copy()
+    built[4, 3:6] += 2e-3
+    errors = export_script.observation_term_errors(built, observed, terms, sizes)
+    assert errors["phase"] == errors["actions"] == 0.0
+    assert errors["base_velocity"] == pytest.approx(2e-3, rel=1e-3)
+    with pytest.raises(RuntimeError, match=r"observation terms base_velocity 0\.002"):
+        export_script.require_observation_term_parity(errors)
+    built[4, 3:6] = observed[4, 3:6] + 5e-4
+    built[7, 0] = np.nan
+    errors = export_script.observation_term_errors(built, observed, terms, sizes)
+    with pytest.raises(RuntimeError, match=r"observation terms phase nan"):
+        export_script.require_observation_term_parity(errors)
+    built[7, 0] = observed[7, 0]
+    export_script.require_observation_term_parity(export_script.observation_term_errors(built, observed, terms, sizes))
+
+
+@pytest.mark.unit
+def test_export_names_the_base_velocity_the_policy_is_fed(export_script, tmp_path, task_tree, capsys):
+    """The contract's source (what the runtime must feed) and the training block's (what the checkpoint saw)."""
+    env_cfg, _ = _dance_cfgs()
+    trained_now = _write_run(tmp_path / "now", task_tree)
+    assert export_script.base_velocity_sources(env_cfg, trained_now) == ("pose_difference", "pose_difference")
+    assert "warning" not in capsys.readouterr().out
+    # a run from before the parameter (v15) observed the simulator's velocity and runs on the pose difference, as
+    # its bundle without the key does: the re-export keeps running in control and keeps the trained source
+    before = copy.deepcopy(task_tree)
+    del before["observations"]["policy"]["base_velocity"]["params"]["source"]
+    trained_before = _write_run(tmp_path / "before", before)
+    assert export_script.base_velocity_sources(env_cfg, trained_before) == ("pose_difference", "instantaneous")
+    assert "trained on 'instantaneous' (training.base_velocity_source)" in capsys.readouterr().out
+    # a run that names another source gets it: the runtime refuses control with that bundle
+    named = copy.deepcopy(task_tree)
+    named["observations"]["policy"]["base_velocity"]["params"]["source"] = "instantaneous"
+    trained_named = _write_run(tmp_path / "named", named)
+    assert export_script.base_velocity_sources(env_cfg, trained_named) == ("instantaneous", "instantaneous")
+    assert "refuses control with this bundle" in capsys.readouterr().out
+    # a checkpoint without its run: the task's
+    alone = tmp_path / "alone" / "model_9.pt"
+    alone.parent.mkdir()
+    alone.write_bytes(b"weights")
+    assert export_script.base_velocity_sources(env_cfg, alone) == ("pose_difference", None)
+    assert "no run configuration names the base velocity" in capsys.readouterr().out
+    if V15_CHECKPOINT.is_file():
+        # its re-export keeps working on the robot and records what it was trained on
+        assert export_script.base_velocity_sources(env_cfg, V15_CHECKPOINT) == ("pose_difference", "instantaneous")
+
+
+@pytest.mark.unit
+def test_export_starts_at_rest_and_refuses_a_task_that_observes_another_base_velocity(
+    run_script, monkeypatch, tmp_path
+):
+    from isaaclab.utils.dict import class_to_dict
+
+    import isaaclab_tasks.utils as task_utils
+
+    env_cfg, agent_cfg = _dance_cfgs()
+    monkeypatch.setattr(task_utils, "resolve_task_config", lambda task, entry_point, **kwargs: (env_cfg, agent_cfg))
+    checkpoint = _write_run(tmp_path / "run", {**class_to_dict(env_cfg), "agent": class_to_dict(agent_cfg)})
+    started = []
+
+    def launch(cfg, args):
+        started.append(cfg)
+        raise _SimulationStarted
+
+    monkeypatch.setattr(sys.modules["isaaclab.app"], "launch_simulation", launch)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    argv = ("--checkpoint", str(checkpoint), "--output", str(tmp_path / "bundle"))
+    with pytest.raises(_SimulationStarted):
+        run_script("export_dance_policy", *argv)
+    assert started[0].events.reset_to_reference.params["joint_velocity_scale_range"] == (0.0, 0.0)
+    assert started[0].observations.policy.base_velocity.params["source"] == "pose_difference"
+
+    env_cfg.observations.policy.base_velocity.params["source"] = "instantaneous"
+    with pytest.raises(RuntimeError, match=r"env\.observations\.policy\.base_velocity\.params\.source=instantaneous"):
+        run_script("export_dance_policy", *argv)
+    assert len(started) == 1
 
 
 # -- provenance (scripts-6)

@@ -47,7 +47,22 @@ ACTUATOR_FUNCTION_CALLS: dict[str, Callable[[], dict[str, ActuatorBaseCfg] | Act
 SINGLE_ACTUATOR_GROUP = "actuator"
 """Group name under which an exported stand-alone actuator config is recorded."""
 
-EXPECTED_CHANGES: dict[str, dict[str, dict[str, object]]] = {}
+EXPECTED_CHANGES: dict[str, dict[str, dict[str, object]]] = {
+    # S9 (user decision 2026-12-01): the dance takes the drive data of arm_6, in the units of the corrected core
+    # torque constant, and of the head; Reach, Gear and the other configurations keep their values
+    "RBY1_M_PLANAR_DANCE_CFG": {
+        "arm_wrist_roll": {
+            "armature": 0.150,
+            "friction": 1.99,
+            "dynamic_friction": 1.99,
+            "viscous_friction": 1.55,
+            "stiffness": 6866.3,
+            "damping": 7.52,
+            "joint_effort_limit": 33.1,
+        },
+        "head": {"joint_effort_limit": 38.5},
+    },
+}
 """Intended differences from the snapshot: source -> actuator group -> field -> new value.
 
 A step that changes a simulated actuator on purpose lists every changed field here, in the types the

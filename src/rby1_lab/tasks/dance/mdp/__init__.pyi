@@ -14,8 +14,10 @@ from .commands_cfg import MotionPhaseCommandCfg as MotionPhaseCommandCfg
 from .events import reset_to_reference as reset_to_reference
 from .motion import BASE_DOF_NAMES as BASE_DOF_NAMES
 from .motion import DanceMotion as DanceMotion
+from .noise_cfg import OdometryErrorNoiseCfg as OdometryErrorNoiseCfg
 from .observations import base_velocity_body as base_velocity_body
 from .observations import motion_phase as motion_phase
+from .observations import odometry_error_noise as odometry_error_noise
 from .observations import reference_base_pose_error as reference_base_pose_error
 from .observations import reference_base_velocity_window as reference_base_velocity_window
 from .observations import reference_joint_window as reference_joint_window

@@ -47,9 +47,12 @@ LEGACY_COMMAND_VELOCITY_FRACTION = 0.9
 """Bundles without ``control.urdf_velocity_limit`` (before 2026-11-19) commanded this fraction of the URDF limits."""
 
 BASE_VELOCITY_SOURCES = ("pose_difference", "instantaneous")
-"""How training measured the ``base_velocity`` observation term (``policy.observation.base_velocity_source``): the
-base pose difference over one decision, which a bundle without the key means and the runtime computes, or the
-simulator's instantaneous velocity. The loader carries the value without judging it: only a control run feeds the
+"""The base velocity a bundle's policy observes (``policy.observation.base_velocity_source``): the base pose
+difference over one decision, which the runtime computes and a bundle without the key means, or the simulator's
+instantaneous velocity. A policy trained on one of them names it. Policies trained before the key existed (v15 and
+older) observed the instantaneous velocity and run on the pose difference, as v15 did on the robot on 2026-11-24:
+their bundles leave the key out or, re-exported, name ``pose_difference`` and keep the trained source in
+``training.base_velocity_source``. The loader carries the value without judging it: only a control run feeds the
 term to the policy, so a bundle with another source still plays back."""
 
 RATE_RATIO_TOLERANCE = 1e-6
