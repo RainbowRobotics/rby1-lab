@@ -280,7 +280,9 @@ IMPEDANCE_DAMPING_RATIO = 1.0
 IMPEDANCE_TORQUE_LIMIT = (70.0, 70.0, 70.0, 40.0, 15.0, 15.0, 20.0)
 """Torque limit the runtime sends with every impedance command [N*m].
 
-Shoulder and elbow keep the rby1-sdk URDF effort limits (70, 40). The URDF wrist limits (10, 8) are not the
+Shoulder and elbow keep the URDF effort limits (70, 40) of the rby1-sdk release the robots are assumed to run
+(300a585, not read from the robots); the measured-mass URDF of this repository (rby1-sdk dev 1ac54c7, since
+2026-11-27) rates these gears at 110 and 54 N*m momentary. The URDF wrist limits (10, 8) are not the
 drives' saturation (the roll drive delivers at least 44 N*m) and are too low for the impedance law: the roll's
 Coulomb friction alone is 4 N*m, and a replay of the trained trajectory through the vendor controller held the
 roll at 8 N*m (2026-10-15). 15 and 20 N*m leave room for the motion.

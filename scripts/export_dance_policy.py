@@ -11,10 +11,15 @@ the exported network reproduces the rsl_rl actions of the trace and that the run
 builder reproduces the simulation's observations from the robot state the runtime has (joint
 targets, odometry and its finite-difference velocity are replaced by the simulation's base state).
 
+Name the motion the checkpoint was trained on with ``env.commands.motion.motion_file=<absolute path of the npz>``:
+without it the bundle gets the task's default, the synthetic ``test_groove_stance.npz``, and the parity checks
+still pass. The contract's ``motion.source`` names the file that was used.
+
 .. code-block:: bash
 
     uv run --extra isaacsim python scripts/export_dance_policy.py \
-        --checkpoint logs/rsl_rl/dance_rby1_m/<run>/model_799.pt
+        --checkpoint logs/rsl_rl/dance_rby1_m/<run>/model_799.pt \
+        env.commands.motion.motion_file=<absolute path of the npz>
 """
 
 import argparse

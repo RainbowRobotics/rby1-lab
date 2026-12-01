@@ -33,9 +33,17 @@ CONTROLLER_MODES = ("position", "impedance")
 """Robot controllers a bundle can be trained for."""
 
 ARM_TORQUE_LIMITS = (136.5, 136.5, 136.5, 78.0, 44.0, 44.0, 44.0)
-"""Largest impedance torque limits accepted per arm joint 0..6 [N*m]: the drive saturation measured on the robot
-(shoulder 136.5, elbow 78, wrist roll at least 44, the wrist taken as the roll; 2026-10-14). The rby1-sdk URDF
-effort limits (70/40/10/8) are below it."""
+"""Largest impedance torque limits a bundle may ask for per arm joint 0..6 [N*m]: the drive saturation measured on the
+robot on 2026-10-14 (arm_0-2 136.5, arm_3 78, arm_6 at least 44, arm_4-5 taken as arm_6).
+
+The arm_6 reading is in the unit of rby1 cores before dev 4cea75c (2026-11-30), which report arm_6 torque 2.02 times
+too high: at least 21.8 N*m in today's unit (x0.4946). These are not gear ratings. The URDF effort of the rby1-sdk
+release the robots are assumed to run (300a585; not read from the robots) is 70/40/10/8 (arm_0-2/arm_3/arm_4-5/arm_6).
+The measured-mass URDF of this repository (rby1-sdk dev 1ac54c7, since 2026-11-27) gives the gears' momentary ratings
+110/54/31, below these values on every arm joint (1.24, 1.44 and 1.42 times), and the drives deliver
+141.4/90.9/38.5 N*m (arm_6 33.1) at their current limits (``tools/dance/motion_io.DRIVE_PEAK_TORQUE``), so the
+wrist ceiling 44 is above what the wrist drives deliver. Lowering the ceiling waits for an owner decision; the shipped
+impedance bundles ask for 70/70/70/40/15/15/20."""
 
 OBSERVATION_TERMS = ("joint_pos", "joint_vel", "pose_command", "actions", "pose_error", "target_lead")
 """Observation terms this runtime can build. A bundle uses a subset of them in its own order."""

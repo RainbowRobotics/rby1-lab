@@ -28,12 +28,12 @@ GEM-X 환경은 `~/rb5090/rby1_dance_gemx/`에 따로 있습니다(설치 기록
 | 1. 모션 추정 | `rby1_dance_gemx`: `gem-infer motion-video --task body --camera-mode static --postprocess ...` (`run_smoke.sh` 참고) | `motion.pt` (SOMA 파라미터, 30 fps) |
 | 2. 키포인트 | `WARP_CACHE_PATH=.warp_cache .venv/bin/python export_keypoints.py --input <motion.pt> --output keypoints/<clip>.npz` | 77관절 위치, Z-up |
 | 3. 리타게팅 | `uv run python tools/dance/retarget_dance.py --keypoints ... --output src/rby1_lab/assets/data/motions/<clip>.npz` | 100 Hz 모션 + 실현성 리포트 |
-| 4. 충돌 확인 | `cd deploy && .venv/bin/python tools/check_motion_clearance.py ../src/rby1_lab/assets/data/motions/<clip>.npz` | 로봇 자체 충돌 모델 기준 최소 거리 |
+| 4. 충돌 확인 | `cd deploy && .venv/bin/python tools/check_motion_clearance.py ../src/rby1_lab/assets/data/motions/<clip>.npz` | 기준 모션의 최소 링크 거리(저장소 URDF 기준, 로봇에 올린 모델 아님). 종료 코드 0 = 모션 `--min-distance` − 2 mm(하한 3.8 cm) 이상, 1 = 미달, 2 = 검사 불가. 번들 디렉터리도 받음 |
 | 5. 재생 번들 | `python3 tools/make_playback_bundle.py --motion ... --output bundles/<name>` | 정책 없는 번들 |
 | 6. 재생 평가 | `uv run --extra isaacsim python scripts/evaluate_dance.py --policy zero env.commands.motion.motion_file=<npz>` | 추종·토크·균형 지표 |
 | 7. 학습 | `uv run --extra isaacsim isaaclab train --task Rby1Lab-Dance-RBY1-M agent.run_name=<name> env.commands.motion.motion_file=<npz>` | 체크포인트 |
-| 8. 평가 | `scripts/evaluate_dance.py --checkpoint <model.pt>` | 재생 대비 개선 확인 |
-| 9. 내보내기 | `scripts/export_dance_policy.py --checkpoint <model.pt>` | 계약 schema 4 번들, 패리티 검사 |
+| 8. 평가 | `uv run --extra isaacsim python scripts/evaluate_dance.py --checkpoint <model.pt> env.commands.motion.motion_file=<학습한 npz의 절대 경로>` | 재생 대비 개선 확인. 지금 스크립트는 오버라이드가 없으면 학습한 모션이 아니라 기본 합성 모션(`test_groove_stance.npz`)으로 평가하므로 출력의 `motion`을 확인 |
+| 9. 내보내기 | `uv run --extra isaacsim python scripts/export_dance_policy.py --checkpoint <model.pt> env.commands.motion.motion_file=<같은 npz의 절대 경로>` | 계약 schema 4 번들, 패리티 검사. 오버라이드가 없으면 번들에 기본 합성 모션이 들어가고 패리티 검사도 통과하므로 `contract.json`의 `motion.source`를 확인 |
 | 10. 실기 | `deploy/run_dance.py` (RUNBOOK "댄스" 절) | 실행 기록 |
 
 ## 설계 요약

@@ -16,10 +16,16 @@ base error too large) are reported.
 ``--policy zero`` sends zero actions: the joint targets are the reference and the base command is the
 reference velocity, which is what the runtime streams in its playback stage.
 
+Name the motion with ``env.commands.motion.motion_file=<absolute path of the npz>``: without it the task's
+default, the synthetic ``test_groove_stance.npz``, is evaluated, not the motion the checkpoint was trained on.
+The report's ``motion`` names the file that was used.
+
 .. code-block:: bash
 
-    uv run --extra isaacsim python scripts/evaluate_dance.py --task Rby1Lab-Dance-RBY1-M --policy zero
-    uv run --extra isaacsim python scripts/evaluate_dance.py --task Rby1Lab-Dance-RBY1-M --checkpoint <model.pt>
+    uv run --extra isaacsim python scripts/evaluate_dance.py --task Rby1Lab-Dance-RBY1-M --policy zero \
+        env.commands.motion.motion_file=<absolute path of the npz>
+    uv run --extra isaacsim python scripts/evaluate_dance.py --task Rby1Lab-Dance-RBY1-M --checkpoint <model.pt> \
+        env.commands.motion.motion_file=<absolute path of the npz>
 """
 
 import argparse

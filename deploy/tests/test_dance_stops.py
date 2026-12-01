@@ -18,6 +18,7 @@ import errno
 import json
 import math
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -1257,3 +1258,47 @@ def test_start_question_says_where_the_base_goes_and_how_the_start_moves(bundle,
     rig = make_rig(bundle, dynamics, tmp_path / "still", confirm=answer)
     assert rig.session.run(DanceOptions(mode="playback", use_base=False, posture_duration=2.0)).outcome == "declined"
     assert questions[-1].endswith("? The base stays still.")
+
+
+# -- --yes skips every question: only a simulator on a loopback address may skip them
+
+
+@pytest.mark.parametrize("mode", ["hold", "playback", "control"])
+def test_yes_is_refused_for_a_robot_address_in_sending_modes(mode, capsys, monkeypatch):
+    # an SDK import or a bundle read before the refusal would fail differently: neither may happen
+    monkeypatch.setitem(sys.modules, "rby1_sdk", None)
+    arguments = ["--bundle", "x", "--address", "192.168.30.1:50051", "--mode", mode, "--enable-motion", "--yes"]
+    assert run_dance.main(arguments) == 2
+    out = capsys.readouterr().out
+    assert "error: --yes skips every confirmation and is for the simulator only" in out
+    assert "for the robot at 192.168.30.1:50051." in out
+
+
+@pytest.mark.parametrize(
+    ("address", "loopback"),
+    [
+        ("127.0.0.1:50063", True),
+        ("127.0.0.1", True),
+        ("localhost:50051", True),
+        ("LocalHost:50051", True),
+        ("[::1]:50051", True),
+        ("::1", True),
+        ("fake:50051", False),
+        ("192.168.30.1:50051", False),
+        ("[fe80::1]:50051", False),
+        ("robot.local:50051", False),
+        ("", False),
+    ],
+)
+def test_loopback_addresses(address, loopback):
+    assert run_dance.is_loopback(address) is loopback
+
+
+def test_yes_is_accepted_in_dry_run_and_on_loopback(tmp_path, capsys):
+    missing = str(tmp_path / "missing")
+    # each run gets as far as the missing bundle (exit 1), not to the --yes refusal (exit 2)
+    assert run_dance.main(["--bundle", missing, "--address", "192.168.30.1:50051", "--yes"], sdk=object()) == 1
+    arguments = ["--bundle", missing, "--address", "127.0.0.1:50063", "--mode", "hold", "--enable-motion", "--yes"]
+    assert run_dance.main(arguments, sdk=object()) == 1
+    out = capsys.readouterr().out
+    assert out.count("error: ") == 2 and "simulator" not in out

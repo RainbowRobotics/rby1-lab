@@ -32,6 +32,7 @@ for _variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_variable, "1")
 
 import argparse  # noqa: E402
+import ipaddress  # noqa: E402
 import sys  # noqa: E402
 import traceback  # noqa: E402
 import zipfile  # noqa: E402
@@ -101,7 +102,12 @@ def build_parser() -> argparse.ArgumentParser:
     motion.add_argument("--bring-up", action="store_true")
     motion.add_argument("--reset-fault", action="store_true")
     motion.add_argument("--keep-cutoff-frequency", action="store_true")
-    motion.add_argument("--yes", action="store_true", help="Skip confirmations. For the simulator only.")
+    motion.add_argument(
+        "--yes",
+        action="store_true",
+        help="Skip every confirmation. For the simulator only: hold, playback and control accept it only with a"
+        " loopback --address (127.0.0.1, localhost, [::1]); a dry run asks nothing.",
+    )
     audio = parser.add_argument_group("music")
     audio.add_argument("--audio", default=None, help="Audio file played with the motion (ffplay).")
     audio.add_argument("--audio-song-time", type=float, default=0.0, help="Song time at motion time zero [s].")
@@ -144,6 +150,22 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def is_loopback(address: str) -> bool:
+    """Whether ``address`` (``host:port``, ``[v6]:port`` or a bare host) names this machine: ``localhost`` or a
+    loopback IP. Any other name counts as a robot, since a name cannot be resolved without asking the network."""
+    host = address.strip()
+    if host.startswith("["):
+        host = host[1 : host.find("]")] if "]" in host else host[1:]
+    elif host.count(":") == 1:
+        host = host.rsplit(":", 1)[0]
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def confirm(question: str) -> bool:
     try:
         return input(f"{question} Type 'yes' to continue: ").strip() == "yes"
@@ -156,6 +178,14 @@ def main(argv=None, sdk=None) -> int:
     args = build_parser().parse_args(argv)
     if args.mode != "dry-run" and not args.enable_motion:
         print(f"error: mode '{args.mode}' sends commands to the robot. Pass --enable-motion to allow that.")
+        return 2
+    # --yes skips the bring-up, posture-move and base-drive questions: on a robot a person answers them.
+    # Refused before the SDK import and before connecting; a dry run asks nothing, so it keeps --yes.
+    if args.yes and args.mode != "dry-run" and not is_loopback(args.address):
+        print(
+            "error: --yes skips every confirmation and is for the simulator only (a loopback address such as"
+            f" 127.0.0.1:50063). Answer the questions for the robot at {args.address}."
+        )
         return 2
     if sdk is None:
         import rby1_sdk as sdk
