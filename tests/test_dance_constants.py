@@ -666,3 +666,45 @@ def test_retarget_clearance_warning_and_reference_gate_share_the_tolerance(monke
     # the retargeter warns below --min-distance less this, check_motion_clearance gates a reference there: one value
     clearance_tool = _load_by_path(DEPLOY_DIR / "tools" / "check_motion_clearance.py")
     assert motion_io.CLEARANCE_TOLERANCE == clearance_tool.BARRIER_TOLERANCE
+
+
+@pytest.mark.unit
+def test_limits_file_of_the_run_analysis_is_the_drive_data(tmp_path, monkeypatch):
+    import hashlib
+
+    from motion_io import DEFAULT_URDF, effort_limits
+
+    # the analysis on the robot PC has no drive data of its own for --limits-from: the file the lab tool writes must
+    # hold the tables, read back the way the robot PC reads it
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    output = tmp_path / "limits.json"
+    writer = _load_by_path(TOOLS_DANCE_DIR / "write_limits_file.py")
+    assert writer.main([str(output)]) == 0
+    analysis = _load_by_path(DEPLOY_DIR / "tools" / "analyze_dance_run.py")
+    written = json.loads(output.read_text())
+    assert list(written) == [*analysis.LIMIT_TABLES, "source"]
+    limits = analysis.load_limits(output)
+    names = _dance_joint_names()
+    efforts = effort_limits(DEFAULT_URDF)
+    tables = {
+        "gear_repeated_torque": rby1_drive_data.REPEATED_PEAK_TORQUE,
+        "drive_peak_torque": rby1_drive_data.DRIVE_PEAK_TORQUE,
+        "current_limit": rby1_drive_data.CURRENT_LIMIT_A,
+    }
+    for key, values in limits.items():
+        assert list(values) == list(names), key
+    for name in names:
+        group = rby1_drive_data.drive_group(name)
+        assert limits["gear_peak_torque"][name] == efforts[name] == URDF_EFFORT[group], name
+        for key, table in tables.items():
+            assert limits[key][name] == table[group], (key, name)
+    source = written["source"]
+    assert source["urdf"] == DEFAULT_URDF.relative_to(PROJECT_ROOT).as_posix()
+    assert source["drive_data_sha256"] == hashlib.sha256(Path(rby1_drive_data.__file__).read_bytes()).hexdigest()
+    # the analysis holds the file's model against each record's
+    assert analysis.limits_robot_model(output) == "M"
+    # a broken URDF is the writer's error (exit status 2), not a traceback
+    broken = tmp_path / "broken.urdf"
+    broken.write_text("<robot><joint")
+    with pytest.raises(ValueError, match="not valid XML"):
+        writer.limits_file(broken)

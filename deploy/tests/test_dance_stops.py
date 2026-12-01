@@ -33,7 +33,13 @@ import run_dance
 from rby1_reach_runtime import dance_session
 from rby1_reach_runtime.dance_contract import BASE_DOF_NAMES, load_dance_contract
 from rby1_reach_runtime.dance_io import DanceRobotIO
-from rby1_reach_runtime.dance_session import DanceOptions, DanceSafetyConfig, base_error_in_body, rebase_motion
+from rby1_reach_runtime.dance_session import (
+    DanceOptions,
+    DanceSafetyConfig,
+    DanceSafetyMonitor,
+    base_error_in_body,
+    rebase_motion,
+)
 from rby1_reach_runtime.robot_io import CUTOFF_FREQUENCY_PARAMETER, RobotError
 from rby1_reach_runtime.safety import SafetyViolation
 from rby1_reach_runtime.state_recorder import PHASES, StateRecorder
@@ -1217,10 +1223,12 @@ def test_heading_error_stops_the_dance(bundle, dynamics, tmp_path):
 
 def test_heading_check_wraps_the_angle(bundle, dynamics, tmp_path):
     rig = make_rig(bundle, dynamics, tmp_path)
-    safety = DanceSafetyConfig()
-    assert rig.session._check_base(np.array([0.0, 0.0, -3.1]), np.array([0.0, 0.0, 3.1]), safety) == 0.0
+    monitor = DanceSafetyMonitor(
+        DanceSafetyConfig(), rig.contract, rig.io.dance_ids, rig.session.kinematics, rig.clock.now
+    )
+    assert monitor.check_base(np.array([0.0, 0.0, -3.1]), np.array([0.0, 0.0, 3.1])) == 0.0
     with pytest.raises(SafetyViolation, match=r"heading is 0\.88 rad"):
-        rig.session._check_base(np.array([0.0, 0.0, -2.7]), np.array([0.0, 0.0, 2.7]), safety)
+        monitor.check_base(np.array([0.0, 0.0, -2.7]), np.array([0.0, 0.0, 2.7]))
 
 
 def test_base_kept_still_logs_no_base_error_and_keeps_the_stage_check(bundle, dynamics, tmp_path):

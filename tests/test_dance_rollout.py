@@ -38,6 +38,8 @@ from rby1_lab.tasks.dance.rollout import (
     PROJECT_DIR,
     TERM_NAMES_KEY,
     TORQUE_SMOOTHING,
+    DanceMetrics,
+    EvaluationRun,
     PhysicsExtremes,
     asset_record,
     before_each_physics_step,
@@ -427,6 +429,255 @@ def test_tracking_summary_keeps_report_keys_and_rounding():
         "base_position_error_cm": {"mean": 3.0, "max": 5.0},
         "base_yaw_error_deg": {"mean": 8.59, "max": 11.46},
     }
+
+
+# -- the evaluation report of a recorded rollout (scripts-8, DanceMetrics)
+
+METRIC_JOINTS = ["torso_1", "torso_5", "right_arm_0", "right_arm_3", "left_arm_3", "left_arm_6", "head_1"]
+METRIC_BODIES = ["link_torso_5", "link_right_arm_6", "link_left_arm_6"]
+METRIC_PAIRS = ["link_torso_5-link_right_arm_5", "link_torso_4-link_left_arm_5", "link_right_arm_6-link_left_arm_6"]
+METRIC_PHYSICS_DT, METRIC_DECIMATION, METRIC_DECISIONS = 0.004, 25, 4
+
+
+def _recorded_rollout(restart_offset: float = 1.0) -> tuple[list[dict], list[dict]]:
+    """Seeded stand-ins for what ``evaluate_dance.py`` reads from three environments: per physics step the positions
+    and the ratios of the extremes, per decision the terminations, the tracking errors and the support margins.
+
+    Environment 2 ends by self_collision in decision 2 and environment 1 by base_pose_error in the last, where
+    environment 2 fires base_pose_error too. From its end on, environment 2 (restarted) reads ``restart_offset`` worse
+    in every quantity the report takes.
+    """
+    generator = torch.Generator().manual_seed(7)
+    num_envs, joints, pairs = 3, len(METRIC_JOINTS), len(METRIC_PAIRS)
+    joint_scale = torch.linspace(0.4, 1.2, joints)
+    pair_offset = torch.tensor([0.0, 0.01, 0.02])
+
+    def uniform(*shape: int, low: float = 0.0, high: float = 1.0) -> torch.Tensor:
+        return low + (high - low) * torch.rand(*shape, generator=generator)
+
+    def worse(restarted: bool) -> torch.Tensor:
+        return torch.tensor([[0.0], [0.0], [restart_offset if restarted else 0.0]])
+
+    physics = []
+    for sample in range(METRIC_DECISIONS * METRIC_DECIMATION + 1):
+        # the physics steps of decision 3 start from environment 2's reset
+        offset = worse(sample >= 2 * METRIC_DECIMATION)
+        physics.append(
+            {
+                "positions": uniform(num_envs, joints + 3, low=-1.0),
+                "speed_ratio": uniform(num_envs, joints) * joint_scale + offset,
+                "controller_error": uniform(num_envs, joints, high=0.04) * joint_scale + 0.1 * offset,
+                "pair_distance": uniform(num_envs, pairs, low=0.03, high=0.06) + pair_offset - 0.02 * offset,
+                "applied_ratio": (uniform(num_envs, joints) * joint_scale + offset).clamp(max=1.0),
+                "computed_ratio": uniform(num_envs, joints, high=3.0) * joint_scale + offset,
+            }
+        )
+    steps = []
+    for step in range(METRIC_DECISIONS):
+        fired = {name: torch.zeros(num_envs, dtype=torch.bool) for name in ("base_pose_error", "self_collision")}
+        fired["self_collision"][2] = step == 1
+        fired["base_pose_error"][1:] = step == METRIC_DECISIONS - 1
+        offset = worse(step >= 1)
+        steps.append(
+            {
+                "fired": fired,
+                "errors": {
+                    # tracking_errors also returns these, which the report does not take
+                    "time": torch.full((num_envs,), (step + 1) * STEP_DT),
+                    "joint_reference": uniform(num_envs, joints),
+                    "joint_error": uniform(num_envs, joints, high=0.1) + offset,
+                    "keypoint_error": uniform(num_envs, len(METRIC_BODIES), high=0.05) + offset,
+                    "base_position_error": uniform(num_envs, high=0.05) + offset[:, 0],
+                    "base_yaw_error": uniform(num_envs, high=0.02) + offset[:, 0],
+                },
+                "margin": uniform(num_envs, 12, low=-0.02, high=0.08) - 0.5 * offset,
+            }
+        )
+    return physics, steps
+
+
+def _feed(metrics: DanceMetrics, physics: list[dict], steps: list[dict]) -> None:
+    """Hand a recorded rollout to ``metrics`` in the order the loop of ``evaluate_dance.py`` does."""
+    samples = iter(physics)
+    for step, recorded in enumerate(steps):
+        # env.step: the hook samples before every physics step
+        for _ in range(METRIC_DECIMATION):
+            metrics.sample_physics_step(**next(samples))
+        fired = recorded["fired"]
+        dones = torch.stack(list(fired.values())).any(dim=0).float()
+        metrics.end_step(step, dones, SimpleNamespace(active_terms=list(fired), get_term=fired.__getitem__))
+        if not metrics.alive.any():
+            break
+        metrics.record_decision(recorded["errors"], recorded["margin"])
+    # the state after the last physics step
+    metrics.sample_physics_step(**next(samples))
+
+
+METRIC_MOTION_BYTES = b"stand-in of a motion file\n"
+"""Content of the motion the report hashes: fixed here, so that no rebuilt motion fixture changes the saved report."""
+
+
+def _evaluation_run(motion: Path) -> EvaluationRun:
+    return EvaluationRun(
+        task=TASK,
+        policy="zero",
+        checkpoint=None,
+        motion=motion,
+        motion_duration=0.4,
+        decisions=METRIC_DECISIONS,
+        seed=42,
+        capsule_threshold=0.04,
+        observation_drift_std=0.0,
+        training=None,
+        assets={"usd": "src/rby1_lab/assets/data/robots/rby1/rby1_m_planar.usd"},
+        torque_urdf=PROJECT_DIR / "src/rby1_lab/assets/data/robots/rby1/urdf/rby1_m_v1.2.urdf",
+        torque_smoothing=TORQUE_SMOOTHING,
+    )
+
+
+SAVED_REPORT: dict = {
+    "task": "Rby1Lab-Dance-RBY1-M",
+    "policy": "zero",
+    # a file outside the project: its folder and name
+    "motion": "motions/dance.npz",
+    "motion_duration_s": 0.4,
+    "environments": 3,
+    "completed": 1,
+    "ended_early_at_s": [0.4, 0.2],
+    "joint_error_deg": {
+        "mean": 3.02,
+        "p95": 5.28,
+        "worst_joint_mean": {
+            "torso_5": 3.6,
+            "left_arm_6": 3.28,
+            "right_arm_0": 3.08,
+            "torso_1": 2.99,
+            "left_arm_3": 2.96,
+        },
+    },
+    "keypoint_error_cm": {"link_torso_5": 2.46, "link_right_arm_6": 2.23, "link_left_arm_6": 2.84},
+    "base_position_error_cm": {"mean": 1.85, "max": 3.2},
+    "base_yaw_error_deg": {"mean": 0.56, "max": 0.96},
+    "peak_controller_error_rad (robot faults at 0.2)": {
+        "head_1": 0.048,
+        "left_arm_6": 0.043,
+        "left_arm_3": 0.037,
+        "right_arm_3": 0.032,
+        "right_arm_0": 0.026,
+        "torso_5": 0.021,
+    },
+    "peak_speed_over_urdf_limit": {
+        "head_1": 1.2,
+        "left_arm_6": 1.059,
+        "left_arm_3": 0.932,
+        "right_arm_3": 0.795,
+        "right_arm_0": 0.665,
+        "torso_5": 0.53,
+    },
+    "link_torque": {"peak_over_momentary_rating": {"right_arm_3": 0.871}},
+    "min_zmp_margin_cm": -2.0,
+    "min_zmp_margin_at_s": 0.1,
+    "zmp_outside_support_s": 0.096,
+    "min_capsule_distance_cm": 3.03,
+    "closest_capsule_pairs_cm": {
+        "link_torso_5-link_right_arm_5": 3.0,
+        "link_torso_4-link_left_arm_5": 4.0,
+        "link_right_arm_6-link_left_arm_6": 5.0,
+    },
+    "capsule_penalty_threshold_cm": 4.0,
+    "report_version": 2,
+    "report_note": (
+        "Not comparable with reports without report_version: tracking is now measured against the reference at the"
+        " time of the measured state (before: one decision later), the whole motion runs (4 decisions), the run is"
+        " seeded and the extrema are sampled every physics step. The 1 cm odometry noise of base_pose_error is"
+        " observation corruption now and off; observation_drift_std_m is what a drift_std override of the term"
+        " still adds (0 without one). Reports made before the odometry noise became corruption show"
+        " observation_drift_std_m 0.01 and had the noise in the observation."
+    ),
+    "seed": 42,
+    "ended_early_reason": [["base_pose_error"], ["self_collision"]],
+    "min_capsule_distance_at_s": 0.296,
+    "min_capsule_distance_at_decisions_cm": 3.49,
+    "peak_applied_effort_over_sim_limit": {
+        "left_arm_6": 1.0,
+        "head_1": 1.0,
+        "left_arm_3": 0.933,
+        "right_arm_3": 0.8,
+        "right_arm_0": 0.665,
+        "torso_5": 0.532,
+    },
+    "peak_computed_effort_over_sim_limit": {
+        "head_1": 3.594,
+        "left_arm_6": 3.196,
+        "left_arm_3": 2.796,
+        "right_arm_3": 2.354,
+        "right_arm_0": 1.986,
+        "torso_5": 1.588,
+    },
+    "applied_effort_at_sim_limit_s": {
+        "head_1": 0.08,
+        "left_arm_6": 0.036,
+        "torso_1": 0.0,
+        "torso_5": 0.0,
+        "right_arm_0": 0.0,
+        "right_arm_3": 0.0,
+    },
+    "extrema_sampling_hz": 250,
+    "extrema_note": (
+        "peak_*, applied_effort_* and min_capsule_distance_* are sampled every physics step,"
+        " min_capsule_distance_at_decisions_cm only at decisions (the sampling before report_version 2). An"
+        " environment that ended early counts up to the state before its end (see ended_early_reason), so one that"
+        " self_collision ended can show a larger distance than the one that ended it."
+    ),
+    "effort_note": (
+        "Computed effort: the implicit drives' estimate stiffness * (target - position) + damping * (target"
+        " velocity - velocity); applied effort: the same clipped at the simulated effort limit, so its peak is at"
+        " most 1; Isaac Lab calls both approximate. Each is the effort of a physics step that ran: the value of the"
+        " reset, computed before the first target, is left out. applied_effort_at_sim_limit_s is the most time in"
+        " total one environment spent at 0.99 of the limit or above. Where the simulated limit is the drive's"
+        " current limit less its gravity share (rby1_drive_data.DANCE_EFFORT_LIMIT), this saturation is the"
+        " simulation's only sign of that limit."
+    ),
+    "observation_drift_std_m": 0.0,
+    "checkpoint_sha256": None,
+    # sha256 of METRIC_MOTION_BYTES
+    "motion_sha256": "35767d3492156c8d7ad6ee335174dd3a8fcd6da3d714f30fa3afd76c9e6c61f7",
+    "assets": {"usd": "src/rby1_lab/assets/data/robots/rby1/rby1_m_planar.usd"},
+    "torque_tool": {"urdf": "src/rby1_lab/assets/data/robots/rby1/urdf/rby1_m_v1.2.urdf", "smoothing_s": 0.012},
+    "training": None,
+}
+"""The report ``evaluate_dance.py`` built from :func:`_recorded_rollout` before :class:`DanceMetrics` existed: its
+report code of commit 2c3d02f run on these inputs (the motion holding :data:`METRIC_MOTION_BYTES`), keys in their
+order."""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("restart_offset", [1.0, 5.0])
+def test_dance_metrics_report_matches_the_saved_report(tmp_path, restart_offset):
+    # what environment 2 reads after its end must not count, however far off it is
+    physics, steps = _recorded_rollout(restart_offset)
+    motion = tmp_path / "motions" / "dance.npz"
+    motion.parent.mkdir()
+    motion.write_bytes(METRIC_MOTION_BYTES)
+    metrics = DanceMetrics(
+        3,
+        METRIC_JOINTS,
+        METRIC_BODIES,
+        METRIC_PAIRS,
+        physics_dt=METRIC_PHYSICS_DT,
+        decimation=METRIC_DECIMATION,
+        device="cpu",
+    )
+    _feed(metrics, physics, steps)
+    report = metrics.report(_evaluation_run(motion), {"peak_over_momentary_rating": {"right_arm_3": 0.871}})
+    # the text report.json holds: a dict comparison misses the order of the ranked blocks and 250 against 250.0
+    assert json.dumps(report, indent=1) == json.dumps(SAVED_REPORT, indent=1)
+    # the link-torque tool's input: every physics sample, each environment up to its end
+    assert metrics.physics_samples == METRIC_DECISIONS * METRIC_DECIMATION + 1
+    assert metrics.physics_lengths() == [101, 100, 50]
+    np.testing.assert_array_equal(
+        metrics.physics_trajectory(), torch.stack([sample["positions"] for sample in physics], dim=1).numpy()
+    )
 
 
 # -- the scripts' loops against a fake environment, without a simulator

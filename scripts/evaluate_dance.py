@@ -79,7 +79,6 @@ add_launcher_args(parser)
 args_cli, overrides = parser.parse_known_args()
 
 import json  # noqa: E402
-import math  # noqa: E402
 import os  # noqa: E402
 import sys  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -103,32 +102,20 @@ from rby1_lab.tasks.dance.mdp.noise_cfg import odometry_position_noise_std  # no
 from rby1_lab.tasks.dance.mdp.rewards import capsule_distances, capsule_pair_names  # noqa: E402
 from rby1_lab.tasks.dance.mdp.support_reaction import support_edge_distances, support_zmp_windows  # noqa: E402
 from rby1_lab.tasks.dance.rollout import (  # noqa: E402
-    EFFORT_SATURATION,
     TORQUE_SMOOTHING,
-    PhysicsExtremes,
+    DanceMetrics,
+    EvaluationRun,
     asset_record,
     before_each_physics_step,
     check_physics_step_sampling,
     decision_steps,
     default_checkpoint,
-    ended_reasons,
-    file_sha256,
     link_torque_report,
-    outside_support_seconds,
     prepare_rollout_cfg,
-    project_path,
-    record_ended,
     require_training_config,
-    summarize_tracking,
     torque_failure,
     tracking_errors,
 )
-
-
-def ranked(names: list[str], values: torch.Tensor, digits: int, *, smallest: bool = False, count: int = 6) -> dict:
-    """The ``count`` largest (or smallest) of per-name ``values``, in that order, rounded to ``digits``."""
-    pairs = sorted(zip(names, values.tolist(), strict=True), key=lambda kv: kv[1] if smallest else -kv[1])
-    return {name: round(value, digits) for name, value in pairs[:count]}
 
 
 def main() -> None:
@@ -181,39 +168,45 @@ def main() -> None:
 
         step_dt, physics_dt = base_env.step_dt, base_env.physics_dt
         num_steps = decision_steps(command.motion.duration, step_dt)
-        alive = torch.ones(env.num_envs, dtype=torch.bool, device=device)
-        ended_at = torch.full((env.num_envs,), float("nan"), device=device)
-        ended_terms: list[list[str]] = [[] for _ in range(env.num_envs)]
-        records = {name: [] for name in ("joint_error", "keypoint_error", "base_position_error", "base_yaw_error")}
-        zmp_margin, zmp_margin_time = [], []
-        pair_names = capsule_pair_names(base_env)
-        extremes = PhysicsExtremes(env.num_envs, len(command.joint_ids), len(pair_names), physics_dt, device)
+        run = EvaluationRun(
+            task=args_cli.task,
+            policy=args_cli.policy,
+            checkpoint=checkpoint,
+            motion=command.motion.path,
+            motion_duration=command.motion.duration,
+            decisions=num_steps,
+            seed=seed,
+            capsule_threshold=collision_threshold,
+            observation_drift_std=odometry_position_noise_std(env_cfg.observations.policy),
+            training=training,
+            assets=assets,
+            torque_urdf=DEFAULT_URDF,
+            torque_smoothing=TORQUE_SMOOTHING,
+        )
+        metrics = DanceMetrics(
+            env.num_envs,
+            command.joint_names,
+            command.cfg.body_names,
+            capsule_pair_names(base_env),
+            physics_dt=physics_dt,
+            decimation=base_env.cfg.decimation,
+            device=device,
+        )
         # joint and base positions at every physics step: the torques need accelerations the policy steps miss
         dof_ids = list(command.joint_ids) + list(command.base_ids)
-        physics_positions = []
 
         def sample_physics_step() -> None:
-            # the state the physics step starts from
-            sample = len(physics_positions)
-            physics_positions.append(robot.data.joint_pos.torch[:, dof_ids].clone())
-            joint_pos = robot.data.joint_pos.torch[:, command.joint_ids]
-            extremes.update(
-                alive,
+            # the state the physics step starts from, and the drives' effort of the physics step before
+            joint_pos = robot.data.joint_pos.torch
+            limit = robot.data.joint_effort_limits.torch[:, command.joint_ids]
+            metrics.sample_physics_step(
+                joint_pos[:, dof_ids],
                 speed_ratio=robot.data.joint_vel.torch[:, command.joint_ids].abs() / urdf_velocity,
-                controller_error=(joint_term.reference - joint_pos).abs(),
+                controller_error=(joint_term.reference - joint_pos[:, command.joint_ids]).abs(),
                 pair_distance=capsule_distances(base_env),
-                time=sample * physics_dt,
-                at_decision=sample > 0 and sample % base_env.cfg.decimation == 0,
+                applied_ratio=robot.actuators.applied_effort.torch[:, command.joint_ids].abs() / limit,
+                computed_ratio=robot.actuators.computed_effort.torch[:, command.joint_ids].abs() / limit,
             )
-            # the drives' effort of the physics step before; the first sample would hold the reset's, which the
-            # drives computed against targets no action had set yet
-            if sample > 0:
-                limit = robot.data.joint_effort_limits.torch[:, command.joint_ids]
-                extremes.update_effort(
-                    alive,
-                    applied_ratio=robot.actuators.applied_effort.torch[:, command.joint_ids].abs() / limit,
-                    computed_ratio=robot.actuators.computed_effort.torch[:, command.joint_ids].abs() / limit,
-                )
 
         before_each_physics_step(joint_term, sample_physics_step)
         # shape of one row: environment 0 can end in its first decision, which leaves its trace without rows
@@ -235,27 +228,19 @@ def main() -> None:
             with torch.inference_mode():
                 obs, _, dones, _ = env.step(policy(obs))
             if step == 0:
-                check_physics_step_sampling(len(physics_positions), 1, base_env.cfg.decimation)
+                check_physics_step_sampling(metrics.physics_samples, 1, base_env.cfg.decimation)
             # the motion's end is no termination here: an episode that ends is a failure; stop counting it
-            ended = record_ended(alive, ended_at, dones, (step + 1) * step_dt)
-            if ended.any():
-                ids = ended.nonzero().squeeze(-1)
-                for env_id, terms in zip(ids.tolist(), ended_reasons(base_env.termination_manager, ids), strict=True):
-                    ended_terms[env_id] = terms
-            if not alive.any():
+            metrics.end_step(step, dones, base_env.termination_manager)
+            if not metrics.alive.any():
                 break
-            ids = alive.nonzero().squeeze(-1)
             errors = tracking_errors(command)
-            for name, values in records.items():
-                values.append(errors[name][ids])
             # balance: zero-moment point margin inside the support polygon (same model as the penalty)
             # one margin per moving window of the step
             zmp = support_zmp_windows(base_env)
             margin = support_edge_distances(zmp, tipping["support_polygon"]).amin(dim=-1)
-            zmp_margin.append(margin[ids])
-            zmp_margin_time.append((step + 1) * step_dt)
+            metrics.record_decision(errors, margin)
             # environment 0 only while it runs: after an early end it restarts the motion
-            if alive[0]:
+            if metrics.alive[0]:
                 trace["time"].append(errors["time"][:1].clone())
                 trace["joint_target"].append(joint_term.processed_actions[0].clone())
                 trace["joint_reference"].append(errors["joint_reference"][0].clone())
@@ -268,86 +253,16 @@ def main() -> None:
         with torch.inference_mode():
             sample_physics_step()
 
-        cat = lambda values: torch.cat([v.reshape(-1, *v.shape[1:]) for v in values]).float()  # noqa: E731
-        tracking = summarize_tracking(
-            {name: cat(values) for name, values in records.items()}, command.joint_names, command.cfg.body_names
-        )
-        lengths = [
-            int(round(float(t) / physics_dt)) if math.isfinite(t) else len(physics_positions) for t in ended_at.tolist()
-        ]
         link_torque = link_torque_report(
-            torch.stack(physics_positions, dim=1).cpu().numpy(),
+            metrics.physics_trajectory(),
             [*command.joint_names, "base_x", "base_y", "base_yaw"],
             1.0 / physics_dt,
-            lengths,
+            metrics.physics_lengths(),
             Path(args_cli.output) if args_cli.output else None,
-            urdf=DEFAULT_URDF,
-            smoothing=TORQUE_SMOOTHING,
+            urdf=run.torque_urdf,
+            smoothing=run.torque_smoothing,
         )
-        ended_early = torch.isfinite(ended_at)
-        report = {
-            "task": args_cli.task,
-            "policy": args_cli.policy if checkpoint is None else project_path(checkpoint),
-            "motion": project_path(command.motion.path),
-            "motion_duration_s": round(command.motion.duration, 2),
-            "environments": env.num_envs,
-            "completed": int((~ended_early).sum()),
-            "ended_early_at_s": [round(float(t), 2) for t in ended_at[ended_early].tolist()],
-            **tracking,
-            "peak_controller_error_rad (robot faults at 0.2)": ranked(
-                command.joint_names, extremes.peak_controller_error, 3
-            ),
-            "peak_speed_over_urdf_limit": ranked(command.joint_names, extremes.peak_speed_ratio, 3),
-            "link_torque": link_torque,
-            "min_zmp_margin_cm": round(100.0 * float(cat(zmp_margin).min()), 2),
-            "min_zmp_margin_at_s": round(
-                zmp_margin_time[min(range(len(zmp_margin)), key=lambda i: float(zmp_margin[i].min()))], 1
-            ),
-            "zmp_outside_support_s": round(outside_support_seconds(zmp_margin, step_dt), 3),
-            "min_capsule_distance_cm": round(100.0 * float(extremes.min_distance), 2),
-            "closest_capsule_pairs_cm": ranked(pair_names, 100.0 * extremes.min_pair_distance, 1, smallest=True),
-            "capsule_penalty_threshold_cm": round(100.0 * collision_threshold, 1),
-            "report_version": 2,
-            "report_note": (
-                "Not comparable with reports without report_version: tracking is now measured against the reference"
-                " at the time of the measured state (before: one decision later), the whole motion runs"
-                f" ({num_steps} decisions), the run is seeded and the extrema are sampled every physics step. The"
-                " 1 cm odometry noise of base_pose_error is observation corruption now and off;"
-                " observation_drift_std_m is what a drift_std override of the term still adds (0 without one)."
-                " Reports made before the odometry noise became corruption show observation_drift_std_m 0.01 and had"
-                " the noise in the observation."
-            ),
-            "seed": seed,
-            "ended_early_reason": [ended_terms[i] for i in ended_early.nonzero().squeeze(-1).tolist()],
-            "min_capsule_distance_at_s": round(float(extremes.min_distance_time), 3),
-            "min_capsule_distance_at_decisions_cm": round(100.0 * float(extremes.min_distance_at_decisions), 2),
-            "peak_applied_effort_over_sim_limit": ranked(command.joint_names, extremes.peak_effort_ratio, 3),
-            "peak_computed_effort_over_sim_limit": ranked(command.joint_names, extremes.peak_computed_effort_ratio, 3),
-            "applied_effort_at_sim_limit_s": ranked(command.joint_names, extremes.effort_saturated_seconds, 3),
-            "extrema_sampling_hz": round(1.0 / physics_dt),
-            "extrema_note": (
-                "peak_*, applied_effort_* and min_capsule_distance_* are sampled every physics step,"
-                " min_capsule_distance_at_decisions_cm only at decisions (the sampling before report_version 2)."
-                " An environment that ended early counts up to the state before its end (see ended_early_reason),"
-                " so one that self_collision ended can show a larger distance than the one that ended it."
-            ),
-            "effort_note": (
-                "Computed effort: the implicit drives' estimate stiffness * (target - position) + damping * (target"
-                " velocity - velocity); applied effort: the same clipped at the simulated effort limit, so its peak"
-                " is at most 1; Isaac Lab calls both approximate. Each is the effort of a physics step that ran: the"
-                " value of the reset, computed before the first target, is left out."
-                f" applied_effort_at_sim_limit_s is the most time in total one environment spent at"
-                f" {EFFORT_SATURATION:g} of the limit or above. Where the simulated limit is the drive's current limit"
-                " less its gravity share (rby1_drive_data.DANCE_EFFORT_LIMIT), this saturation is the simulation's only"
-                " sign of that limit."
-            ),
-            "observation_drift_std_m": odometry_position_noise_std(env_cfg.observations.policy),
-            "checkpoint_sha256": training["checkpoint_sha256"] if training else None,
-            "motion_sha256": file_sha256(command.motion.path),
-            "assets": assets,
-            "torque_tool": {"urdf": project_path(DEFAULT_URDF), "smoothing_s": TORQUE_SMOOTHING},
-            "training": training,
-        }
+        report = metrics.report(run, link_torque)
         print(json.dumps(report, indent=1))
         if args_cli.output:
             out = Path(args_cli.output)

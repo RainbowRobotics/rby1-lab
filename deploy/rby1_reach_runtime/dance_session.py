@@ -32,6 +32,10 @@ Every run that passes its option and start checks (see :meth:`DanceSession.run`)
 (the motion's end, a stop, a declined question, Ctrl-C, ``kill``, a closed terminal or an error): zero base velocity,
 the stream cancelled, the robot's parameters restored and the record written (outcome ``completed``, ``stopped``,
 ``declined``, ``interrupted`` or ``error``). An error is raised again after its record is written.
+
+Each control step runs the checks of :class:`DanceSafetyMonitor` on the newest state, the command law
+(:class:`~.dance_command_law.DanceCommandLaw`, :class:`~.dance_command_law.JointTargetLimits`), the link distance and
+command checks, the send and the record, in that order: a step that stops sends nothing.
 """
 
 from __future__ import annotations
@@ -54,18 +58,27 @@ from typing import Literal, TypeVar
 
 import numpy as np
 
+from .dance_command_law import (
+    DANCE_MODES,
+    RUNTIME_BASE_VELOCITY_SOURCE,
+    DanceCommandLaw,
+    JointTargetLimits,
+    TrajectoryPolicy,
+)
+
+# public names of this module that the law's module holds: the policy export and the tests import them from here
+from .dance_command_law import DanceObservationBuilder as DanceObservationBuilder
+from .dance_command_law import base_error_in_body as base_error_in_body
+from .dance_command_law import limit_wheel_speed as limit_wheel_speed
+from .dance_command_law import odometry_velocity_body as odometry_velocity_body
 from .dance_contract import BASE_DOF_NAMES, DanceContract, DanceMotion
 from .dance_io import DanceRobotIO, DanceSnapshot
+from .kinematics import RobotKinematics
 from .robot_io import CUTOFF_FREQUENCY_PARAMETER, RobotError
 from .safety import SafetyViolation
 from .state_recorder import StateRecorder
 from .stop_signals import StopSignals
 
-DANCE_MODES = ("dry-run", "hold", "playback", "control")
-RUNTIME_BASE_VELOCITY_SOURCE = "pose_difference"
-"""The base velocity control feeds the policy (:func:`odometry_velocity_body`), one of
-:data:`~.dance_contract.BASE_VELOCITY_SOURCES`; control refuses a bundle whose
-``policy.observation.base_velocity_source`` is another."""
 _STALL_TIME = 2.0
 _SHUTDOWN_STALL_TIME = 5.0
 """Time after which a shutdown step that has not finished prints where it hangs [s]; cancelling the stream alone may
@@ -185,77 +198,6 @@ class DanceResult:
     """Shutdown steps that raised (``"<step>: <type>: <message>"``); the steps after them ran anyway."""
 
 
-class TrajectoryPolicy:
-    """The playback "policy": reference joint targets ahead of time and reference base velocity with correction."""
-
-    def __init__(self, motion: DanceMotion, contract: DanceContract, lead_time: float, feedback_gain: float):
-        self.motion, self.contract = motion, contract
-        self.lead_time, self.gain = lead_time, feedback_gain
-
-    def joint_targets(self, t: float, speed: float) -> np.ndarray:
-        return self.motion.sample(self.motion.joint_pos, t + self.lead_time * speed)
-
-    def base_velocity(self, t: float, speed: float, odometry: np.ndarray | None) -> np.ndarray:
-        velocity = self.motion.sample(self.motion.base_vel_b, t) * speed
-        if odometry is not None and self.gain > 0.0:
-            error = base_error_in_body(self.motion.sample(self.motion.base_pose, t), odometry)
-            velocity = velocity + self.gain * error
-        return velocity
-
-
-def limit_wheel_speed(se2: np.ndarray, settings: dict) -> np.ndarray:
-    """Scale an SE(2) velocity ``(vx, vy, wz)`` as a whole so that no mecanum wheel exceeds the bundle's limit.
-
-    The fastest wheel turns at ``(|vx| + |vy| + (Lx + Ly)|wz|) / r`` (rby1-sdk mecanum inverse kinematics). Scaling
-    the whole command keeps its direction and curvature. A bundle without ``wheel_speed_limit`` is not limited.
-    """
-    limit = settings.get("wheel_speed_limit")
-    if not limit:
-        return se2
-    rim = abs(se2[0]) + abs(se2[1]) + float(settings.get("mecanum_lever", 0.49)) * abs(se2[2])
-    allowed = float(limit) * float(settings.get("wheel_radius", 0.076))
-    return se2 * (allowed / rim) if rim > allowed else se2
-
-
-def base_error_in_body(reference: np.ndarray, odometry: np.ndarray) -> np.ndarray:
-    """Reference base pose relative to the measured one, in the measured base frame: ``(dx, dy, dyaw)``."""
-    delta = reference - odometry
-    cos, sin = math.cos(odometry[2]), math.sin(odometry[2])
-    return np.array(
-        [
-            cos * delta[0] + sin * delta[1],
-            -sin * delta[0] + cos * delta[1],
-            math.atan2(math.sin(delta[2]), math.cos(delta[2])),
-        ]
-    )
-
-
-def odometry_velocity_body(odometry: np.ndarray, previous: np.ndarray, dt: float, out: np.ndarray) -> np.ndarray:
-    """Base velocity ``(vx, vy, wz)`` in the base frame of ``odometry`` from two odometry poses ``dt`` apart.
-
-    The policy's ``base_velocity`` observation (contract ``base_velocity_source`` ``pose_difference``): the yaw change
-    wrapped into [-pi, pi], the position change rotated by the newer yaw. Training computes the same in
-    ``tasks/dance/mdp/motion.py`` (``pose_difference_velocity_body``). Scalar arithmetic into ``out``: the control loop
-    calls it every decision and allocates nothing for it.
-
-    Args:
-        odometry: The newer pose ``(x, y, yaw)`` [m, m, rad].
-        previous: The older pose.
-        dt: Time between the two [s], more than 0.
-        out: Array of 3 the velocity is written into [m/s, m/s, rad/s].
-
-    Returns:
-        ``out``.
-    """
-    vx, vy = (odometry[0] - previous[0]) / dt, (odometry[1] - previous[1]) / dt
-    yaw = odometry[2]
-    cos, sin = math.cos(yaw), math.sin(yaw)
-    out[0] = cos * vx + sin * vy
-    out[1] = -sin * vx + cos * vy
-    out[2] = math.atan2(math.sin(yaw - previous[2]), math.cos(yaw - previous[2])) / dt
-    return out
-
-
 def rebase_motion(motion: DanceMotion, start_time: float) -> DanceMotion:
     """The motion with its base path in the frame of its reference base pose at ``start_time``.
 
@@ -290,45 +232,178 @@ _CHECK_NAMES = {
 """Operator names of the checks a run can go without (``disabled_checks`` in run.json)."""
 
 
-class DanceObservationBuilder:
-    """Builds the observation of the dance policy in the layout of training (``tasks/dance/mdp/observations.py``)."""
+class DanceSafetyMonitor:
+    """The checks that stop a dance (:class:`SafetyViolation`), on one run's thresholds and the robot's model.
 
-    def __init__(self, contract: DanceContract, motion: DanceMotion):
-        self.contract, self.motion = contract, motion
-        self.spec = contract.policy
-        self.offsets = np.asarray(self.spec.reference_offsets)
-        self.observation = np.zeros(self.spec.observation_size, dtype=np.float32)
+    One per run: the schedule check keeps the time of step 1 as its clock. Without the robot's model (``kinematics``
+    None) the link distance is not checked and reads NaN.
 
-    def build(self, t_command: float, odometry: np.ndarray, base_velocity_b: np.ndarray, last_action: np.ndarray):
-        motion, parts = self.motion, []
-        for name, size in self.spec.observation_terms:
-            if name == "phase":
-                phase = min(max(t_command / motion.duration, 0.0), 1.0)
-                value = [phase, math.sin(2 * math.pi * phase), math.cos(2 * math.pi * phase)]
-            elif name == "reference_joints":
-                value = np.concatenate(
-                    [
-                        motion.sample(motion.joint_pos, t_command + o) - self.contract.default_joint_position
-                        for o in self.offsets
-                    ]
-                )
-            elif name == "base_pose_error":
-                d = base_error_in_body(motion.sample(motion.base_pose, t_command), odometry)
-                value = [d[0], d[1], math.sin(d[2]), math.cos(d[2])]
-            elif name == "base_velocity":
-                value = base_velocity_b
-            elif name == "reference_base_velocity":
-                value = np.concatenate([motion.sample(motion.base_vel_b, t_command + o) for o in self.offsets])
-            elif name == "actions":
-                value = last_action
-            else:
-                raise ValueError(f"Unknown observation term '{name}'.")
-            value = np.asarray(value, dtype=np.float32).reshape(-1)
-            if value.size != size:
-                raise ValueError(f"Observation term '{name}' has {value.size} values, the bundle says {size}.")
-            parts.append(value)
-        self.observation[:] = np.concatenate(parts)
-        return self.observation
+    Args:
+        safety: The run's thresholds.
+        contract: The bundle's contract: joint names, URDF velocity limits and stream rate.
+        dance_ids: Robot indices of the contract's joints, in contract order.
+        kinematics: The robot's model (:meth:`~.dance_io.DanceRobotIO.kinematics`), or None.
+        now: The clock of the states' ``received`` times [s].
+    """
+
+    def __init__(
+        self,
+        safety: DanceSafetyConfig,
+        contract: DanceContract,
+        dance_ids: np.ndarray,
+        kinematics: RobotKinematics | None,
+        now: Callable[[], float],
+    ):
+        self.safety = safety
+        self._joint_names = contract.joint_names
+        self._ids = dance_ids
+        self._kinematics = kinematics
+        self._now = now
+        self._period = 1.0 / contract.rate
+        self.speed_limit = safety.joint_speed_factor * contract.urdf_velocity_limit
+        """Measured joint speed that stops the dance [rad/s], contract order."""
+        self.slip_limit = safety.schedule_slip_limit()
+        """Schedule slip that stops the dance [s]."""
+        self._slip_anchor = math.nan  # the tick of step 1
+
+    def check_loop(self, step: int, tick: float, lateness: float) -> float:
+        """Check the start of control step ``step`` at ``tick``, ``lateness`` after its time [s]; returns how far the
+        dance is behind the clock of step 1 [s] (NaN in step 0)."""
+        if step > 0 and lateness > self.safety.max_loop_delay:
+            raise SafetyViolation("loop_delay", f"The control step is {lateness * 1000:.0f} ms late.")
+        # The loop starts the next step at once after an overrun, so lateness misses time lost inside steps;
+        # the slip against the clock of step 1 does not. Step 0 (the stream's first send, the first inference)
+        # is not held against the clock.
+        if step == 1:
+            self._slip_anchor = tick
+        slip = tick - self._slip_anchor - (step - 1) * self._period if step > 0 else math.nan
+        if slip > self.slip_limit:
+            raise SafetyViolation(
+                "loop_delay",
+                f"The dance is {slip * 1000:.0f} ms behind its clock (allowed: {self.slip_limit * 1000:.0f} ms).",
+            )
+        return slip
+
+    def check_state_age(self, age: float) -> None:
+        """Check the age of the newest robot state [s]: a command must not come from a stream that froze."""
+        if age > self.safety.max_state_age:
+            raise SafetyViolation("stale_state", f"The newest robot state is {age * 1000:.0f} ms old.")
+
+    def check_state(self, snapshot: DanceSnapshot, age: float, sends: bool) -> None:
+        """Check the state a control step computes its commands from; ``sends``: the run streams commands."""
+        safety, ids = self.safety, self._ids
+        self.check_state_age(age)
+        if not (np.all(np.isfinite(snapshot.position)) and np.all(np.isfinite(snapshot.velocity))):
+            raise SafetyViolation("not_finite", "The robot state contains values that are not finite.")
+        ratio = np.abs(snapshot.velocity[ids]) / self.speed_limit
+        if ratio.max() > 1.0:
+            index = int(ratio.argmax())
+            name = self._joint_names[index]
+            # the multiple of the URDF limit, not of the stop threshold: that is what --joint-speed-factor is set in;
+            # speed_limit is joint_speed_factor times the URDF limit, so no division a zero limit could make raise
+            speed = abs(float(snapshot.velocity[ids[index]]))
+            multiple = float(ratio[index]) * safety.joint_speed_factor
+            raise SafetyViolation(
+                "joint_speed",
+                f"Joint '{name}' moves at {speed:.2f} rad/s, {multiple:.2f} of its URDF limit"
+                f" (stop at {safety.joint_speed_factor:.2f}).",
+            )
+        if sends and np.all(np.abs(snapshot.reference[ids]) < 100.0):
+            error = np.abs(snapshot.reference[ids] - snapshot.position[ids])
+            if error.max() > safety.max_tracking_error:
+                name = self._joint_names[int(error.argmax())]
+                raise SafetyViolation("tracking", f"Joint '{name}' is {error.max():.3f} rad from its reference.")
+        if sends and snapshot.manager_state != "Enabled":
+            raise SafetyViolation("control_manager", f"The control manager is {snapshot.manager_state}.")
+
+    def check_clearance(self, position: np.ndarray) -> float:
+        """Smallest link distance at ``position`` (robot order) [m]; NaN without the robot's model."""
+        if self._kinematics is None:
+            return float("nan")
+        distance, a, b = self._kinematics.nearest_links(position)
+        if distance < self.safety.min_link_distance:
+            raise SafetyViolation("self_collision", f"Links '{a}' and '{b}' are {distance * 100:.1f} cm apart.")
+        return distance
+
+    def check_base(self, odometry: np.ndarray | None, reference: np.ndarray | None) -> float:
+        """Stage check of the odometry and, given the reference pose the base follows, the path checks.
+
+        Returns the distance to the path [m]; NaN without odometry or without a path (the base kept still).
+        """
+        safety = self.safety
+        if odometry is None:
+            return float("nan")
+        if abs(odometry[0]) > safety.stage_half_size[0] or abs(odometry[1]) > safety.stage_half_size[1]:
+            raise SafetyViolation(
+                "stage", f"The base left the stage: odometry ({odometry[0]:.2f}, {odometry[1]:.2f}) m."
+            )
+        if reference is None:
+            return float("nan")
+        error = float(np.hypot(*(reference[:2] - odometry[:2])))
+        if error > safety.max_base_position_error:
+            raise SafetyViolation("base_tracking", f"The base is {error:.2f} m from its path.")
+        heading = abs(math.atan2(math.sin(reference[2] - odometry[2]), math.cos(reference[2] - odometry[2])))
+        if heading > safety.max_base_yaw_error:
+            raise SafetyViolation("base_tracking", f"The base heading is {heading:.2f} rad from its path.")
+        return error
+
+    def check_command(self, robot_targets: np.ndarray, se2: np.ndarray) -> None:
+        """Check the commands a step is about to send."""
+        # one sum and no new array: NaN from any source (odometry, policy, motion) shows in it, and clipping and the
+        # wheel limit let NaN through
+        if not math.isfinite(robot_targets.sum() + se2.sum()):
+            raise SafetyViolation("not_finite", "A command to be sent is not finite.")
+
+    def start_posture_error(self, position: np.ndarray, start_robot: np.ndarray) -> tuple[float, str]:
+        """Largest distance of a dance joint from the start posture (both in robot order) [rad] and that joint."""
+        ids = self._ids
+        error = np.abs(position[ids] - start_robot[ids])
+        index = int(error.argmax())
+        return float(error[index]), self._joint_names[index]
+
+    def check_start_posture_target(self, start_robot: np.ndarray) -> None:
+        """Check the posture the robot is about to be moved to (robot order)."""
+        if not math.isfinite(start_robot[self._ids].sum()):
+            raise SafetyViolation("not_finite", "The start posture of the motion is not finite.")
+
+    def check_start_posture(
+        self, error: float, joint: str, when: Literal["posture_move", "no_move", "stream_open"]
+    ) -> None:
+        """Raise ``[posture]`` for a stream that would open farther than allowed from the start posture: the
+        controller would cross the gap at the command limits.
+
+        ``when`` names the check, so the message points at the cause: the end of the posture move, a run with
+        ``--no-move-to-start``, or the state the stream opens from (the robot moved after the first check).
+        """
+        safety = self.safety
+        if error <= safety.max_start_posture_error:
+            return
+        allowed = f"(allowed: {safety.max_start_posture_error:g} rad)"
+        if when == "posture_move":
+            message = f"The posture move ended {error:.3f} rad from the start posture at '{joint}' {allowed}."
+        elif when == "no_move":
+            message = (
+                f"Joint '{joint}' is {error:.3f} rad from the start posture of the motion {allowed}. Leave out"
+                " --no-move-to-start; if that move stops on [self_collision], lower --min-link-distance for that run."
+            )
+        else:
+            message = (
+                f"Joint '{joint}' is {error:.3f} rad from the start posture when the stream opens {allowed}:"
+                " the robot moved after its posture was checked."
+            )
+        raise SafetyViolation("posture", message)
+
+    def check_posture_move(self, snapshot: DanceSnapshot, sent: float) -> None:
+        """Checks while the robot moves to the start posture: a frozen state stream or a fault must not let it
+        run blind until it times out.
+
+        The control manager is judged only on states that arrived after ``sent``, the time the move was sent: a
+        bring-up enables it over RPC, and the newest state can still be one from before.
+        """
+        self.check_state_age(self._now() - snapshot.received)
+        if snapshot.received > sent and snapshot.manager_state != "Enabled":
+            raise SafetyViolation("control_manager", f"The control manager is {snapshot.manager_state}.")
+        self.check_clearance(snapshot.position)
 
 
 class DanceSession:
@@ -423,114 +498,6 @@ class DanceSession:
         out = base.copy()
         out[self.io.dance_ids] = values
         return out
-
-    def _check_state(
-        self, snapshot: DanceSnapshot, age: float, safety: DanceSafetyConfig, speed_limit: np.ndarray, sends: bool
-    ):
-        ids = self.io.dance_ids
-        if age > safety.max_state_age:
-            raise SafetyViolation("stale_state", f"The newest robot state is {age * 1000:.0f} ms old.")
-        if not (np.all(np.isfinite(snapshot.position)) and np.all(np.isfinite(snapshot.velocity))):
-            raise SafetyViolation("not_finite", "The robot state contains values that are not finite.")
-        ratio = np.abs(snapshot.velocity[ids]) / speed_limit
-        if ratio.max() > 1.0:
-            index = int(ratio.argmax())
-            name = self.contract.joint_names[index]
-            # the multiple of the URDF limit, not of the stop threshold: that is what --joint-speed-factor is set in;
-            # speed_limit is joint_speed_factor times the URDF limit, so no division a zero limit could make raise
-            speed = abs(float(snapshot.velocity[ids[index]]))
-            multiple = float(ratio[index]) * safety.joint_speed_factor
-            raise SafetyViolation(
-                "joint_speed",
-                f"Joint '{name}' moves at {speed:.2f} rad/s, {multiple:.2f} of its URDF limit"
-                f" (stop at {safety.joint_speed_factor:.2f}).",
-            )
-        if sends and np.all(np.abs(snapshot.reference[ids]) < 100.0):
-            error = np.abs(snapshot.reference[ids] - snapshot.position[ids])
-            if error.max() > safety.max_tracking_error:
-                name = self.contract.joint_names[int(error.argmax())]
-                raise SafetyViolation("tracking", f"Joint '{name}' is {error.max():.3f} rad from its reference.")
-        if sends and snapshot.manager_state != "Enabled":
-            raise SafetyViolation("control_manager", f"The control manager is {snapshot.manager_state}.")
-
-    def _check_clearance(self, position: np.ndarray, safety: DanceSafetyConfig) -> float:
-        if self.kinematics is None:
-            return float("nan")
-        distance, a, b = self.kinematics.nearest_links(position)
-        if distance < safety.min_link_distance:
-            raise SafetyViolation("self_collision", f"Links '{a}' and '{b}' are {distance * 100:.1f} cm apart.")
-        return distance
-
-    def _check_base(
-        self, odometry: np.ndarray | None, reference: np.ndarray | None, safety: DanceSafetyConfig
-    ) -> float:
-        """Stage check of the odometry and, given the reference pose the base follows, the path checks.
-
-        Returns the distance to the path [m]; NaN without odometry or without a path (the base kept still).
-        """
-        if odometry is None:
-            return float("nan")
-        if abs(odometry[0]) > safety.stage_half_size[0] or abs(odometry[1]) > safety.stage_half_size[1]:
-            raise SafetyViolation(
-                "stage", f"The base left the stage: odometry ({odometry[0]:.2f}, {odometry[1]:.2f}) m."
-            )
-        if reference is None:
-            return float("nan")
-        error = float(np.hypot(*(reference[:2] - odometry[:2])))
-        if error > safety.max_base_position_error:
-            raise SafetyViolation("base_tracking", f"The base is {error:.2f} m from its path.")
-        heading = abs(math.atan2(math.sin(reference[2] - odometry[2]), math.cos(reference[2] - odometry[2])))
-        if heading > safety.max_base_yaw_error:
-            raise SafetyViolation("base_tracking", f"The base heading is {heading:.2f} rad from its path.")
-        return error
-
-    def _start_posture_error(self, position: np.ndarray, start_robot: np.ndarray) -> tuple[float, str]:
-        """Largest distance of a dance joint from the start posture (both in robot order) [rad] and that joint."""
-        ids = self.io.dance_ids
-        error = np.abs(position[ids] - start_robot[ids])
-        index = int(error.argmax())
-        return float(error[index]), self.contract.joint_names[index]
-
-    @staticmethod
-    def _check_start_posture(
-        error: float, joint: str, safety: DanceSafetyConfig, when: Literal["posture_move", "no_move", "stream_open"]
-    ) -> None:
-        """Raise ``[posture]`` for a stream that would open farther than allowed from the start posture: the
-        controller would cross the gap at the command limits.
-
-        ``when`` names the check, so the message points at the cause: the end of the posture move, a run with
-        ``--no-move-to-start``, or the state the stream opens from (the robot moved after the first check).
-        """
-        if error <= safety.max_start_posture_error:
-            return
-        allowed = f"(allowed: {safety.max_start_posture_error:g} rad)"
-        if when == "posture_move":
-            message = f"The posture move ended {error:.3f} rad from the start posture at '{joint}' {allowed}."
-        elif when == "no_move":
-            message = (
-                f"Joint '{joint}' is {error:.3f} rad from the start posture of the motion {allowed}. Leave out"
-                " --no-move-to-start; if that move stops on [self_collision], lower --min-link-distance for that run."
-            )
-        else:
-            message = (
-                f"Joint '{joint}' is {error:.3f} rad from the start posture when the stream opens {allowed}:"
-                " the robot moved after its posture was checked."
-            )
-        raise SafetyViolation("posture", message)
-
-    def _check_posture_move(self, snapshot: DanceSnapshot, safety: DanceSafetyConfig, sent: float) -> None:
-        """Checks while the robot moves to the start posture: a frozen state stream or a fault must not let it
-        run blind until it times out.
-
-        The control manager is judged only on states that arrived after ``sent``, the time the move was sent: a
-        bring-up enables it over RPC, and the newest state can still be one from before.
-        """
-        age = self._now() - snapshot.received
-        if age > safety.max_state_age:
-            raise SafetyViolation("stale_state", f"The newest robot state is {age * 1000:.0f} ms old.")
-        if snapshot.received > sent and snapshot.manager_state != "Enabled":
-            raise SafetyViolation("control_manager", f"The control manager is {snapshot.manager_state}.")
-        self._check_clearance(snapshot.position, safety)
 
     def check_options(self, options: DanceOptions) -> None:
         """Raise :class:`ValueError` for options that do not fit the bundle, the robot's model name or each other,
@@ -683,20 +650,16 @@ class DanceSession:
         )
         sends = options.mode != "dry-run"
         moves = options.mode in ("playback", "control")
-        speed = options.speed_scale
         period = 1.0 / contract.rate
-        decision_every = max(1, int(round(contract.rate / contract.decision_rate)))
         duration = self._wall_duration(options)
         steps = int(round(duration * contract.rate))
         lower, upper = self._limits(safety)
-        speed_limit = safety.joint_speed_factor * contract.urdf_velocity_limit
-        slip_limit = safety.schedule_slip_limit()
-        if not math.isfinite(slip_limit):
+        monitor = DanceSafetyMonitor(safety, contract, io.dance_ids, self.kinematics, self._now)
+        if not math.isfinite(monitor.slip_limit):
             # an infinite --max-loop-delay stays accepted, but the schedule stop it turns off must not go unsaid
             self._say(
                 "warning: no schedule stop: --max-loop-delay is infinite and so is the default of --max-schedule-slip."
             )
-        trajectory = TrajectoryPolicy(motion, contract, options.lead_time, options.base_feedback_gain)
         metadata = {
             "mode": options.mode,
             "options": asdict(options),
@@ -718,7 +681,7 @@ class DanceSession:
             if options.start_time > 0.0
             else [0.0, 0.0, 0.0],
             "start_posture_error_rad": None,
-            "schedule_slip_limit_s": slip_limit,
+            "schedule_slip_limit_s": monitor.slip_limit,
         }
 
         # whatever ends the run from here on is recorded; a run that ends without saying why was cut short
@@ -737,8 +700,20 @@ class DanceSession:
         failure: Exception | None = None
         try:
             snapshot = io.wait_for_state()
-            start_q = motion.sample(motion.joint_pos, options.start_time)
-            head_mask = np.array([name.startswith("head_") for name in contract.joint_names])
+            law = DanceCommandLaw(
+                contract,
+                motion,
+                options.mode,
+                speed_scale=options.speed_scale,
+                start_time=options.start_time,
+                use_base=options.use_base,
+                freeze_head=options.freeze_head,
+                trajectory=TrajectoryPolicy(motion, contract, options.lead_time, options.base_feedback_gain),
+                policy=self.policy,
+                policy_ramp_time=options.policy_ramp_time,
+            )
+            joint_limits = JointTargetLimits(lower, upper, io.dance_ids, contract.max_target_lead)
+            start_q = law.start_position
             start_robot = self._robot_order(
                 np.clip(start_q, lower[io.dance_ids], upper[io.dance_ids]), snapshot.position
             )
@@ -767,24 +742,21 @@ class DanceSession:
                         + not_checked
                     ):
                         raise _Declined("posture move declined")
-                    if not math.isfinite(start_robot[io.dance_ids].sum()):
-                        raise SafetyViolation("not_finite", "The start posture of the motion is not finite.")
+                    monitor.check_start_posture_target(start_robot)
                     if recorder is not None:
                         recorder.set_phase("posture")
                     sent = self._now()
                     io.move_to_posture(
                         start_robot,
                         options.posture_duration,
-                        check=lambda s: self._check_posture_move(s, safety, sent),
+                        check=lambda s: monitor.check_posture_move(s, sent),
                     )
                 # the newest state rather than the next one: a wait here would shift the dance against the states
                 latest = io.snapshot()
-                age = self._now() - latest.received
-                if age > safety.max_state_age:
-                    raise SafetyViolation("stale_state", f"The newest robot state is {age * 1000:.0f} ms old.")
-                error, joint = self._start_posture_error(latest.position, start_robot)
+                monitor.check_state_age(self._now() - latest.received)
+                error, joint = monitor.start_posture_error(latest.position, start_robot)
                 start_record["start_posture_error_rad"] = round(error, 5)
-                self._check_start_posture(error, joint, safety, "posture_move" if options.move_to_start else "no_move")
+                monitor.check_start_posture(error, joint, "posture_move" if options.move_to_start else "no_move")
                 if moves and not self._ask(self._start_question(options, motion, duration, not_checked)):
                     raise _Declined(f"{options.mode} declined")
                 io.reset_odometry()
@@ -806,10 +778,10 @@ class DanceSession:
             gc.disable()
             snapshot = io.wait_for_state()
             # the state the stream opens from: the robot may have been moved while the question waited
-            error, joint = self._start_posture_error(snapshot.position, start_robot)
+            error, joint = monitor.start_posture_error(snapshot.position, start_robot)
             start_record["start_posture_error_rad"] = round(error, 5)
             if sends:
-                self._check_start_posture(error, joint, safety, "stream_open")
+                monitor.check_start_posture(error, joint, "stream_open")
             elif error > safety.max_start_posture_error:
                 self._say(
                     f"note: joint '{joint}' is {error:.3f} rad from the start posture; hold, playback and control move"
@@ -819,155 +791,54 @@ class DanceSession:
                 recorder.set_phase("dance")
             if sends:
                 io.open_stream()
+            # the last joint targets streamed, which the stop holds if the state is not finite: the law's buffers
+            # already hold the next step's when that step stops before its send
             joint_target = snapshot.position.copy()
-            se2 = np.zeros(3)
-            last_action = np.zeros(len(contract.joint_names) + 3, dtype=np.float32)
-            # the policy's base velocity: the odometry difference since the pose of the previous decision, kept in
-            # these buffers (odometry_velocity_body); NaN time: no pose kept yet
-            previous_odometry, previous_odometry_time = np.zeros(3), math.nan
-            base_velocity_b = np.zeros(3)
-            motion_time_velocity = np.zeros(3)
-            smooth = options.mode == "control" and contract.target_interpolation == "smooth"
-            smooth_base = options.mode == "control" and contract.se2_reference_interpolation == "smooth"
-            n_joints = len(contract.joint_names)
-            previous_correction = np.zeros(n_joints)
-            new_correction = np.zeros(n_joints)
-            previous_base_correction = np.zeros(3)
-            new_base_correction = np.zeros(3)
-            decision_step = 0
-            # one per run: it holds the run's motion (re-based for a start inside it) and its observation buffer
-            builder = DanceObservationBuilder(contract, motion) if options.mode == "control" else None
-
-            def interpolated_correction(at_step: int) -> np.ndarray:
-                fraction = min(max((at_step - decision_step) / decision_every, 0.0), 1.0)
-                return previous_correction + fraction * (new_correction - previous_correction)
-
-            def interpolated_base_correction(at_step: int) -> np.ndarray:
-                fraction = min(max((at_step - decision_step) / decision_every, 0.0), 1.0)
-                return previous_base_correction + fraction * (new_base_correction - previous_base_correction)
-
+            ids = io.dance_ids
+            # what a step logs without odometry or without actions, and the base command of hold: allocated once
+            no_odometry, no_action, no_base = np.full(3, np.nan), np.full(len(law.last_action), np.nan), np.zeros(3)
             # wall time, compute time, send time and schedule slip of the step (DanceLog.TIMING); NaN where not
             # measured: no send in a dry run, no slip in step 0. Filled in place: the loop allocates no array for it
             timing = np.full(len(DanceLog.TIMING), np.nan)
             start = self._now()
             next_step = start
-            slip_anchor = math.nan  # the tick of step 1
             for step in range(steps):
                 faulthandler.dump_traceback_later(_STALL_TIME, file=sys.stderr)
                 tick = self._now()
                 snapshot = io.snapshot()
                 lateness = tick - next_step
-                if step > 0 and lateness > safety.max_loop_delay:
-                    raise SafetyViolation("loop_delay", f"The control step is {lateness * 1000:.0f} ms late.")
-                # The loop starts the next step at once after an overrun, so lateness misses time lost inside steps;
-                # the slip against the clock of step 1 does not. Step 0 (the stream's first send, the first inference)
-                # is not held against the clock.
-                if step == 1:
-                    slip_anchor = tick
-                slip = tick - slip_anchor - (step - 1) * period if step > 0 else math.nan
-                if slip > slip_limit:
-                    raise SafetyViolation(
-                        "loop_delay",
-                        f"The dance is {slip * 1000:.0f} ms behind its clock (allowed: {slip_limit * 1000:.0f} ms).",
-                    )
+                slip = monitor.check_loop(step, tick, lateness)
                 timing[0], timing[3] = tick - start, slip
                 age = tick - snapshot.received
-                self._check_state(snapshot, age, safety, speed_limit, sends)
+                monitor.check_state(snapshot, age, sends)
                 t = options.start_time + step * period * options.speed_scale
                 odometry = snapshot.odometry
                 reference_base = motion.sample(motion.base_pose, t)
                 base_error = float("nan")
                 if moves:
                     # without the base only the stage check applies: the path is not followed
-                    base_error = self._check_base(odometry, reference_base if options.use_base else None, safety)
-
-                if options.mode == "hold":
-                    targets, se2 = start_q, np.zeros(3)
-                elif options.mode == "control":
-                    if step % decision_every == 0:
-                        if odometry is not None:
-                            elapsed = snapshot.received - previous_odometry_time
-                            if elapsed > 0.0:
-                                odometry_velocity_body(odometry, previous_odometry, elapsed, base_velocity_b)
-                            # Decision 0 only keeps its pose and observes zero: the robot starts at rest, and a state
-                            # from before the stream opened can hold a pose from before the odometry reset. A decision
-                            # without a newer state keeps the velocity and the pose it was measured from.
-                            if elapsed > 0.0 or math.isnan(elapsed):
-                                previous_odometry[:] = odometry
-                                previous_odometry_time = snapshot.received
-                        t_command = t + decision_every * period * speed
-                        if options.use_base:
-                            # base speed in motion time, the clock the policy was trained on
-                            seen_pose = odometry if odometry is not None else np.zeros(3)
-                            seen_velocity = np.divide(base_velocity_b, speed, out=motion_time_velocity)
-                        else:
-                            seen_pose = motion.sample(motion.base_pose, t_command)
-                            seen_velocity = motion.sample(motion.base_vel_b, t_command)
-                        observation = builder.build(t_command, seen_pose, seen_velocity, last_action)
-                        action = np.asarray(self.policy(observation), dtype=np.float64)
-                        if not np.all(np.isfinite(action)):
-                            raise SafetyViolation("not_finite", "The policy returned values that are not finite.")
-                        last_action[:] = action
-                        n = len(contract.joint_names)
-                        ramp = (
-                            min(1.0, step * period / options.policy_ramp_time) if options.policy_ramp_time > 0 else 1.0
-                        )
-                        correction = ramp * speed * contract.policy.joint_scale * action[:n]
-                        # smooth: interpolate from the correction streamed until now (as training does)
-                        previous_correction = interpolated_correction(step)
-                        previous_base_correction = interpolated_base_correction(step)
-                        new_correction, decision_step = correction, step
-                        new_base_correction = ramp * contract.policy.base_scale * action[n:]
-                        targets = motion.sample(motion.joint_pos, t_command) + correction
-                        reference_velocity = motion.sample(motion.base_vel_b, t_command)
-                        se2 = speed * (reference_velocity + new_base_correction)
-                    if smooth:
-                        lead_time = decision_every * period * speed
-                        targets = motion.sample(motion.joint_pos, t + lead_time) + interpolated_correction(step)
-                    if smooth_base:
-                        # the reference velocity of this step's own motion time (as training does)
-                        se2 = speed * (motion.sample(motion.base_vel_b, t) + interpolated_base_correction(step))
-                else:  # playback and dry-run compute the playback commands
-                    targets = trajectory.joint_targets(t, speed)
-                    se2 = trajectory.base_velocity(t, speed, odometry)
-                if not options.use_base:
-                    se2 = np.zeros(3)
-
-                if options.freeze_head:
-                    targets = np.where(head_mask, start_q, targets)
-                robot_targets = self._robot_order(targets, snapshot.position)
-                np.clip(robot_targets, lower, upper, out=robot_targets)
-                lead = contract.max_target_lead
-                ids = io.dance_ids
-                robot_targets[ids] = np.clip(
-                    robot_targets[ids], snapshot.position[ids] - lead, snapshot.position[ids] + lead
-                )
-                se2 = np.clip(se2, -contract.se2_velocity_limit, contract.se2_velocity_limit)
-                se2 = limit_wheel_speed(se2, contract.raw["control"]["se2"])
-                clearance = self._check_clearance(snapshot.position, safety)
-                # one sum and no new array: NaN from any source (odometry, policy, motion) shows in it, and clipping
-                # and the wheel limit let NaN through
-                if sends and not math.isfinite(robot_targets.sum() + se2.sum()):
-                    raise SafetyViolation("not_finite", "A command to be sent is not finite.")
+                    base_error = monitor.check_base(odometry, reference_base if options.use_base else None)
+                targets, se2 = law.step(step, t, snapshot)
+                robot_targets = joint_limits.apply(targets, snapshot.position)
+                clearance = monitor.check_clearance(snapshot.position)
+                if sends:
+                    monitor.check_command(robot_targets, se2)
                 computed = self._now()
                 timing[1] = computed - tick
                 if sends:
-                    if moves:
-                        io.send_dance(robot_targets, se2)
-                    else:
-                        io.send_dance(robot_targets, np.zeros(3))
+                    io.send_dance(robot_targets, se2 if moves else no_base)
                     timing[2] = self._now() - computed
-                joint_target = robot_targets
+                joint_target[:] = robot_targets
                 log.add(
                     (step * period, lateness, age, t, clearance, base_error),
-                    odometry if odometry is not None else np.full(3, np.nan),
+                    odometry if odometry is not None else no_odometry,
                     reference_base,
                     se2,
                     snapshot.position[ids],
                     snapshot.reference[ids],
                     robot_targets[ids],
                     motion.sample(motion.joint_pos, t),
-                    last_action if options.mode == "control" else np.full(len(last_action), np.nan),
+                    law.last_action if options.mode == "control" else no_action,
                     timing,
                 )
                 next_step += period

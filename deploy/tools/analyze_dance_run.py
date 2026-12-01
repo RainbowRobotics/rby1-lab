@@ -14,6 +14,7 @@ NumPy, so it runs on the robot's UPC.
     python3 tools/analyze_dance_run.py runs/<run>                    # summary
     python3 tools/analyze_dance_run.py runs/<run> --json summary.json
     python3 tools/analyze_dance_run.py runs/<run> --export-motion measured.npz   # for tools/dance/render_motion.py
+    python3 tools/analyze_dance_run.py runs/<run> --limits-from rby1_m_limits.json   # torque and current ratios
 
 The summary (``summary_version`` 2) covers the dance phase (from the first streamed command to the stop): per joint
 the peak speed against the URDF limit, the largest distance between the controller's reference and the joint, peak
@@ -37,9 +38,17 @@ Cores before rby1 core dev 4cea75c converted the arm_6 motor current to torque w
 so the arm_6 torques of their records are 2.02 times too large. ``arm6_torque_scale`` says whether the record's own
 arm_6 torque/current ratio shows such a core and the factor every arm_6 torque figure was multiplied by.
 
+``--limits-from FILE`` reads per-joint limits (:func:`load_limits`), which ``tools/dance/write_limits_file.py`` of
+rby1_lab writes from its drive data and URDF efforts, and adds to ``dance_phase``, for any robot model: the peak torque
+over the gear's momentary rating (``peak_torque_over_gear_rating``), the time above its repeated rating
+(``time_above_repeated_rating_s``) and the peak current over the file's current limit (``peak_current_over_limit``).
+The torques are those after the arm_6 correction. A joint the file does not list gets no figure; ``limits_from``
+names the file. Without the option the summary is as before.
+
 ``warnings`` names what cut the record short (states not kept when the buffer was full, no stop phase, a dance phase
-shorter than the steps); the tool also prints each to stderr as ``warning:``. The output is strict JSON: values that
-are not finite are ``null``.
+shorter than the steps) and, with ``--limits-from``, a file written for another robot model than the record's
+(``source.robot_model``) or one that leaves out dance joints of the record; the tool also prints each to stderr as
+``warning:``. The output is strict JSON: values that are not finite are ``null``.
 """
 
 from __future__ import annotations
@@ -95,6 +104,15 @@ STOP_CODE_CHECKS = {
 }
 """The ``closest_to_stop`` entry of each runtime stop code (the ``[code]`` of ``outcome.reason``) that has one;
 ``base_tracking`` and ``loop_delay`` each cover two entries (:func:`stopping_check`)."""
+LIMIT_TABLES = ("gear_peak_torque", "gear_repeated_torque", "drive_peak_torque", "current_limit")
+"""Tables of a ``--limits-from`` file, each a JSON object joint name -> limit: the gear's momentary peak rating (the
+URDF effort) and repeated peak rating [N*m], the joint torque the drive delivers at its current limit [N*m] and the
+drive's firmware current limit [A].
+
+The summary reports no ratio to ``drive_peak_torque``: the robot reports the torque as its motor current times the
+torque constant and the gear ratio, so that ratio repeats ``peak_current_over_limit`` (robot 1.60's records of
+2026-11-23/24: within 0.001 on every joint once arm_6 is corrected). The file carries it for a reader that compares
+model torques."""
 
 
 def load_steps(path: Path) -> dict[str, np.ndarray]:
@@ -141,6 +159,84 @@ def strict(value):
 def drive_current_limit(name: str) -> float:
     """Firmware current limit of a Model M joint's drive [A] (:data:`DRIVE_CURRENT_LIMIT`), NaN for other joints."""
     return next((limit for pattern, limit in DRIVE_CURRENT_LIMIT.items() if re.search(pattern, name)), math.nan)
+
+
+def _limit_value(value) -> float | None:
+    """A limit of a ``--limits-from`` file as a float: a finite number above zero, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:  # a JSON integer too large for a float
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
+def load_limits(path: Path) -> dict[str, dict[str, float]]:
+    """The per-joint limits of a ``--limits-from`` file: every table of :data:`LIMIT_TABLES`, other keys (e.g. the
+    writer's ``source``) left out.
+
+    Raises:
+        OSError: The file cannot be read.
+        ValueError: It is not a JSON object with every table, a table is empty or names other joints than the first,
+            or a limit is not a finite number above zero.
+    """
+    try:
+        data = json.loads(Path(path).read_text())
+    except json.JSONDecodeError as error:
+        raise ValueError(f"'{path}' is not JSON: {error}") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"'{path}' holds a {type(data).__name__}, not a JSON object of limit tables.")
+    missing = [key for key in LIMIT_TABLES if key not in data]
+    if missing:
+        raise ValueError(f"'{path}' has no table {missing}; it needs {list(LIMIT_TABLES)}.")
+    limits = {}
+    for key in LIMIT_TABLES:
+        table = data[key]
+        if not isinstance(table, dict) or not table:
+            raise ValueError(f"'{path}': '{key}' is not a non-empty object of joint name -> limit.")
+        limits[key] = {}
+        for name, value in table.items():
+            limit = _limit_value(value)
+            # a zero, negative or missing limit would make every ratio of the joint meaningless, not just large
+            if limit is None:
+                raise ValueError(f"'{path}': {key}['{name}'] is {value!r}, not a finite number above zero.")
+            limits[key][str(name)] = limit
+    joints = set(limits[LIMIT_TABLES[0]])
+    for key in LIMIT_TABLES[1:]:
+        if set(limits[key]) != joints:
+            differ = sorted(joints.symmetric_difference(limits[key]))
+            raise ValueError(f"'{path}': '{key}' and '{LIMIT_TABLES[0]}' name different joints: {differ}.")
+    return limits
+
+
+def limits_robot_model(path: Path) -> str | None:
+    """The robot model a ``--limits-from`` file was written for (``source.robot_model``), None when it names none."""
+    data = json.loads(Path(path).read_text())
+    source = data.get("source") if isinstance(data, dict) else None
+    model = source.get("robot_model") if isinstance(source, dict) else None
+    return model if isinstance(model, str) and model else None
+
+
+def limits_warnings(
+    limits: dict[str, dict[str, float]], limits_model: str | None, record_model: str | None, names: list[str]
+) -> list[str]:
+    """What keeps the ``--limits-from`` figures of a record from being its own: a file written for another robot
+    model than the record's, dance joints (``names``) the file does not list."""
+    found = []
+    # the figures are still given: the file holds limits another robot may share, the reader decides
+    if limits_model and record_model and limits_model.upper() != str(record_model).upper():
+        found.append(
+            f"the limits file is for Model {limits_model}, the record is Model {record_model}: its torque and current"
+            f" ratios use Model {limits_model}'s limits"
+        )
+    unlisted = [name for name in names if name not in limits[LIMIT_TABLES[0]]]
+    # without this, an empty ratio list reads as "no joint near its limit"
+    if unlisted and len(unlisted) == len(names):
+        found.append("the limits file lists none of the record's dance joints: no torque or current ratio")
+    elif unlisted:
+        found.append(f"the limits file does not list {', '.join(unlisted)}: no torque or current ratio")
+    return found
 
 
 def load_state(path: Path) -> dict[str, np.ndarray]:
@@ -399,7 +495,17 @@ def _steps_block(steps: dict[str, np.ndarray], use_base: bool) -> dict:
     return summary
 
 
-def _dance_block(state: dict[str, np.ndarray], torque: np.ndarray, model_m: bool) -> dict | None:
+def _positive_seconds(seconds: dict[str, float]) -> dict[str, float]:
+    """The joints with a time above zero, longest first [s]."""
+    return {name: round(float(s), 3) for name, s in sorted(seconds.items(), key=lambda kv: -kv[1]) if s > 0}
+
+
+def _dance_block(
+    state: dict[str, np.ndarray],
+    torque: np.ndarray,
+    model_m: bool,
+    limits: dict[str, dict[str, float]] | None = None,
+) -> dict | None:
     dance = dance_rows(state)
     if not dance.any():
         return None
@@ -413,12 +519,14 @@ def _dance_block(state: dict[str, np.ndarray], torque: np.ndarray, model_m: bool
         return dict(zip(names, values, strict=True))
 
     current = np.abs(sel(state["current"]))
+    dance_torque = np.abs(sel(torque))
+    peak_torque = np.nanmax(dance_torque, axis=0)
     block = {
         "peak_speed_over_urdf_limit": top(by_name(dance_speed_ratio(state))),
         "controller_reference_error_rad_max": top(
             by_name(np.nanmax(np.abs(sel(state["target_position"]) - sel(state["position"])), axis=0))
         ),
-        "peak_torque_nm": top(by_name(np.nanmax(np.abs(sel(torque)), axis=0)), 5, 1),
+        "peak_torque_nm": top(by_name(peak_torque), 5, 1),
         "peak_current_a": top(by_name(np.nanmax(current, axis=0)), 5, 2),
     }
     temperature = sel(state["temperature"])
@@ -434,9 +542,17 @@ def _dance_block(state: dict[str, np.ndarray], torque: np.ndarray, model_m: bool
         at_limit = current >= AT_CURRENT_LIMIT * limit
         seconds = state_intervals(state)[dance] @ at_limit
         block["peak_current_over_firmware_limit"] = top(by_name(np.nanmax(current, axis=0) / limit))
-        block["time_at_current_limit_s"] = {
-            name: round(float(s), 3) for name, s in sorted(by_name(seconds).items(), key=lambda kv: -kv[1]) if s > 0
-        }
+        block["time_at_current_limit_s"] = _positive_seconds(by_name(seconds))
+    if limits is not None:
+        # a joint the file does not list compares with NaN: no ratio, and never above a rating
+        gear, repeated, current_limit = (
+            np.array([limits[key].get(name, math.nan) for name in names])
+            for key in ("gear_peak_torque", "gear_repeated_torque", "current_limit")
+        )
+        above = state_intervals(state)[dance] @ (dance_torque > repeated)
+        block["peak_torque_over_gear_rating"] = top(by_name(peak_torque / gear))
+        block["time_above_repeated_rating_s"] = _positive_seconds(by_name(above))
+        block["peak_current_over_limit"] = top(by_name(np.nanmax(current, axis=0) / current_limit))
     return block
 
 
@@ -458,12 +574,18 @@ def _states_block(state: dict[str, np.ndarray]) -> dict:
     }
 
 
-def summarize(run_dir: Path) -> dict:
-    """Summary of one recorded run (see the module docstring), in plain JSON values."""
+def summarize(run_dir: Path, limits_from: Path | None = None) -> dict:
+    """Summary of one recorded run (see the module docstring), in plain JSON values; ``limits_from`` adds the
+    ratios to the per-joint limits of that file (:func:`load_limits`, whose errors it raises)."""
+    limits = load_limits(limits_from) if limits_from is not None else None
+    limits_model = limits_robot_model(limits_from) if limits_from is not None else None
     with warnings.catch_warnings():
         # quantities the robot does not report (e.g. the simulator's currents) are NaN throughout
         warnings.filterwarnings("ignore", "All-NaN slice", RuntimeWarning)
-        return strict(_summarize(Path(run_dir)))
+        summary = _summarize(Path(run_dir), limits, limits_model)
+    if limits_from is not None:
+        summary["limits_from"] = str(limits_from)
+    return strict(summary)
 
 
 def _read_steps(run_dir: Path) -> dict[str, np.ndarray] | None:
@@ -482,7 +604,9 @@ def _outcome(run: dict) -> str | None:
     return (run.get("outcome") or {}).get("result")
 
 
-def _summarize(run_dir: Path) -> dict:
+def _summarize(
+    run_dir: Path, limits: dict[str, dict[str, float]] | None = None, limits_model: str | None = None
+) -> dict:
     run = json.loads((run_dir / "run.json").read_text())
     options = run.get("options", {})
     use_base = options.get("use_base", True)
@@ -507,7 +631,7 @@ def _summarize(run_dir: Path) -> dict:
         scale = arm6_torque_scale(state)
         summary["states"] = _states_block(state)
         model_m = str(run.get("robot_model") or "").upper() == "M"
-        dance = _dance_block(state, scaled_torque(state, scale["factor"]), model_m)
+        dance = _dance_block(state, scaled_torque(state, scale["factor"]), model_m, limits)
         if dance is not None:
             summary["dance_phase"] = dance
         battery = state["battery"].astype(np.float64)
@@ -518,6 +642,9 @@ def _summarize(run_dir: Path) -> dict:
             }
         summary["arm6_torque_scale"] = {**scale, "factor": round(scale["factor"], 4)}
         found = record_warnings(state, _steps_duration(steps), _outcome(run))
+        if limits is not None and dance is not None:
+            names = [str(n) for n in state["dance_joint_names"]]
+            found += limits_warnings(limits, limits_model, run.get("robot_model"), names)
     summary["warnings"] = found
     return summary
 
@@ -588,10 +715,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("runs", nargs="+", type=Path, help="Run directories (runs/<date>_dance-<mode>).")
     parser.add_argument("--json", type=Path, default=None, help="Write the summaries to this file.")
     parser.add_argument("--export-motion", type=Path, default=None, help="Motion file of the measured dance phase.")
+    parser.add_argument(
+        "--limits-from",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help=(
+            "Per-joint torque and current limits (JSON, written by rby1_lab's tools/dance/write_limits_file.py): adds"
+            " the dance phase's torque and current ratios to them."
+        ),
+    )
     args = parser.parse_args(argv)
     if args.export_motion and len(args.runs) != 1:
         raise SystemExit("--export-motion takes one run.")
-    summaries = [summarize(run) for run in args.runs]
+    if args.limits_from is not None:
+        # a bad file is a usage error, found before any run is read
+        try:
+            load_limits(args.limits_from)
+        except (OSError, ValueError) as error:
+            parser.error(f"--limits-from: {error}")
+    summaries = [summarize(run, args.limits_from) for run in args.runs]
     for item in summaries:
         print(json.dumps(item, indent=1, allow_nan=False))
         for line in item["warnings"]:

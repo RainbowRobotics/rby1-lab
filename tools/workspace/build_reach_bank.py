@@ -55,9 +55,14 @@ import numpy as np
 import pinocchio as pin
 from scipy.spatial.transform import Rotation
 
-# one reader of the core's ranges for every tool that loads the URDF
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dance"))
-from motion_io import core_joint_limits  # noqa: E402
+# load_urdf narrows with the shared rule and the bank records the shared ranges, so the bank, the dance tools and the
+# robot check agree on one core range. The installed rby1_lab wins over this tree's src, as for tools/dance/motion_io.
+try:
+    from rby1_lab.assets.core_joint_limits import apply_core_joint_limits, core_joint_limits
+except ModuleNotFoundError:
+    # a checkout without the package installed: the reader is a standard-library file in its source tree
+    sys.path.append(str(Path(__file__).resolve().parents[2] / "src"))
+    from rby1_lab.assets.core_joint_limits import apply_core_joint_limits, core_joint_limits
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ASSET_DIR = PROJECT_ROOT / "src" / "rby1_lab" / "assets" / "data" / "robots" / "rby1"
@@ -102,21 +107,6 @@ NOMINAL_RPY = (0.0, -0.5, 0.0)
 
 HEAD_SPHERE = {"link": "link_head_1", "center": (0.03, 0.0, 0.04), "radius": 0.14}
 """Conservative sphere around the head, which has no collision geometry in the URDF."""
-
-
-def apply_core_joint_limits(model: pin.Model, urdf_path: Path) -> pin.Model:
-    """Narrow the model's joint ranges to those the robot's core enforces, in place, and return the model.
-
-    The reference URDF is newer than the robot's core and wider than it on some joints (``right_arm_6``,
-    ``torso_5``, the head); a pose drawn from the wider range could be one the robot refuses. The ranges come
-    from ``urdf/core_joint_limits.json`` next to the URDF, the same file and rule as
-    ``tools/dance/motion_io.load_model``; a URDF the file does not list keeps its own ranges.
-    """
-    for name, (lower, upper) in core_joint_limits(Path(urdf_path)).items():
-        index = model.joints[model.getJointId(name)].idx_q
-        model.lowerPositionLimit[index] = max(model.lowerPositionLimit[index], lower)
-        model.upperPositionLimit[index] = min(model.upperPositionLimit[index], upper)
-    return model
 
 
 def load_urdf(urdf_path: Path) -> tuple[pin.Model, dict[str, dict]]:

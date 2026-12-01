@@ -49,7 +49,6 @@ args_cli = parser.parse_args()
 import math
 import sys
 from dataclasses import MISSING
-from pathlib import Path
 from xml.etree import ElementTree
 
 import numpy as np
@@ -63,6 +62,10 @@ from isaaclab.sim import SimulationContext
 from isaaclab.utils import configclass, instantiate, replace
 
 from rby1_lab.assets import RBY1_LAB_ASSETS_DIR
+
+# the one reader of urdf/core_joint_limits.json for every tool that loads the URDF, so every URDF model here has the
+# core's ranges
+from rby1_lab.assets.core_joint_limits import apply_core_joint_limits
 from rby1_lab.assets.robots import (
     RBY1_A_CFG,
     RBY1_A_GRIPPER_CFG,
@@ -71,10 +74,6 @@ from rby1_lab.assets.robots import (
     RBY1_M_GRIPPER_CFG,
     RBY1_M_HIGH_PD_CFG,
 )
-
-# the workspace tools hold the one reader of urdf/core_joint_limits.json, so every URDF model here has the core's ranges
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "workspace"))
-from build_reach_bank import apply_core_joint_limits
 
 ROBOT_CFGS = {"a": RBY1_A_CFG, "m": RBY1_M_CFG}
 HIGH_PD_CFGS = {"a": RBY1_A_HIGH_PD_CFG, "m": RBY1_M_HIGH_PD_CFG}

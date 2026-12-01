@@ -113,11 +113,11 @@ from rby1_lab.tasks.reach.mdp.reference_generator import stream_tick  # noqa: E4
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_DIR / "deploy"))
 
+from rby1_reach_runtime.dance_command_law import DanceCommandLaw, JointTargetLimits, decision_every  # noqa: E402
 from rby1_reach_runtime.dance_contract import DanceContract, load_dance_contract  # noqa: E402
 from rby1_reach_runtime.dance_session import (  # noqa: E402
     RUNTIME_BASE_VELOCITY_SOURCE,
     DanceObservationBuilder,
-    limit_wheel_speed,
     odometry_velocity_body,
 )
 from rby1_reach_runtime.policy import NumpyPolicy, OnnxPolicy  # noqa: E402
@@ -218,7 +218,7 @@ def runtime_base_velocities(base_pose: np.ndarray, period: float) -> np.ndarray:
     """The base velocity the runtime observes at each decision of a trace, from the decisions' base poses.
 
     Zero at decision 0 (the robot starts at rest), then the odometry difference over the decision before
-    (``odometry_velocity_body`` of ``deploy/rby1_reach_runtime/dance_session.py``).
+    (``odometry_velocity_body`` of ``deploy/rby1_reach_runtime/dance_command_law.py``).
 
     Args:
         base_pose: Measured base pose ``(x, y, yaw)`` at each decision, shape (decisions, 3).
@@ -267,11 +267,6 @@ The runtime clips to its robot model's range narrowed by ``joint_limit_factor``,
 a difference between the two ranges does not show in the parity."""
 
 
-def decision_every(contract: DanceContract) -> int:
-    """Stream steps per decision, as the runtime counts them (``DanceSession._run``); the loader keeps it whole."""
-    return max(1, int(round(contract.rate / contract.decision_rate)))
-
-
 def last_send_step(decision: int, decimation: int, physics_dt: float, stream_rate: float) -> int:
     """The physics step of a decision, 0 to ``decimation - 1``, on which the action terms send its last command.
 
@@ -297,16 +292,17 @@ def runtime_commands(
 ) -> dict[str, np.ndarray]:
     """The commands the runtime's control mode computes at stream ``steps`` from the policy's actions.
 
-    The command law of ``DanceSession._run`` (``deploy/rby1_reach_runtime/dance_session.py``, control mode) without
-    the robot: decision ``k`` (step ``k * every``) takes the joint correction ``ramp * speed * joint_scale * action``
-    and the base correction ``ramp * base_scale * action``. Its joint target is the reference at the command time, one
-    decision ahead, plus the correction. With ``target_interpolation`` "hold" that target is sent until the next
-    decision; with "smooth" every step sends the reference one decision ahead of the step plus the correction
-    interpolated from the last decision's by ``(step - k * every) / every``. The base command is likewise the
-    reference velocity at the command time (hold) or at the step (smooth) plus its correction, times the speed. Joint
-    targets are clipped to the joint range and to ``max_target_lead`` around the measured joints, base commands to the
-    velocity and wheel speed limits. ``tests/test_policy_export.py`` checks this copy of the law against the runtime's
-    golden record (``deploy/tests/data/dance_commands_golden.npz``).
+    Runs the runtime's own command law, :class:`DanceCommandLaw` (``deploy/rby1_reach_runtime/dance_command_law.py``),
+    without the robot, step by step from step 0 to the last of ``steps``: decision ``k`` (step ``k * every``) takes
+    ``actions[k]``. Its joint correction is ``ramp * speed * joint_scale * action`` and its base correction
+    ``ramp * base_scale * action``; its joint target is the reference at the command time, one decision ahead, plus
+    the correction. With ``target_interpolation`` "hold" that target is sent until the next decision; with "smooth"
+    every step sends the reference one decision ahead of the step plus the correction interpolated from the one
+    streamed until the decision by ``(step - k * every) / every``. The base command is likewise the reference velocity
+    at the command time (hold) or at the step (smooth) plus its correction, times the speed, clipped to the velocity
+    and wheel speed limits. Joint targets are clipped to the joint range and to ``max_target_lead`` around the
+    measured joints (:class:`JointTargetLimits`). ``tests/test_policy_export.py`` checks the result against the
+    runtime's golden record (``deploy/tests/data/dance_commands_golden.npz``).
 
     Args:
         contract: The bundle's contract; its motion is the reference.
@@ -325,46 +321,40 @@ def runtime_commands(
         the simulation's joint term keeps as its processed action), ``joint_stream_target``, the joint target sent,
         and ``se2_command``, the base command sent.
     """
-    policy, motion = contract.policy, contract.motion
     every, period = decision_every(contract), 1.0 / contract.rate
     n = len(contract.joint_names)
     actions = np.asarray(actions, dtype=np.float64)
     steps = np.asarray(steps, dtype=np.int64)
+    positions = np.asarray(positions, dtype=np.float64)
     decisions = len(actions)
     if steps.ndim != 1 or (len(steps) > 0 and (steps.min() < 0 or steps.max() >= decisions * every)):
         raise ValueError(f"The steps must lie in the {decisions} decisions of the actions ({decisions * every} steps).")
-    ramp = np.ones(decisions)
-    if policy_ramp_time > 0.0:
-        ramp = np.minimum(1.0, np.arange(decisions) * every * period / policy_ramp_time)
-    joint_corrections = (ramp * speed * policy.joint_scale)[:, None] * actions[:, :n]
-    base_corrections = ramp[:, None] * np.asarray(policy.base_scale) * actions[:, n:]
-    lead = contract.max_target_lead
-    se2_settings = contract.raw["control"]["se2"]
+    if len(positions) != len(steps):
+        raise ValueError(f"{len(positions)} rows of measured joints for {len(steps)} steps.")
+    law = DanceCommandLaw(
+        contract,
+        contract.motion,
+        "control",
+        speed_scale=speed,
+        start_time=start_time,
+        policy_ramp_time=policy_ramp_time,
+    )
+    lower, upper = (np.broadcast_to(np.asarray(end, dtype=np.float64), (n,)) for end in (lower, upper))
+    limits = JointTargetLimits(lower, upper, np.arange(n), contract.max_target_lead)
+    rows_of_step: dict[int, list[int]] = {}
+    for row, step in enumerate(steps.tolist()):
+        rows_of_step.setdefault(step, []).append(row)
     commands = {key: np.zeros((len(steps), 3 if key == "se2_command" else n)) for key in TRACE_COMMANDS}
-    for row, (step, position) in enumerate(zip(steps, np.asarray(positions, dtype=np.float64), strict=True)):
-        k = int(step) // every
+    # every step, not only the asked ones: the law carries its interpolation and a held base command from step to step
+    for step in range(int(steps.max()) + 1 if len(steps) > 0 else 0):
         t = start_time + step * period * speed
-        t_command = start_time + k * every * period * speed + every * period * speed
-        # the correction streamed until decision k: the last decision's (none before the first)
-        previous = joint_corrections[k - 1] if k > 0 else np.zeros(n)
-        previous_base = base_corrections[k - 1] if k > 0 else np.zeros(3)
-        fraction = min(max((step - k * every) / every, 0.0), 1.0)
-        decision_target = motion.sample(motion.joint_pos, t_command) + joint_corrections[k]
-        commands["joint_target"][row] = np.clip(decision_target, lower, upper)
-        if contract.target_interpolation == "smooth":
-            correction = previous + fraction * (joint_corrections[k] - previous)
-            target = motion.sample(motion.joint_pos, t + every * period * speed) + correction
-        else:
-            target = decision_target
-        target = np.clip(target, lower, upper)
-        commands["joint_stream_target"][row] = np.clip(target, position - lead, position + lead)
-        if contract.se2_reference_interpolation == "smooth":
-            base_correction = previous_base + fraction * (base_corrections[k] - previous_base)
-            se2 = speed * (motion.sample(motion.base_vel_b, t) + base_correction)
-        else:
-            se2 = speed * (motion.sample(motion.base_vel_b, t_command) + base_corrections[k])
-        se2 = np.clip(se2, -contract.se2_velocity_limit, contract.se2_velocity_limit)
-        commands["se2_command"][row] = limit_wheel_speed(se2, se2_settings)
+        if step % every == 0:
+            law.decide(step, t, actions[step // every])
+        targets, se2 = law.command(step, t)
+        for row in rows_of_step.get(step, ()):
+            commands["joint_target"][row] = np.clip(law.decision_targets, lower, upper)
+            commands["joint_stream_target"][row] = limits.apply(targets, positions[row])
+            commands["se2_command"][row] = se2
     return commands
 
 

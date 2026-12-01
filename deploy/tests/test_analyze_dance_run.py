@@ -605,6 +605,165 @@ def test_arm6_without_current_keeps_the_torques(tmp_path):
     assert summary["arm6_torque_scale"] == {"factor": 1.0, "measured_torque_per_ampere": None, "legacy_core": False}
 
 
+# -- torque and current against the limits of a --limits-from file
+
+
+TEST_LIMITS = {
+    "gear_peak_torque": {**dict.fromkeys(DANCE_JOINTS, 100.0), "torso_1": 400.0},
+    "gear_repeated_torque": {**dict.fromkeys(DANCE_JOINTS, 50.0), "torso_1": 200.0},
+    "drive_peak_torque": dict.fromkeys(DANCE_JOINTS, 150.0),
+    "current_limit": {**dict.fromkeys(DANCE_JOINTS, 10.0), "right_arm_3": 5.0},
+}
+"""Round numbers that are not the robot's: every ratio must come from the file, none from the tool's own tables."""
+LIMIT_KEYS = ("peak_torque_over_gear_rating", "time_above_repeated_rating_s", "peak_current_over_limit")
+
+
+def write_limits(
+    path: Path, tables: dict | None = None, without: str | None = None, robot_model: str | None = None
+) -> Path:
+    """A limits file of ``tables`` (default :data:`TEST_LIMITS`), the joint ``without`` left out of every table;
+    ``robot_model`` goes to ``source`` as the writer puts it."""
+    tables = {key: {n: v for n, v in table.items() if n != without} for key, table in (tables or TEST_LIMITS).items()}
+    source = {"written_by": "a test", **({"robot_model": robot_model} if robot_model else {})}
+    path.write_text(json.dumps({**tables, "source": source}))
+    return path
+
+
+def limits_record(tmp_path) -> Path:
+    # the posture move's torques and currents are larger than the dance's and must not count
+    torque = {"posture": [500.0] * 3, "dance": [100.0, 300.0, -250.0, 200.0, 10.0]}
+    current = {"posture": [12.0] * 3, "dance": [1.0, 2.0, -6.5, 3.0, 1.0]}
+
+    def make(phase, k, state):
+        if phase in torque:
+            # torso_2 would lead every ratio (90 of 100) if the file listed it
+            state.torque = {"torso_1": torque[phase][k], "right_arm_3": 0.1 * torque[phase][k], "torso_2": 90.0}
+            state.current = {"right_arm_3": current[phase][k]}
+
+    states = phased_states({"idle": 2, "posture": 3, "dance": 5, "stop": 2}, make)
+    return write_record(tmp_path, states, plain_steps(5))
+
+
+def test_summary_reports_torque_against_limits(tmp_path):
+    directory = limits_record(tmp_path / "run")
+    limits = write_limits(tmp_path / "limits.json", without="torso_2")
+    plain, rated = tool().summarize(directory), tool().summarize(directory, limits)
+    dance = rated["dance_phase"]
+    # torso_1 peaks at 300 of 400 and is above 200 in two dance states, 5 ms each (the state at exactly 200 is not
+    # above it, as the lab's torque report counts); right_arm_3 peaks at 30 of 100
+    assert list(dance["peak_torque_over_gear_rating"].items())[:2] == [("torso_1", 0.75), ("right_arm_3", 0.3)]
+    assert dance["time_above_repeated_rating_s"] == {"torso_1": 0.01}
+    assert next(iter(dance["peak_current_over_limit"].items())) == ("right_arm_3", 1.3)
+    # a joint the file does not list has no figure, and the reader is told
+    assert all("torso_2" not in dance[key] for key in LIMIT_KEYS)
+    assert rated["warnings"] == [
+        *plain["warnings"],
+        "the limits file does not list torso_2: no torque or current ratio",
+    ]
+    assert rated["limits_from"] == str(limits)
+    # without the file nothing changes; with it, the keys and the warning are only added
+    assert all(key not in plain["dance_phase"] for key in LIMIT_KEYS) and "limits_from" not in plain
+    del rated["limits_from"]
+    rated["warnings"] = plain["warnings"]
+    for key in LIMIT_KEYS:
+        del dance[key]
+    assert rated == plain
+
+
+def test_limit_ratios_take_the_corrected_arm6_torque_and_any_robot_model(tmp_path):
+    # arm_6 reaches 25.1 N*m at 1.5 A as recorded, 12.4 corrected: only the uncorrected torque is above 20
+    repeated = {**TEST_LIMITS["gear_repeated_torque"], "right_arm_6": 20.0, "left_arm_6": 10.0}
+    limits = write_limits(tmp_path / "limits.json", {**TEST_LIMITS, "gear_repeated_torque": repeated})
+    ratio, factor = 200 * 0.0837, 0.0414 / 0.0837
+    summary = tool().summarize(current_record(tmp_path, "M", ratio=ratio, arm6_current=arm6_current), limits)
+    assert summary["arm6_torque_scale"]["legacy_core"] is True
+    dance = summary["dance_phase"]
+    # arm_6 peaks at 1.5 A: the legacy core's torque times 0.0414 / 0.0837 is what the gear ratings are compared with
+    expected = round(ratio * 1.5 * factor / 100.0, 3)
+    assert dance["peak_torque_over_gear_rating"]["right_arm_6"] == dance["peak_torque_over_gear_rating"]["left_arm_6"]
+    assert dance["peak_torque_over_gear_rating"]["right_arm_6"] == pytest.approx(expected, abs=1e-3)
+    above_10 = sum(ratio * factor * arm6_current(k) > 10.0 for k in range(400)) * STATE_PERIOD
+    assert above_10 > 0
+    assert dance["time_above_repeated_rating_s"] == pytest.approx({"left_arm_6": above_10}, abs=1e-3)
+    # the file's current limit (5 A), not the tool's Model M table (9 A)
+    assert dance["peak_current_over_limit"]["right_arm_3"] == round(9.1 / 5.0, 3)
+    assert dance["peak_current_over_firmware_limit"]["right_arm_3"] == pytest.approx(1.011)
+    # the tool's own table is Model M's; the file is applied to any record, quietly when it names no model
+    model_a = tool().summarize(current_record(tmp_path, "A"), limits)
+    assert "peak_current_over_firmware_limit" not in model_a["dance_phase"]
+    assert model_a["dance_phase"]["peak_current_over_limit"]["right_arm_3"] == round(9.1 / 5.0, 3)
+    assert model_a["warnings"] == []
+
+
+def test_a_limits_file_for_another_model_or_other_joints_is_flagged(tmp_path, capsys):
+    # the figures stay: the reader decides whether the other model's limits hold for this robot
+    model_a = tool().summarize(current_record(tmp_path, "A"), write_limits(tmp_path / "m.json", robot_model="M"))
+    assert model_a["warnings"] == [
+        "the limits file is for Model M, the record is Model A: its torque and current ratios use Model M's limits"
+    ]
+    assert model_a["dance_phase"]["peak_current_over_limit"]["right_arm_3"] == round(9.1 / 5.0, 3)
+    lower_case = write_limits(tmp_path / "m_lower.json", robot_model="m")
+    assert tool().summarize(current_record(tmp_path, "M"), lower_case)["warnings"] == []
+    # a hand-written file keyed by actuator group loads, but names no joint of the record
+    by_group = {key: {"arm_elbow": 28.0, "torso_lower": 300.0} for key in TEST_LIMITS}
+    groups = write_limits(tmp_path / "groups.json", by_group)
+    assert tool().main([str(limits_record(tmp_path / "run")), "--limits-from", str(groups)]) == 0
+    printed = capsys.readouterr()
+    assert all(json.loads(printed.out)["dance_phase"][key] == {} for key in LIMIT_KEYS)
+    assert "warning: " in printed.err and "the limits file lists none of the record's dance joints" in printed.err
+
+
+def _without_table(tables: dict, key: str) -> dict:
+    return {k: v for k, v in tables.items() if k != key}
+
+
+BAD_LIMITS = {
+    "not-json": ("{", "is not JSON"),
+    "a-list": ("[]", "not a JSON object"),
+    "missing-table": (_without_table(TEST_LIMITS, "current_limit"), r"has no table \['current_limit'\]"),
+    "empty-table": ({**TEST_LIMITS, "drive_peak_torque": {}}, "not a non-empty object"),
+    "nan": ({**TEST_LIMITS, "current_limit": {"torso_1": math.nan}}, "not a finite number above zero"),
+    "zero": ({**TEST_LIMITS, "gear_peak_torque": {**TEST_LIMITS["gear_peak_torque"], "head_0": 0}}, "above zero"),
+    "bool": ({**TEST_LIMITS, "gear_repeated_torque": {"torso_1": True}}, "above zero"),
+    "text": ({**TEST_LIMITS, "gear_peak_torque": {"torso_1": "647"}}, "above zero"),
+    # a JSON integer too large for a float
+    "huge-integer": ({**TEST_LIMITS, "gear_repeated_torque": {"torso_1": 10**400}}, "above zero"),
+    "other-joints": (
+        {**TEST_LIMITS, "current_limit": _without_table(TEST_LIMITS["current_limit"], "head_1")},
+        r"name different joints: \['head_1'\]",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(BAD_LIMITS))
+def test_bad_limits_files_are_rejected(tmp_path, case):
+    content, message = BAD_LIMITS[case]
+    path = tmp_path / "limits.json"
+    # json.dumps writes NaN as the bare token NaN, as a hand-edited file could
+    path.write_text(content if isinstance(content, str) else json.dumps(content))
+    with pytest.raises(ValueError, match=message):
+        tool().load_limits(path)
+    # a usage error (status 2), before any run is read
+    with pytest.raises(SystemExit) as stopped:
+        tool().main([str(tmp_path / "no-run"), "--limits-from", str(path)])
+    assert stopped.value.code == 2
+
+
+def test_limits_from_on_the_command_line(tmp_path, capsys):
+    directory = limits_record(tmp_path / "run")
+    limits = write_limits(tmp_path / "limits.json")
+    output = tmp_path / "summary.json"
+    assert tool().main([str(directory), "--limits-from", str(limits), "--json", str(output)]) == 0
+    written = json.loads(output.read_text())[0]
+    assert written["limits_from"] == str(limits)
+    assert written["dance_phase"]["peak_torque_over_gear_rating"]["torso_2"] == 0.9
+    assert json.loads(capsys.readouterr().out) == written
+    # a file that is not there is a usage error too
+    with pytest.raises(SystemExit) as stopped:
+        tool().main([str(directory), "--limits-from", str(tmp_path / "missing.json")])
+    assert stopped.value.code == 2
+
+
 # -- the robot's records
 
 
@@ -622,8 +781,12 @@ def test_robot_1_60_records_are_from_a_legacy_core(tmp_path):
         pytest.skip(f"no robot records: {UPC_1_60}")
     before = record_files(UPC_1_60)
     summaries = {path.name: tool().summarize(path) for path in records}
+    with_limits = tool().summarize(UPC_1_60 / "20261124_112103_dance-control", write_limits(tmp_path / "limits.json"))
     # the robot's records are evidence: the analysis only reads them
     assert record_files(UPC_1_60) == before
+    # a file of the record's 22 dance joints adds the figures and no warning
+    assert all(with_limits["dance_phase"][key] for key in LIMIT_KEYS)
+    assert with_limits["warnings"] == summaries["20261124_112103_dance-control"]["warnings"]
     for summary in summaries.values():
         json.dumps(summary, allow_nan=False)
     legacy = {name: summary for name, summary in summaries.items() if name.startswith(LEGACY_CORE_DAYS)}

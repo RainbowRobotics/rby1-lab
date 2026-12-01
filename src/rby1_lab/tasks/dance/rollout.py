@@ -9,7 +9,9 @@ One definition of the rollout: the deterministic settings (:func:`prepare_rollou
 (:func:`decision_steps`), how an environment that ends early is counted (:func:`record_ended`, :func:`ended_reasons`),
 the per-physics-step hook (:func:`before_each_physics_step`, :func:`check_physics_step_sampling`) with the extremes it
 collects (:class:`PhysicsExtremes`), the tracking errors at the time of the measured state (:func:`tracking_errors`)
-and the report arithmetic (:func:`summarize_tracking`, :func:`outside_support_seconds`).
+and the report arithmetic (:func:`summarize_tracking`, :func:`outside_support_seconds`). :class:`DanceMetrics`
+accumulates all of it over an evaluation and builds the evaluation report; :class:`EvaluationRun` is what the report
+names besides the measurements.
 
 The scripts that run a checkpoint (these two and ``scripts/export_dance_policy.py``) also share its check against the
 configuration it was trained with (:func:`require_training_config`), the choice of the checkpoint when none is named
@@ -327,6 +329,283 @@ def outside_support_seconds(margins: Sequence[torch.Tensor], step_dt: float) -> 
     outside = sum(int((margin < 0.0).sum()) for margin in margins)
     measured = sum(margin.numel() for margin in margins)
     return outside / measured * len(margins) * step_dt if measured else 0.0
+
+
+_TRACKING_ERRORS: tuple[str, ...] = ("joint_error", "keypoint_error", "base_position_error", "base_yaw_error")
+"""The errors of :func:`tracking_errors` that :func:`summarize_tracking` reports."""
+
+
+def _ranked(names: Sequence[str], values: torch.Tensor, digits: int, *, smallest: bool = False, count: int = 6) -> dict:
+    """The ``count`` largest (or smallest) of per-name ``values``, in that order, rounded to ``digits``."""
+    pairs = sorted(zip(names, values.tolist(), strict=True), key=lambda kv: kv[1] if smallest else -kv[1])
+    return {name: round(value, digits) for name, value in pairs[:count]}
+
+
+def _concatenated(rows: Sequence[torch.Tensor]) -> torch.Tensor:
+    """The rows recorded at each decision one after the other, as float32."""
+    return torch.cat([row.reshape(-1, *row.shape[1:]) for row in rows]).float()
+
+
+@dataclass(frozen=True)
+class EvaluationRun:
+    """What an evaluation ran, as its report names it besides the measurements (:meth:`DanceMetrics.report`).
+
+    A parameter object: the script fills it during its setup, so that the report takes the run's description in one
+    value and the measurements from :class:`DanceMetrics` alone.
+    """
+
+    task: str
+    policy: str
+    """The ``--policy`` choice; the report names the checkpoint instead when there is one."""
+    checkpoint: str | Path | None
+    motion: str | Path
+    """The motion file the rollout played."""
+    motion_duration: float
+    """Duration of the motion [s]."""
+    decisions: int
+    """Decisions the rollout ran (:func:`decision_steps`)."""
+    seed: int
+    capsule_threshold: float
+    """Capsule distance below which the self-collision penalty acts [m]."""
+    observation_drift_std: float
+    """Odometry drift the base pose observation adds although corruption is off [m]."""
+    training: dict[str, Any] | None
+    """The ``training`` block (:func:`require_training_config`); None without a checkpoint."""
+    assets: dict[str, Any]
+    """The ``assets`` block (:func:`asset_record`)."""
+    torque_urdf: str | Path
+    """Robot description of the link-torque tool (:func:`link_torque_report`)."""
+    torque_smoothing: float
+    """Gaussian sigma the link-torque tool smooths the positions with [s] (:data:`TORQUE_SMOOTHING`)."""
+
+
+class DanceMetrics:
+    """What the dance evaluation measures over a rollout, and the report it makes of it.
+
+    The caller steps the environment and hands over what it reads, as tensors: every physics step the joint and base
+    positions and the ratios :class:`PhysicsExtremes` keeps (:meth:`sample_physics_step`, from the hook of
+    :func:`before_each_physics_step`); after every step the terminations (:meth:`end_step`) and then, while any
+    environment runs, the tracking errors and support margins of the decision (:meth:`record_decision`). An
+    environment counts until its first episode ends: :attr:`alive` leaves it out of every later sample.
+
+    :meth:`report` builds the report (``report_version`` 2: its keys, their order and rounding), the link-torque tool
+    gets :meth:`physics_trajectory` and :meth:`physics_lengths`. An accumulator: the loop hands over each sample as it
+    reads it and only this class knows how samples become the report, so the script keeps stepping and file writing,
+    and the report is tested without a simulator (the environment's objects stay with the caller).
+
+    Args:
+        num_envs: Number of environments.
+        joint_names: Names of the J joints of the samples.
+        body_names: Names of the B keypoint bodies of the tracking errors.
+        pair_names: Names of the P capsule pairs.
+        physics_dt: Time between two physics steps [s].
+        decimation: Physics steps per decision.
+        device: Device of the samples.
+    """
+
+    def __init__(
+        self,
+        num_envs: int,
+        joint_names: Sequence[str],
+        body_names: Sequence[str],
+        pair_names: Sequence[str],
+        *,
+        physics_dt: float,
+        decimation: int,
+        device: torch.device | str,
+    ):
+        self.num_envs = num_envs
+        self.joint_names = list(joint_names)
+        self.body_names = list(body_names)
+        self.pair_names = list(pair_names)
+        self.physics_dt = physics_dt
+        self.decimation = decimation
+        self.alive = torch.ones(num_envs, dtype=torch.bool, device=device)
+        """Whether each environment still runs its first episode."""
+        self.ended_at = torch.full((num_envs,), math.nan, device=device)
+        """Rollout time each environment ended at [s], NaN while it runs."""
+        self.ended_terms: list[list[str]] = [[] for _ in range(num_envs)]
+        """Termination terms that ended each environment, empty while it runs."""
+        self.extremes = PhysicsExtremes(num_envs, len(self.joint_names), len(self.pair_names), physics_dt, device)
+        self._positions: list[torch.Tensor] = []
+        self._tracking: dict[str, list[torch.Tensor]] = {name: [] for name in _TRACKING_ERRORS}
+        self._zmp_margins: list[torch.Tensor] = []
+        self._zmp_margin_times: list[float] = []
+        self._step_end_time: float | None = None
+
+    @property
+    def step_dt(self) -> float:
+        """Time between decisions [s], the product Isaac Lab's ``ManagerBasedEnv.step_dt`` is.
+
+        The report's one decision clock: the ends and margin times of :meth:`end_step` and the time outside the
+        support use it, so they cannot disagree.
+        """
+        return self.physics_dt * self.decimation
+
+    @property
+    def physics_samples(self) -> int:
+        """Samples :meth:`sample_physics_step` took so far."""
+        return len(self._positions)
+
+    def sample_physics_step(
+        self,
+        positions: torch.Tensor,
+        *,
+        speed_ratio: torch.Tensor,
+        controller_error: torch.Tensor,
+        pair_distance: torch.Tensor,
+        applied_ratio: torch.Tensor,
+        computed_ratio: torch.Tensor,
+    ) -> None:
+        """Take the sample of the state a physics step starts from; after the last step once more, of the final state.
+
+        Args:
+            positions: Joint and base positions, shape (N, D): the link torques need the accelerations between
+                decisions.
+            speed_ratio: Joint speed over its limit, shape (N, J).
+            controller_error: Distance between the controller's reference and the joint [rad], shape (N, J).
+            pair_distance: Capsule distances [m], shape (N, P).
+            applied_ratio: Magnitude of the applied effort of the physics step before over the simulated effort
+                limit, shape (N, J).
+            computed_ratio: The same of the computed effort, before the limit clips it, shape (N, J).
+
+        The first sample's efforts are left out: they are the reset's, computed before any action set a target.
+        """
+        sample = len(self._positions)
+        self._positions.append(positions.clone())
+        self.extremes.update(
+            self.alive,
+            speed_ratio=speed_ratio,
+            controller_error=controller_error,
+            pair_distance=pair_distance,
+            time=sample * self.physics_dt,
+            at_decision=sample > 0 and sample % self.decimation == 0,
+        )
+        if sample > 0:
+            self.extremes.update_effort(self.alive, applied_ratio=applied_ratio, computed_ratio=computed_ratio)
+
+    def end_step(self, step: int, dones: torch.Tensor, termination_manager: Any) -> None:
+        """Mark the environments whose first episode ended in decision ``step``, with the terms that fired.
+
+        Call it right after ``env.step``, before :meth:`record_decision` (:func:`record_ended`). The step ends at
+        ``(step + 1) * step_dt`` of the rollout clock: the time of these ends and of the decision's margins.
+
+        Args:
+            step: Index of the decision just taken, from 0.
+            dones: Terminations of the step, shape (N,).
+            termination_manager: The environment's termination manager (:func:`ended_reasons`).
+        """
+        self._step_end_time = (step + 1) * self.step_dt
+        ended = record_ended(self.alive, self.ended_at, dones, self._step_end_time)
+        if ended.any():
+            ids = ended.nonzero().squeeze(-1)
+            for env_id, terms in zip(ids.tolist(), ended_reasons(termination_manager, ids), strict=True):
+                self.ended_terms[env_id] = terms
+
+    def record_decision(self, errors: Mapping[str, torch.Tensor], margin: torch.Tensor) -> None:
+        """Keep the tracking errors and support margins of the step :meth:`end_step` marked last, for the environments
+        still running.
+
+        Args:
+            errors: :func:`tracking_errors` of the decision's state; the keys the report does not use are ignored.
+            margin: Margin of the zero-moment point inside the support polygon [m] per environment and moving window
+                of the step, shape (N, W); negative is outside.
+        """
+        if self._step_end_time is None:
+            raise RuntimeError("record_decision() needs the step's end time: call end_step() after env.step first")
+        ids = self.alive.nonzero().squeeze(-1)
+        for name, rows in self._tracking.items():
+            rows.append(errors[name][ids])
+        self._zmp_margins.append(margin[ids])
+        self._zmp_margin_times.append(self._step_end_time)
+
+    def physics_trajectory(self) -> np.ndarray:
+        """Positions of every physics sample, shape (N, samples, D), for :func:`link_torque_report`."""
+        return torch.stack(self._positions, dim=1).cpu().numpy()
+
+    def physics_lengths(self) -> list[int]:
+        """Physics samples of each environment that belong to its first episode: every sample for one that ran to
+        the end, the samples before its end time for one that ended early."""
+        return [
+            int(round(float(t) / self.physics_dt)) if math.isfinite(t) else len(self._positions)
+            for t in self.ended_at.tolist()
+        ]
+
+    def report(self, run: EvaluationRun, link_torque: dict[str, Any]) -> dict[str, Any]:
+        """The evaluation report of what was recorded, JSON-ready and in its key order.
+
+        Args:
+            run: What the evaluation ran.
+            link_torque: The link-torque tool's report on :meth:`physics_trajectory`, or its error
+                (:func:`link_torque_report`).
+        """
+        names, extremes = self.joint_names, self.extremes
+        margins, margin_times = self._zmp_margins, self._zmp_margin_times
+        ended_early = torch.isfinite(self.ended_at)
+        tracking = summarize_tracking(
+            {name: _concatenated(rows) for name, rows in self._tracking.items()}, names, self.body_names
+        )
+        return {
+            "task": run.task,
+            "policy": run.policy if run.checkpoint is None else project_path(run.checkpoint),
+            "motion": project_path(run.motion),
+            "motion_duration_s": round(run.motion_duration, 2),
+            "environments": self.num_envs,
+            "completed": int((~ended_early).sum()),
+            "ended_early_at_s": [round(float(t), 2) for t in self.ended_at[ended_early].tolist()],
+            **tracking,
+            "peak_controller_error_rad (robot faults at 0.2)": _ranked(names, extremes.peak_controller_error, 3),
+            "peak_speed_over_urdf_limit": _ranked(names, extremes.peak_speed_ratio, 3),
+            "link_torque": link_torque,
+            "min_zmp_margin_cm": round(100.0 * float(_concatenated(margins).min()), 2),
+            "min_zmp_margin_at_s": round(
+                margin_times[min(range(len(margins)), key=lambda i: float(margins[i].min()))], 1
+            ),
+            "zmp_outside_support_s": round(outside_support_seconds(margins, self.step_dt), 3),
+            "min_capsule_distance_cm": round(100.0 * float(extremes.min_distance), 2),
+            "closest_capsule_pairs_cm": _ranked(self.pair_names, 100.0 * extremes.min_pair_distance, 1, smallest=True),
+            "capsule_penalty_threshold_cm": round(100.0 * run.capsule_threshold, 1),
+            "report_version": 2,
+            "report_note": (
+                "Not comparable with reports without report_version: tracking is now measured against the reference"
+                " at the time of the measured state (before: one decision later), the whole motion runs"
+                f" ({run.decisions} decisions), the run is seeded and the extrema are sampled every physics step."
+                " The 1 cm odometry noise of base_pose_error is observation corruption now and off;"
+                " observation_drift_std_m is what a drift_std override of the term still adds (0 without one)."
+                " Reports made before the odometry noise became corruption show observation_drift_std_m 0.01 and had"
+                " the noise in the observation."
+            ),
+            "seed": run.seed,
+            "ended_early_reason": [self.ended_terms[i] for i in ended_early.nonzero().squeeze(-1).tolist()],
+            "min_capsule_distance_at_s": round(float(extremes.min_distance_time), 3),
+            "min_capsule_distance_at_decisions_cm": round(100.0 * float(extremes.min_distance_at_decisions), 2),
+            "peak_applied_effort_over_sim_limit": _ranked(names, extremes.peak_effort_ratio, 3),
+            "peak_computed_effort_over_sim_limit": _ranked(names, extremes.peak_computed_effort_ratio, 3),
+            "applied_effort_at_sim_limit_s": _ranked(names, extremes.effort_saturated_seconds, 3),
+            "extrema_sampling_hz": round(1.0 / self.physics_dt),
+            "extrema_note": (
+                "peak_*, applied_effort_* and min_capsule_distance_* are sampled every physics step,"
+                " min_capsule_distance_at_decisions_cm only at decisions (the sampling before report_version 2)."
+                " An environment that ended early counts up to the state before its end (see ended_early_reason),"
+                " so one that self_collision ended can show a larger distance than the one that ended it."
+            ),
+            "effort_note": (
+                "Computed effort: the implicit drives' estimate stiffness * (target - position) + damping * (target"
+                " velocity - velocity); applied effort: the same clipped at the simulated effort limit, so its peak"
+                " is at most 1; Isaac Lab calls both approximate. Each is the effort of a physics step that ran: the"
+                " value of the reset, computed before the first target, is left out."
+                f" applied_effort_at_sim_limit_s is the most time in total one environment spent at"
+                f" {EFFORT_SATURATION:g} of the limit or above. Where the simulated limit is the drive's current"
+                " limit less its gravity share (rby1_drive_data.DANCE_EFFORT_LIMIT), this saturation is the"
+                " simulation's only sign of that limit."
+            ),
+            "observation_drift_std_m": run.observation_drift_std,
+            "checkpoint_sha256": run.training["checkpoint_sha256"] if run.training else None,
+            "motion_sha256": file_sha256(run.motion),
+            "assets": run.assets,
+            "torque_tool": {"urdf": project_path(run.torque_urdf), "smoothing_s": run.torque_smoothing},
+            "training": run.training,
+        }
 
 
 # -- the checkpoint, its training configuration and the provenance of a run (scripts-2, scripts-5, scripts-6)

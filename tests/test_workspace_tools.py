@@ -6,6 +6,7 @@
 """The workspace tools keep to the joint ranges the robot's core enforces; the gravity-cap tool reads its inputs."""
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -32,7 +33,8 @@ def test_workspace_loaders_keep_to_the_core_ranges(robot_model):
 
     from build_reach_bank import load_urdf
     from build_reach_sequence import kinematic_model
-    from motion_io import core_joint_limits
+
+    from rby1_lab.assets.core_joint_limits import core_joint_limits
 
     urdf = URDF_DIR / f"rby1_{robot_model}_v1.2.urdf"
     core = core_joint_limits(urdf)
@@ -58,6 +60,108 @@ def test_workspace_loader_narrows_like_the_dance_tools():
     bank_model, dance_model = load_urdf(DEFAULT_URDF)[0], load_model(DEFAULT_URDF)
     for name in JOINT_NAMES:
         assert _joint_range(bank_model, name) == pytest.approx(_joint_range(dance_model, name))
+
+
+def _ranges_by_the_rule(urdf: Path) -> dict[str, tuple[float, float]]:
+    """Revolute ranges [rad] of a URDF narrowed to its entry in core_joint_limits.json, worked out without the shared
+    reader so that a change of its rule shows: each end keeps the narrower bound."""
+    from xml.etree import ElementTree
+
+    ranges = {
+        joint.get("name"): (float(joint.find("limit").get("lower")), float(joint.find("limit").get("upper")))
+        for joint in ElementTree.parse(urdf).getroot().findall("joint")
+        if joint.get("type") == "revolute"
+    }
+    core = json.loads((urdf.parent / "core_joint_limits.json").read_text())["limits"][urdf.name]
+    for name, (lower, upper) in core.items():
+        ranges[name] = (max(ranges[name][0], lower), min(ranges[name][1], upper))
+    return ranges
+
+
+def _check_robot_urdf_loader():
+    """``load_urdf_model`` of scripts/check_robot.py, run without the Isaac Lab app the script launches on import, with
+    the narrowing helper it imports."""
+    import ast
+    import importlib
+    from xml.etree import ElementTree
+
+    script = ast.parse((PROJECT_ROOT / "scripts" / "check_robot.py").read_text(encoding="utf-8"))
+    loader = next(node for node in script.body if isinstance(node, ast.FunctionDef) and node.name == "load_urdf_model")
+    (source,) = [
+        node.module
+        for node in script.body
+        if isinstance(node, ast.ImportFrom) and "apply_core_joint_limits" in [alias.name for alias in node.names]
+    ]
+    namespace = {
+        "ElementTree": ElementTree,
+        "pin": pin,
+        "apply_core_joint_limits": importlib.import_module(source).apply_core_joint_limits,
+    }
+    exec(compile(ast.Module(body=[loader], type_ignores=[]), "scripts/check_robot.py", "exec"), namespace)
+    return source, namespace["load_urdf_model"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("robot_model", ["a", "m"])
+def test_every_urdf_loader_narrows_to_the_core_ranges_by_one_rule(robot_model):
+    import motion_io
+    from build_reach_bank import load_urdf
+    from build_reach_sequence import kinematic_model
+
+    from rby1_lab.assets import core_joint_limits as shared
+
+    urdf = URDF_DIR / f"rby1_{robot_model}_v1.2.urdf"
+    source, check_robot_loader = _check_robot_urdf_loader()
+    assert source == "rby1_lab.assets.core_joint_limits", "check_robot reads the core's ranges with the shared reader"
+    models = {
+        "build_reach_bank.load_urdf": load_urdf(urdf)[0],
+        "build_reach_sequence.kinematic_model": kinematic_model(robot_model),
+        "check_robot.load_urdf_model": check_robot_loader(str(urdf)),
+    }
+    if robot_model == "m":
+        # Pinocchio cannot parse Model A's URDF as it is (a limit without effort): the dance tools are Model M only
+        models["motion_io.load_model"] = motion_io.load_model(urdf)
+    expected = _ranges_by_the_rule(urdf)
+    for caller, model in models.items():
+        # exact: one rule, so not a rounding apart
+        assert {name: _joint_range(model, name) for name in expected} == expected, caller
+    # one reader and one cache: the dance tools' wrappers return the shared dict itself
+    assert motion_io.core_joint_limits(urdf) is shared.core_joint_limits(urdf)
+    assert motion_io.core_limits_listed(urdf) and shared.core_limits_listed(urdf)
+    assert motion_io.CORE_LIMITS_FILE == shared.CORE_LIMITS_FILE == "core_joint_limits.json"
+
+
+@pytest.mark.unit
+@pytest.mark.kitless
+def test_core_range_reader_needs_only_the_standard_library():
+    # the workspace and dance tools run without Isaac Lab, and the reader must not pull the dance tools in either
+    code = "\n".join(
+        (
+            "import json, sys",
+            "loaded = set(sys.modules)",
+            "import rby1_lab.assets.core_joint_limits",
+            "new = {name.split('.')[0] for name in set(sys.modules) - loaded}",
+            "print(json.dumps(sorted(new - set(sys.stdlib_module_names) - {'rby1_lab'})))",
+        )
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=120)
+    assert json.loads(result.stdout.splitlines()[-1]) == []
+
+
+@pytest.mark.unit
+def test_workspace_tools_do_not_load_the_dance_tools():
+    # the reader is in rby1_lab: the workspace tools need neither the dance tools nor their directory on the path
+    code = "\n".join(
+        (
+            "import json, sys",
+            f"sys.path.insert(0, {str(PROJECT_ROOT / 'tools' / 'workspace')!r})",
+            "import build_reach_bank, build_reach_sequence",
+            "dance = str(build_reach_bank.PROJECT_ROOT / 'tools' / 'dance')",
+            "print(json.dumps(['motion_io' in sys.modules, dance in sys.path]))",
+        )
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=120)
+    assert json.loads(result.stdout.splitlines()[-1]) == [False, False]
 
 
 @pytest.mark.unit
