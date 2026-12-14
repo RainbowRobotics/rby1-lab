@@ -60,6 +60,9 @@ def _make_env(gravity_error=None, frictionless=False):
     )
     cfg.events.randomize_arm_friction = None
     cfg.events.randomize_arm_gains = None
+    # start from the work posture itself: the checks below assume the travel of the commanded step, and the reset's
+    # +-0.2 rad offset on every arm joint made the reference comparison pass or fail with the draw
+    cfg.events.reset_robot_joints.params["position_range"] = (0.0, 0.0)
     if frictionless:
         actuators = dict(cfg.scene.robot.actuators)
         for name, actuator in actuators.items():

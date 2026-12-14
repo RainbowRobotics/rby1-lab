@@ -186,10 +186,14 @@ def test_dance_action_accessors():
         crisp_v6 = DanceMotion(
             RBY1_LAB_ASSETS_DIR / "motions" / "upload_63-77_crisp_v6.npz", joints.joint_names, [], "cpu"
         )
-        # the lines follow the articulation's joint order
+        # the lines follow the articulation's joint order; arm_3 is commanded 60 rad/s^2 since 2026-12-09 and this
+        # motion of before was made with 80 (tests/test_dance_motion.py has the full lines)
         lines = report(crisp_v6)
-        assert sorted(line.split(":")[0] for line in lines) == ["left_arm_1", "right_arm_1", "right_arm_3"]
-        assert all("outside the range targets are clipped to" in line for line in lines)
+        clipped = [line.split(":")[0] for line in lines if "outside the range targets are clipped to" in line]
+        too_fast = [line.split(":")[0] for line in lines if "times the commanded 60 rad/s^2" in line]
+        assert sorted(clipped) == ["left_arm_1", "right_arm_1", "right_arm_3"]
+        assert sorted(too_fast) == ["left_arm_3", "right_arm_3"]
+        assert len(lines) == len(clipped) + len(too_fast)
     finally:
         action_logger.removeHandler(start_warnings)
         action_logger.setLevel(previous_level)
