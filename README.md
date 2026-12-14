@@ -32,20 +32,36 @@ Reach와 기어 조립 태스크는 베이스를 고정합니다. 제어하지 �
 
 ## 설치
 
-[uv](https://docs.astral.sh/uv/getting-started/installation/)와 Isaac Lab `release/3.0.0` 체크아웃이 필요합니다.
-`pyproject.toml`의 `[tool.uv.sources]`가 Isaac Lab 체크아웃을 상대 경로(`../IsaacLab`)로 참조하므로,
-두 디렉터리의 위치가 바뀌면 이 경로를 고쳐야 합니다.
+필요한 것: NVIDIA GPU(RTX 5090에서 검증), [uv](https://docs.astral.sh/uv/getting-started/installation/), Git LFS, 그리고 이 저장소 옆에 둔
+Isaac Lab `release/3.0.0` 체크아웃입니다. 검증한 Isaac Lab 커밋은 `6cd920843`(2026-10-11)이며 수정 없이 씁니다.
 
 ```bash
-uv sync --extra isaacsim
+git lfs install                                    # 한 번만. USD, 모션(npz), 정책(onnx)이 LFS에 있음
+git clone -b release/3.0.0 https://github.com/isaac-sim/IsaacLab.git
+git -C IsaacLab checkout 6cd920843                 # 검증한 커밋
+git clone <이 저장소의 URL> rby1_lab               # IsaacLab과 같은 폴더 아래에
+cd rby1_lab
+uv sync --extra isaacsim                           # Isaac Sim을 포함한 환경(.venv) 생성
+uv run --extra isaacsim python -m pytest           # 시뮬레이터 없이 도는 기본 테스트로 설치 확인
 ```
 
-USD 파일은 Git LFS로 관리합니다. 클론하기 전에 `git lfs install`을 한 번 실행하세요.
+- `pyproject.toml`의 `[tool.uv.sources]`가 Isaac Lab을 상대 경로(`../IsaacLab`)로 참조합니다. 다른 곳에 두면 이 경로를 고쳐야 합니다.
+- PhysX 백엔드는 Isaac Sim이 필요하므로 아래 명령은 모두 `--extra isaacsim`을 붙입니다. 이 옵션을 빼고 `uv run`을 실행하면 uv가 환경을
+  다시 맞추면서 Isaac Sim을 제거합니다. `uv sync --extra isaacsim` 뒤의 `.venv/bin/python <스크립트>`는 환경을 다시 맞추지 않는 같은 형태입니다.
+- Isaac Sim 첫 실행 때는 NVIDIA Omniverse EULA에 동의해야 합니다(비대화형 실행은 `OMNI_KIT_ACCEPT_EULA=YES`).
+- 실기 런타임(`deploy/`)은 Isaac Lab 없이 도는 별도 프로젝트입니다. 로봇 PC에서는 `deploy/`만 있으면 됩니다([deploy/RUNBOOK.md](deploy/RUNBOOK.md)).
 
-PhysX 백엔드는 Isaac Sim이 필요하므로 아래 명령은 모두 `--extra isaacsim`을 붙입니다.
-이 옵션을 빼고 `uv run`을 실행하면 uv가 환경을 다시 맞추면서 Isaac Sim을 제거합니다.
-`uv sync --extra isaacsim` 뒤의 `.venv/bin/python <스크립트>`는 같은 환경을 다시 맞추지 않고 쓰는 동등한 형태입니다.
-Isaac Sim 첫 실행 때는 NVIDIA Omniverse EULA에 동의해야 합니다(비대화형 실행은 `OMNI_KIT_ACCEPT_EULA=YES`).
+### 네트워크가 필요한 것
+
+시뮬레이터 없이 도는 테스트(`pytest`, `deploy/`의 런타임 테스트)와 춤 도구(`tools/dance/`)는 설치 뒤에는 오프라인으로 돕니다.
+아래 작업은 네트워크가 필요합니다.
+
+| 작업 | 받는 곳 | 비고 |
+|---|---|---|
+| `uv sync` | PyPI, `pypi.nvidia.com`(Isaac Sim), `download.pytorch.org` | 설치할 때 한 번 |
+| Reach·기어 조립 태스크를 시뮬레이터로 실행 (학습, 평가, 재생, 통합 테스트) | Isaac Sim 에셋 서버: 바닥 USD(`GroundPlaneCfg` 기본값), 기어 조립은 기어 3종과 받침 USD도 | 환경을 만들 때 읽음. 에셋 루트는 `ISAACSIM_ASSET_ROOT`로 바꿀 수 있음([기어 조립 문서의 '네트워크'](docs/gear_assembly_implementation.md#네트워크-기어-자산)). 오프라인 실행은 확인하지 못함. 춤 태스크는 바닥 에셋을 쓰지 않음 |
+| 로봇 USD 다시 빌드 (`tools/assets/build_rby1_usd.py`) | GitHub `RainbowRobotics/rby1-sim-isaac`의 고정 커밋 | 받은 파일은 `~/.cache/rby1_lab/vendor`에 남음. 출하된 USD를 그대로 쓰면 필요 없음 |
+| 영상 → 키포인트 (`tools/dance/gemx/setup_gemx.sh`) | GitHub, PyTorch, Hugging Face, OpenMMLab | 약 18 GB. 저장소의 키포인트로 리타게팅만 하면 필요 없음 |
 
 ## 실행
 
@@ -103,17 +119,27 @@ tools/assets/build_rby1_usd.py     벤더 USD를 받아 보정한 에셋을 만�
 tools/workspace/build_reach_bank.py 도달 가능한 공구 포즈 뱅크 생성 (실기 적용용 태스크의 목표 범위, 기본은 핑거 끝 중점)
 tools/workspace/build_reach_sequence.py 뱅크에서 고정 목표 시퀀스 생성 (시뮬레이션과 실기에 같은 목표를 주는 용도)
 tools/workspace/gravity_caps.py    Reach·기어 조립의 중력 차감 토크 상한을 URDF로 다시 계산해 설정값과 비교 (읽기 전용)
+tools/workspace/gear_workspace.py, gear_placement.py  기어 조립: 오른팔이 기어를 쥘 수 있는 범위 지도, 기어 베이스 위치와 무작위 범위 선택
+tools/docs/annotate_mdp_figures.py docs/mdp.md의 그림 주석
 tools/dance/                       댄스 기준 모션 도구 (Isaac Sim을 띄우지 않음)
+    gemx/                          영상 → 댄서 키포인트 (GEM-X 설치·추론 스크립트, 지금 모션의 입력 키포인트. 자체 README)
     retarget_dance.py              댄서 키포인트 → 기준 모션 (IK, 토크 성형, 실현성 판정)
     torque_shaping.py              리타게터가 IK 뒤에 부르는 토크 성형 단계
+    support_shaping.py             베이스 경로를 옮겨 ZMP 여유를 맞추는 단계 (모션 파일에 따로, 또는 리타게터 --support-shaping)
+    motion_io.py, motion_dynamics.py, collision_model.py  모션 파일 입출력과 판정, 역동역학·ZMP, 충돌 캡슐 (도구 공용)
     motion_feasibility.py          기존 모션 파일을 지금의 한계표로 다시 판정 (파일은 바꾸지 않음)
     motion_torques.py              기준 모션·시뮬레이션 롤아웃·실기 기록의 링크 토크와 구동 토크 보고서
     write_limits_file.py           실기 기록 분석(deploy/tools/analyze_dance_run.py --limits-from)이 읽는 한계 파일 생성
     make_test_motion.py            합성 테스트 모션 (태스크의 기본 모션)
     render_motion.py               모션 파일을 MuJoCo로 영상화
 scripts/check_robot.py             로봇 설정 동적 검증 (URDF FK 대조, 중력 유지, 스텝 응답)
+scripts/list_envs.py               등록된 태스크 나열
 scripts/evaluate_reach.py          학습된 Reach 정책의 정착 오차 평가
 scripts/export_policy.py           학습된 정책을 실기 런타임용 번들로 내보내기
+scripts/evaluate_gear.py           기어 조립 정책 평가 (삽입 성공, 에피소드 종료 사유)
+scripts/check_gear_grasp.py        기어 조립의 리셋이 기어를 쥐고 유지하는지 확인 (정책 없이)
+scripts/check_relative_action.py   기어 조립의 상대 관절 액션이 임피던스 제어기 모델에서 어떻게 움직이는지 측정
+scripts/render_mdp_figures.py      docs/mdp.md의 그림 렌더링
 scripts/evaluate_dance.py          댄스 정책 또는 기준 모션 재생을 모션 끝까지 평가
 scripts/export_dance_policy.py     댄스 정책을 실기 런타임용 번들로 내보내기
 scripts/record_dance_rollout.py    댄스 롤아웃 한 번을 모션 파일로 기록 (영상화, 비교)
@@ -122,12 +148,13 @@ src/rby1_lab/assets/rby1_drive_data.py 댄스 구동기 값(로터 관성, 마�
 src/rby1_lab/assets/data/robots/rby1/
     rby1_a.usd, rby1_m.usd         보정된 USD (Git LFS)
     gripper/                       보정된 RB 그리퍼 USD (좌, 우)
-    rby1_{a,m}_gripper.usd         로봇 + 그리퍼를 참조로 결합한 USD
+    rby1_{a,m}_gripper.usd         로봇 + 그리퍼를 참조로 결합한 USD (손가락 잠금)
+    rby1_{a,m}_gripper_actuated.usd, rby1_a_gripper_actuated_right_arm.usd  오른손 그리퍼를 구동하는 변형 (기어 조립)
     rby1_{a,m}_planar.usd          그리퍼 결합 USD + 평면 베이스 관절 (댄스)
     urdf/                          기준 URDF (rby1-sdk 원본 사본, 메시 제외)와 코어 관절 범위(core_joint_limits.json)
     workspace/                     도달 가능 포즈 뱅크
     PROVENANCE.md                  출처, 해시, 적용한 보정 목록
-src/rby1_lab/assets/data/motions/  댄스 기준 모션
+src/rby1_lab/assets/data/motions/  댄스 기준 모션 (지금 쓰는 것과 테스트가 읽는 것. Git LFS)
 src/rby1_lab/tasks/reach/          한 팔 Reach. Isaac Lab의 core reach 태스크를 상속
     mdp/                           실기 제어기의 목표 생성기를 모사한 액션 항, 포즈 뱅크 명령 항, 토르소 기준 목표 관측 항
     config/rby1/deploy_env_cfg.py  실기 적용용 태스크 설정
@@ -136,13 +163,17 @@ src/rby1_lab/tasks/gear_assembly/  기어 조립
 src/rby1_lab/tasks/dance/          댄스. 기준 모션 명령, 제어기 모사 액션, 평면 베이스 액션, 캡슐 자체 충돌
     rollout.py                     평가·내보내기·기록 스크립트가 함께 쓰는 롤아웃 정의
 tests/                             등록, 에셋 불변식, 댄스 도구, 문서와 코드 대조, 환경 스모크 테스트
+    data/retarget_golden/          리타게터 회귀 골든 G1–G4 (pytest -m slow)
 deploy/                            실기 런타임 (Isaac Lab 의존 없음. NumPy + rby1-sdk)
     run_reach.py, run_dance.py     Reach, 댄스 실행
-    tools/                         재생 번들 생성, 모션 충돌 확인, 실행 기록 분석
-    bundles/                       내보낸 정책 번들
+    rby1_reach_runtime/            런타임 패키지. Reach와 댄스(dance_*.py)가 함께 들어 있음
+    tools/                         재생 번들 생성, 모션 충돌 확인, 가짜 로봇 리허설, 실행 기록 분석
+    bundles/                       내보낸 번들 (지금 쓰는 것과 테스트가 읽는 것. 이전 번들은 커밋 2766e52)
     targets/                       목표 시퀀스
-    runs/                          실행 기록
+    runs/                          실행 기록 (Git이 추적하지 않음)
+    RUNBOOK.md                     실기 절차
 docs/                              구현 정리 문서, 재생 영상
+    history/dance_log.md           댄스 개발 기록 (날짜순)
 ```
 
 태스크 패밀리는 `tasks/<패밀리>/config/<로봇>/` 구조입니다. 로봇을 추가하려면 `config/rby1` 옆에 디렉터리를 만들고,
@@ -194,7 +225,11 @@ uv run --extra isaacsim python tools/assets/build_rby1_usd.py --check   # 쓰지
 
 `rby1_{a,m}_gripper.usd`는 로봇 USD와 그리퍼 USD를 참조로 결합한 얇은 레이어입니다. 손목 링크와 `ee_*`를 URDF의
 `tool_*`와 같은 고정 관절로 잇고, 손가락 관절은 닫힌 위치의 고정 관절로 잠급니다. 빌드 시 추가된 질량과 전체 질량을
-URDF와 대조합니다. 그리퍼에는 충돌체가 없고(URDF도 같음) 손가락 간 연동이 없어, 파지용으로 쓰려면 추가 작업이 필요합니다.
+URDF와 대조합니다. 이 결합 USD의 그리퍼에는 충돌체가 없고(URDF도 같음) 손가락이 잠겨 있어 하중으로만 씁니다.
+
+파지에는 `rby1_{a,m}_gripper_actuated.usd`를 씁니다(기어 조립 태스크, `RBY1_A_GRIPPER_ACTUATED_CFG`). 오른손 손가락 두 개를 직동
+드라이브로 구동하고, 손바닥·손가락 패드·`link_right_arm_6` 플랜지·`link_right_arm_5` 하우징에 박스 충돌체를 더한 변형입니다
+(`PROVENANCE.md`). 왼손 그리퍼는 잠근 채이고, 두 손가락의 기구적 연동은 모델에 없습니다(같은 명령을 각각 받음).
 
 **알아둘 점**
 
@@ -245,28 +280,90 @@ Isaac Sim은 종료 시 프로세스 종료 코드를 덮어쓰므로, 통과 �
 - **실기 적용용 태스크**: `Rby1Lab-Deploy-Reach-RBY1-M`은 같은 Reach를 실기 제어기에 맞춰 다시 구성한 것입니다. [실기 적용](#실기-적용) 절을 보세요.
 - **관측 정규화**: PPO 설정에서 관측 정규화를 켭니다. 명령 값이 베이스에서 약 1m 떨어진 곳을 중심으로 0.1m 정도만 변해서, 정규화 없이는 정책이 초반에 추종을 배웠다가 작업 자세 유지로 붕괴합니다.
 
+## 기어 조립
+
+`Rby1Lab-GearAssembly-RBY1-A`는 Isaac Lab의 기어 조립 예제(`IsaacContrib-Deploy-GearAssembly-UR10e-2F140-ROS-Inference`)를 RB-Y1 Model A의
+오른팔로 옮긴 학습 환경입니다. 오른손 그리퍼가 쥔 기어를 받침의 축에 끼웁니다. 오른팔 7관절과 손가락 2개만 움직이고 나머지 관절은
+고정 조인트로 잠급니다. 정책은 30 Hz로 관절 목표의 변화량(0.025 rad × 행동)을 내고, 오른팔은 실기의 관절 임피던스 제어기 모델로 구동합니다.
+지금 코드의 값, 결과, 미결 사항은 [docs/gear_assembly_implementation.md](docs/gear_assembly_implementation.md)의 '현재 설정' 절에 있습니다.
+
+```bash
+# 학습. 옵션을 빼면 1024 환경 × 1500 iteration. 아래는 본 학습 2차의 설정(256 환경 × 500 iteration)
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim isaaclab train --task Rby1Lab-GearAssembly-RBY1-A \
+    --num_envs 256 --max_iterations 500 --seed 42 --run_name <이름>
+
+# 평가: 삽입 성공률, 끝난 이유, 관절 한계 여유, 토크 비율 (기본 256 환경 × 2 에피소드)
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python scripts/evaluate_gear.py \
+    --task Rby1Lab-GearAssembly-RBY1-A --checkpoint <model.pt> [--no_noise] [--out <결과.json>]
+
+# 정책 없이 파지 점검: 리셋 IK 잔차, 정지 → 들기 → 원운동 중 이탈
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python scripts/check_gear_grasp.py --num_envs 128
+```
+
+- **상태 (시뮬레이션 검증):** 가장 최근 학습(2026-10-25, `model_499`)의 삽입 성공은 시드 42에서 27.3 %(작은/중간/큰 기어 0.6 / 14.5 / 69.5 %),
+  시드 2에서 13.1 %입니다. 아직 쓸 수 있는 정책이 아니며, 다음 시도는 문서의 '미결 사항'에 있습니다.
+- **실제 로봇 검증: 미실행.** 기어 조립 정책도, Isaac ROS 추론 노드도 실제 로봇에서 실행한 적이 없습니다.
+- **체크포인트:** 저장소에 기어 조립 체크포인트는 없습니다(`logs/`는 git에 넣지 않음). 평가하려면 먼저 학습합니다.
+- **네트워크:** 기어 3종, 받침, 바닥의 USD는 저장소에 없고 실행할 때 Isaac Sim 에셋 서버에서 읽습니다([네트워크가 필요한 것](#네트워크가-필요한-것)).
+- `--headless` 옵션은 없습니다. 창 없이 도는 것이 기본이고 `--viz kit`이 창을 엽니다.
+
 ## 댄스
 
 `Rby1Lab-Dance-RBY1-M`은 Model M(그리퍼 장착)이 사람의 춤에서 만든 기준 모션을 따라 추는 태스크입니다. 토르소·양팔·머리 관절과
-베이스를 함께 움직이고, 정책은 기준 모션에 더할 보정만 배웁니다(행동이 0이면 기준 모션 재생). 영상에서 기준 모션을 만드는 과정,
-현재 상태와 토크 한계는 [docs/dance_pipeline.md](docs/dance_pipeline.md), 관측·행동·보상은 [docs/mdp.md](docs/mdp.md),
-실기 실행 절차와 정지 조건은 [deploy/RUNBOOK.md](deploy/RUNBOOK.md)의 "댄스" 절에 있습니다.
+베이스를 함께 움직이고, 정책은 기준 모션에 더할 보정만 배웁니다(행동이 0이면 기준 모션 재생).
+
+| 문서 | 내용 |
+|---|---|
+| [docs/dance_pipeline.md](docs/dance_pipeline.md) | 단계와 명령, 설계, **현재 상태**(기본값, 기준 모션 판정, Isaac·실기 결과, 알려진 문제, 남은 결정) |
+| [tools/dance/gemx/README.md](tools/dance/gemx/README.md) | 영상 → 키포인트 (GEM-X 설치와 실행) |
+| [docs/mdp.md](docs/mdp.md) | 관측, 행동, 보상 |
+| [deploy/RUNBOOK.md](deploy/RUNBOOK.md)의 "댄스" 절 | 실기 절차와 정지 조건 |
+| [docs/history/dance_log.md](docs/history/dance_log.md) | 날짜별 개발 기록 |
+
+지금 기준은 모션 `upload_63-77_crisp_v8_heading.npz`와 그 정책 번들 `deploy/bundles/dance_upload_63-77_crisp_v17`입니다.
+Isaac 평가를 통과했고(시뮬레이션 검증), 로봇 1.30(Model M)에서 1배속 5회를 완주했습니다(실제 로봇 검증, 2026-12-11, 속도 정지선을
+2.0으로 완화한 소유자 실행). 고객 절차의 범위와 알려진 문제는 위 문서에 있습니다.
+
+### 빠른 시작
+
+저장소에 든 키포인트에서 시작해 번들 리허설까지 가는 순서입니다. 1–2와 7은 시뮬레이터 없이 돕니다.
 
 ```bash
-# 기준 모션: 댄서 키포인트(GEM-X 출력, docs/dance_pipeline.md의 "단계와 명령") → 모션 npz
-uv run --extra isaacsim python tools/dance/retarget_dance.py --keypoints <clip>.npz \
-    --output src/rby1_lab/assets/data/motions/<clip>.npz
+# 1. 리타게팅: 댄서 키포인트 → 기준 모션 (IK → 토크 성형 → 베이스 ZMP 성형 → 실현성 판정). 약 30초
+uv run --extra isaacsim python tools/dance/retarget_dance.py \
+    --keypoints tools/dance/gemx/keypoints/upload_T_F-B7fyTlc_63-75.npz \
+    --output src/rby1_lab/assets/data/motions/my_dance.npz \
+    --hip-roll-cost 20 --chest-roll-source pelvis --chest-roll-cost 5 --chest-roll-gain -2.0 \
+    --arm-frame heading --max-twist 1.57 --support-shaping
 
-# 정책 없이 기준 모션을 재생해 평가
-uv run --extra isaacsim python scripts/evaluate_dance.py --policy zero env.commands.motion.motion_file=<모션 npz의 절대 경로>
+# 2. 기준 모션 확인: 판정 다시 보기, 링크 간격
+uv run --extra isaacsim python tools/dance/motion_feasibility.py src/rby1_lab/assets/data/motions/my_dance.npz
+(cd deploy && uv run python tools/check_motion_clearance.py ../src/rby1_lab/assets/data/motions/my_dance.npz)
 
-# 학습
-uv run --extra isaacsim isaaclab train --task Rby1Lab-Dance-RBY1-M env.commands.motion.motion_file=<모션 npz의 절대 경로>
+# 3. 정책 없이 기준 모션을 재생해 평가 (모션은 절대 경로)
+uv run --extra isaacsim python scripts/evaluate_dance.py --policy zero \
+    env.commands.motion.motion_file=$PWD/src/rby1_lab/assets/data/motions/my_dance.npz
 
-# 평가와 실기 번들 내보내기 (체크포인트가 학습한 모션과 설정으로)
+# 4. 학습 (v17은 1000회. RTX 5090에서 두 개를 함께 돌려 약 4시간)
+uv run --extra isaacsim isaaclab train --task Rby1Lab-Dance-RBY1-M agent.run_name=my_dance \
+    env.commands.motion.motion_file=$PWD/src/rby1_lab/assets/data/motions/my_dance.npz
+
+# 5. 평가 (체크포인트가 학습한 모션과 설정으로)
 uv run --extra isaacsim python scripts/evaluate_dance.py --checkpoint <model.pt>
+
+# 6. 실기 번들 내보내기 → deploy/bundles/
 uv run --extra isaacsim python scripts/export_dance_policy.py --checkpoint <model.pt>
+
+# 7. 로봇 없이 번들 리허설 (런타임 세션을 가짜 로봇으로 실행)
+(cd deploy && uv run python tools/fake_rehearsal.py bundles/dance_upload_63-77_crisp_v17)
+
+# 8. 실기: deploy/RUNBOOK.md의 "댄스" 절을 단계대로 (deploy/run_dance.py)
 ```
+
+1의 인자는 지금 기준 모션(crisp_v8_heading)의 것입니다. 새 영상은 [tools/dance/gemx/README.md](tools/dance/gemx/README.md)로 키포인트를
+먼저 만듭니다. 학습 없이 실기 절차만 확인하려면 7–8에 저장소의 번들을 그대로 씁니다.
+
+### 알아둘 점
 
 - **기본 모션은 합성 테스트 모션입니다.** 모션을 지정하지 않으면 태스크는 `test_groove_stance.npz`(`tools/dance/make_test_motion.py`)를
   씁니다. 안무를 학습하려면 `env.commands.motion.motion_file=`로 모션을 지정하세요. 태스크는 시작할 때 기준 모션을 관절 명령 한계(관절 범위,
@@ -280,6 +377,12 @@ uv run --extra isaacsim python scripts/export_dance_policy.py --checkpoint <mode
   종료 코드 0으로 끝나며, `--strict`를 주면 판정 실패나 경고에서 1로 끝납니다. 토크는 IK 뒤의 성형 단계(`--torque-shaping`, 기본 켬)가
   `--torque-margin`만큼 여유를 두도록 고칩니다. 두 가지 토크 기준과 검사 위치는 [docs/dance_pipeline.md](docs/dance_pipeline.md)의
   "토크 한계 두 가지"에 있습니다. 이미 만든 모션은 `tools/dance/motion_feasibility.py <모션 npz>`로 파일을 바꾸지 않고 다시 판정합니다.
+- **베이스 ZMP 성형은 기본이 꺼짐입니다.** `--support-shaping`을 주면 리타게터가 마지막에 베이스 경로를 옮겨 기준 모션의 ZMP 여유
+  5 cm를 맞춥니다. 이미 만든 모션에는 `tools/dance/support_shaping.py <모션> <출력>`을 씁니다([docs/dance_pipeline.md](docs/dance_pipeline.md)의
+  "베이스 ZMP 성형").
+- **팔 관절 arm_3의 명령 가속은 60 rad/s²입니다**(나머지 팔과 머리 80, 토르소 20). 리타게터, 학습 환경, 번들 계약이 같은 표
+  (`rby1_drive_data.ACCELERATION_LIMIT`)를 씁니다. 그 전의 정책(v15)을 평가·내보내려면
+  `--allow-config-mismatch actions.joints.acceleration_limit`이 필요합니다.
 - `tools/dance/render_motion.py`의 기본 MuJoCo 모델 경로는 개발 PC 기준입니다. 다른 곳에서는 `--model`로 rby1-sdk의
   `models/rby1m/mujoco/model_v1.2.xml`을 지정하세요.
 - 실기에서는 `deploy/run_dance.py`가 정책 번들이나 재생 번들(`deploy/tools/make_playback_bundle.py`)을 단계별로 실행합니다.
@@ -293,6 +396,10 @@ rby1-sdk의 **관절 위치 명령 스트림**으로 구동하는 것을 전제�
 > 2026-10-13에 실기(Model A v1.2)에서 실행했습니다. 학습 범위 전체를 쓰는 목표 20개 시퀀스를 두 번 완주했고,
 > 목표별 오차가 시뮬레이션과 같았습니다([실기 결과](#실기-결과)). 벤더 MuJoCo 시뮬레이터, 로봇 UPC(Jetson Orin),
 > Model M 실기에서는 아직 실행하지 않았습니다.
+>
+> 이 실행은 이전 번들 기준입니다(`2026-10-13_12-43-57_release_model_999`, 커밋 `2766e52`에 있음). 현재 번들(위치 제어
+> `deploy/bundles/2026-11-20_06-41-48_tcp_continue_model_1498`, 관절 임피던스 `deploy/bundles/impedance_finetune_wrist_limits_model_1298`)로는
+> 실기에서 실행하지 않았습니다(미실행). 현재 상태는 [docs/reach_implementation.md](docs/reach_implementation.md#현재-상태-2026-12-14)에 있습니다.
 
 ### 예제 태스크와 다른 점
 
@@ -355,7 +462,9 @@ uv run --extra isaacsim python scripts/export_policy.py --task Rby1Lab-Deploy-Re
 ### 평가 결과
 
 `scripts/evaluate_reach.py`로 잰 값입니다(4096개 목표, 결정적 정책, 관측 노이즈 없음, 랜덤화는 켠 상태).
-1000회 학습한 정책이며, 번들 `deploy/bundles/2026-10-13_12-43-57_release_torso_frame_model_999`에 들어 있습니다.
+이 표는 이전 번들 기준입니다. 1000회 학습한 정책이고, 번들 `2026-10-13_12-43-57_release_torso_frame_model_999`에 들어 있었습니다
+(지금 트리에 없음, 커밋 `2766e52`에 있음). 현재 위치 제어 번들은 `deploy/bundles/2026-11-20_06-41-48_tcp_continue_model_1498`
+(계약 버전 5, 명령 점은 그리퍼 핑거 끝 중점)이고, 이 번들의 평가 수치는 저장소 문서에서 확인하지 못했습니다.
 학습은 정책이 목표를 `base` 기준으로 보던 설정에서 했고, 토르소 기준으로 바꿀 때는 다시 학습하지 않고 체크포인트의 관측 정규화 평균만
 옮겼습니다(같은 함수이며, 관절 목표 차이 최대 1.2e-6 rad). 표는 옮기기 전의 평가이고, 옮긴 뒤 새 환경에서는 위치 0.60 cm, 자세 2.42°가 나왔습니다.
 
@@ -378,7 +487,7 @@ uv run --extra isaacsim python scripts/export_policy.py --task Rby1Lab-Deploy-Re
 뱅크 포즈 위를 무작위로 걸어 목록을 만들고, 명령 항의 `sequential` 옵션이 그 순서대로 목표를 냅니다.
 
 ```bash
-# 학습 범위 전체를 쓰는 목표 20개 (걸음 평균 44 cm, 57°)
+# 학습 범위 전체를 쓰는 목표 20개 (저장소의 파일은 걸음 평균 43 cm, 49°)
 uv run --extra isaacsim python tools/workspace/build_reach_sequence.py --model m --radius 0.70 --max_tilt 1.0 \
     --min_step 0.25 --max_step 0.60 --min_turn 0.6 --max_turn 1.8 --output deploy/targets/reach_sequence_m_right_full.npz
 
@@ -395,7 +504,8 @@ uv run --extra isaacsim --extra video isaaclab play --task Rby1Lab-Deploy-Reach-
 - 유지 시간을 `[4.0,4.0]`으로 주면 부동소수 오차로 목표가 한 스텝 늦게 바뀝니다. 3.999로 줍니다.
 - 영상은 2000스텝마다 파일이 나뉩니다. 카메라는 `env.sim.default_visualizer_cfg.eye`와 `lookat`으로 옮깁니다.
 - 결과물: `docs/reach_deploy_rby1_m.mp4`(무작위 목표), `docs/reach_deploy_sequence_rby1_m.mp4`(작은 걸음, 3초 간격),
-  `docs/reach_deploy_sequence_full_rby1_m.mp4`(전체 범위, 4초 간격).
+  `docs/reach_deploy_sequence_full_rby1_m.mp4`(전체 범위, 4초 간격). 영상과 아래 그림은 2026-10-13에 이전 번들과 당시의 손목 기준
+  시퀀스로 만든 것이라(이전 번들 기준), 지금 `deploy/targets/`의 핑거 끝 기준 시퀀스의 동작과 다릅니다.
 
 ![전체 범위 시퀀스 재생 화면](docs/reach_deploy_sequence_full_rby1_m.png)
 
@@ -419,13 +529,14 @@ Isaac Lab에 의존하지 않는 독립 프로젝트이고, 로봇 쪽에서는 
 ```bash
 cd deploy
 uv sync                 # 개발 PC용 환경 (rby1-sdk, pytest 포함)
-uv run pytest           # 가짜 로봇으로 도는 테스트. bundles/ 의 최신 번들을 사용
+uv run pytest           # 가짜 로봇으로 도는 테스트. 기본은 위치 제어 번들(2026-11-20_06-41-48_tcp_continue_model_1498)
+RBY1_REACH_BUNDLE_MODE=impedance uv run pytest   # 임피던스 번들(impedance_finetune_wrist_limits_model_1298)로 한 번 더
 ```
 
 ### 임피던스 제어 경로 (`Rby1Lab-Deploy-Reach-RBY1-M-Impedance`)
 
 실기의 관절 임피던스 제어기(`JointImpedanceControlCommand`)로 배포하기 위한 태스크입니다. 위치 배포 태스크와 관측·보상·명령은 같고,
-제어기 모델만 다릅니다. 근거 자료는 `~/rb5090/rby1_sysid/robot/runs/sysid/EVALUATION_2026-10-14.md`(식별)입니다.
+제어기 모델만 다릅니다. 근거 자료는 `~/rb5090/rby1_sysid/robot/runs/sysid/EVALUATION_2026-10-14.md`(식별. 내부 기록, 저장소에 없음)입니다.
 
 - 오른팔: `rby1_impedance_arm_actuators("right")`. 명령 강성 900/500/500/1000에 대해 로봇이 실제로 내는 강성(약 1.2~1.4배: 팔꿈치 1.18~1.26, 어깨 피치 1.36~1.44, 손목 1.20, 롤 1.03)을 쓰고,
   감쇠·마찰은 실기 임피던스 스텝 14개를 재생해 맞췄습니다(오른팔 오버슈트 1%p 이내, 상승 5~17% 빠름). 토르소·왼팔은 위치 서보.
@@ -441,6 +552,9 @@ uv run pytest           # 가짜 로봇으로 도는 테스트. bundles/ 의 최
   피드백의 `set_position`을 참조로 기록·감시합니다(스트림 첫 피드백의 초기화 안 된 참조는 무시). 추종 오차 0.03 rad, 토크 한계 5스텝 포화에서
   멈추고, 멈출 때 위치 명령으로 팔을 고정합니다. 벤더 코어 경유 리허설에서 코어 참조가 학습 생성기와 0.0003 rad 이내로 일치했습니다
   (평가서 7g; 벤더 시뮬은 `RBY1_SERVO_PROFILE=no_delay`로 돌려야 손목 롤이 발진하지 않음).
+- 번들: `deploy/bundles/impedance_finetune_wrist_limits_model_1298`(계약 버전 3, 명령 점은 손목 `link_right_arm_6` 원점, 2026-10-15).
+  저장소의 유일한 임피던스 번들이고 시뮬레이션 검증만 했습니다. `deploy/targets/`의 핑거 끝 시퀀스와는 쓸 수 없습니다. `right_arm_6` 토크 한계
+  20은 코어 `4cea75c` 전후로 뜻이 다릅니다([RUNBOOK](deploy/RUNBOOK.md#임피던스-번들-controlmode--impedance-계약-schema-3)).
 - 기존 위치모드 정책을 이 환경에서 평가해도 위치 0.63 cm, 자세 2.45°로 거의 같습니다(정책이 목표만 보고 관절 목표를 내는 구조라 도착 자세가
   제어기에 무관). 남은 차이는 과도 응답과 정지 오차(0.1~0.3°)입니다.
 
@@ -455,7 +569,7 @@ cd deploy && uv run pytest && RBY1_REACH_BUNDLE_MODE=impedance uv run pytest   #
 
 2026-10-13, Model A v1.2. 개발 PC에서 LAN으로 로봇에 붙여 실행했고, 토르소와 왼팔은 학습 때와 같은 0 rad 자세입니다.
 전체 범위 시퀀스(목표 20개, 4초 간격)를 두 번 완주한 결과입니다. 기록은 `deploy/runs/20261013_164012_control`,
-`deploy/runs/20261013_164607_control`에 있습니다.
+`deploy/runs/20261013_164607_control`에 있습니다(내부 기록, 저장소에 없음).
 
 | 항목 | 실기 | 시뮬레이션 (같은 시퀀스) |
 |---|---|---|
@@ -468,8 +582,10 @@ cd deploy && uv run pytest && RBY1_REACH_BUNDLE_MODE=impedance uv run pytest   #
 - 관절 속도가 명령에 실은 제한(0.5 rad/s)을 넘는 원인은 아직 확인하지 않았습니다.
 - 개발 PC에서 보내는 명령은 전송 시간이 중앙값 5.5 ms, 최대 0.3~1.0초여서 루프 지연 임계값을 0.2초로 올려 실행했습니다.
 - 런북의 드라이런과 궤적 재생 단계는 건너뛰었습니다.
-- 이 결과는 정책이 목표를 `base` 기준으로 보던 번들로 얻은 것입니다. 토르소 기준 번들은 같은 정책이고, 가짜 로봇에서 같은 시퀀스의
-  목표별 오차가 이 기록과 0.01 cm, 0.02° 이내로 같습니다. 실기에서는 읽기 전용과 드라이런까지만 확인했고, 팔을 움직이는 실행은 아직 하지 않았습니다.
+- 이 결과는 이전 번들 기준입니다: 정책이 목표를 `base` 기준으로 보던 `2026-10-13_12-43-57_release_model_999`(커밋 `2766e52`에 있음).
+  같은 정책의 토르소 기준 번들 `2026-10-13_12-43-57_release_torso_frame_model_999`(커밋 `2766e52`에 있음)는 가짜 로봇에서 같은 시퀀스의
+  목표별 오차가 이 기록과 0.01 cm, 0.02° 이내로 같았고, 실기에서는 읽기 전용과 드라이런까지만 확인했습니다. 현재 위치 제어 번들
+  (`2026-11-20_06-41-48_tcp_continue_model_1498`)로는 실기에서 실행하지 않았습니다(미실행).
 
 ## 테스트
 
@@ -477,7 +593,7 @@ cd deploy && uv run pytest && RBY1_REACH_BUNDLE_MODE=impedance uv run pytest   #
 # 시뮬레이터 없이 도는 기본 테스트 (등록, 설정 로드, 에셋 불변식, 댄스 도구, 문서와 코드 대조)
 uv run --extra isaacsim python -m pytest
 
-# 리타게팅·토크 성형을 끝까지 돌리는 느린 테스트 (골든 모션 비교 포함, 시뮬레이터 없음)
+# 리타게팅·토크 성형·ZMP 성형을 끝까지 돌리는 느린 테스트 (골든 모션 비교 포함, 시뮬레이터 없음, 약 3분)
 uv run --extra isaacsim python -m pytest -m slow
 
 # Isaac Sim에서 태스크를 구동하는 통합 테스트: 한 번에 파일 하나씩
@@ -494,14 +610,34 @@ uv run --extra isaacsim python -m pytest -m integration tests/test_impedance_act
 로봇 SDK의 기구학·충돌 모델이 뱅크와 일치하는지)와 가짜 로봇에서의 단계별 실행을 검사합니다.
 
 ```bash
-cd deploy && uv run pytest
+cd deploy && uv run pytest                                   # 위치 제어 Reach 번들 + 댄스
+cd deploy && RBY1_REACH_BUNDLE_MODE=impedance uv run pytest    # 임피던스 Reach 번들로 한 번 더
 ```
+
+검사 대상 Reach 번들은 `bundles/`에서 계약의 `created`가 가장 늦은 것입니다(`RBY1_REACH_BUNDLE`로 지정 가능). 임피던스 모드에서는
+위치 제어기 전용 테스트 7개가 건너뛰어집니다.
+
+## 미결 사항
+
+코드와 학습된 정책이 서로 묶여 있어 이번 정리에서 값을 바꾸지 않은 것들입니다. 각 항목은 소유자 결정이 필요합니다.
+
+| 항목 | 지금 상태 | 영향 | 근거 |
+|---|---|---|---|
+| Reach·기어 조립의 구동기 값(effort, armature, 임피던스) | 측정 질량 URDF(2026-11-27) 전의 질량과 이전 arm_6 토크 상수 단위로 정한 값 | 지금 번들과 체크포인트가 이 값으로 학습됨. 바꾸면 재학습·재평가 | [docs/urdf_update_plan.md](docs/urdf_update_plan.md), [docs/dance_pipeline.md](docs/dance_pipeline.md) '남은 소유자 결정' 3 |
+| 로봇 설정의 팔 토크 한계 (arm_0–2 136.5, arm_3 78, arm_6 44 N·m) | 스텝 응답에서 잰 드라이버 포화값. 감속기 순간 정격(110/54/31 N·m)보다 높음 | 시뮬레이션이 실기 감속기가 허용하는 것보다 큰 토크를 냄 | `src/rby1_lab/assets/robots/rby1.py` 설명문, '남은 소유자 결정' 2 |
+| 도달 가능 포즈 뱅크 `reach_bank_m_right.npz` | 이전 URDF 사본으로 생성(`urdf_sha256`이 지금 URDF와 다름) | 관절 범위가 바뀐 곳에서 뱅크와 지금 모델이 어긋날 수 있음. 다시 만들면 재학습 | `tools/workspace/build_reach_bank.py` |
+| 기어 조립의 파지 기준 | `relative_anchor="measured"` 사용 중, 결정 미완 | 삽입 성공률과 실기 이식 | [docs/gear_assembly_implementation.md](docs/gear_assembly_implementation.md) |
+| Reach 실기 | Model A 로봇에서만 실행. Model M 실기와 지금 위치 제어 번들의 실기는 미실행 | 실제 로봇 검증 범위 | [deploy/RUNBOOK.md](deploy/RUNBOOK.md) '검증 범위' |
+| 댄스의 다음 기준 모션과 v18 | 시작 도입 구간, ZMP 성형 기본 전환, arm_3 속도 여유, 실측 피크 계수 | 1배속을 기본 속도 정지선에서 완주하려면 필요할 것으로 봄 | [docs/dance_pipeline.md](docs/dance_pipeline.md) '알려진 문제' 9–11, '남은 소유자 결정' 1 |
+| 기본 학습 모션 `test_groove_stance.npz` | torso_2가 명령 가속 한계를 넘음(23.6 > 20 rad/s²) | 학습 시작 때 경고. xfail 테스트 1건 | `tests/test_dance_constants.py` |
+
+문서가 인용하는 `logs/`, `deploy/runs/`, `~/rb5090/...` 경로는 개발 PC의 내부 기록이며 저장소에 없습니다.
 
 ## 후속 과제
 
 - 실기 적용의 남은 단계: 로봇 UPC(Jetson Orin)에서의 실행과 벤치마크, 벤더 MuJoCo 시뮬레이터 예행, Model M 실기 (`deploy/RUNBOOK.md`)
 - 실기 관절 속도가 명령 제한 0.5 rad/s를 넘어 0.63 rad/s까지 나오는 원인 확인
 - 제어하지 않는 관절을 준비 자세에 두기: 지금은 0 rad이고 번들과 실기 실행이 여기에 맞춰져 있어, 바꾸면 뱅크를 다시 만들고 다시 학습해야 함
-- 그리퍼 구동(손가락 연동, 충돌체)과 자체 충돌 필터 쌍(URDF의 `coltype`/`colaffinity`를 USD에 반영)
+- 그리퍼: 오른손은 구동 변형이 있음(기어 조립). 남은 것은 손가락 연동, 왼손 구동, 자체 충돌 필터 쌍(URDF의 `coltype`/`colaffinity`를 USD에 반영)
 - 양팔·토르소를 쓰는 Reach류 실기 적용, 부유 루트로 바퀴를 시뮬레이션하는 이동 베이스 태스크
   (댄스는 토르소·양팔·머리를 쓰고 베이스를 평면 관절로 시뮬레이션합니다. [댄스](#댄스) 참고)
