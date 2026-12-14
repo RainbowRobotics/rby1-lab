@@ -1327,14 +1327,16 @@ def test_every_compared_key_exists_in_the_task_cfg(task_tree):
 
 @pytest.mark.unit
 @pytest.mark.skipif(not DANCE_LOG_ROOT.is_dir(), reason="no dance training runs on this computer")
-def test_recorded_runs_parse_and_name_an_existing_motion():
+def test_recorded_runs_parse_and_their_motion_is_found_or_reported_missing():
     runs = [path for path in sorted(DANCE_LOG_ROOT.iterdir()) if (path / "params" / "env.yaml").is_file()]
     assert runs
     for run_dir in runs:
         run = load_run_config(run_dir / "model_0.pt")
         assert run.created_at.tzinfo is not None, run_dir.name
+        # None for a run on a motion that no longer ships (the motions before crisp_v4 left the tree on 2026-12-14;
+        # they are in the history up to 2766e52): evaluating such a run needs its motion named
         motion, _ = locate_recorded_file(rollout._lookup(run.env, MOTION_KEY))
-        assert motion is not None and motion.is_file(), run_dir.name
+        assert motion is None or motion.is_file(), run_dir.name
 
 
 @pytest.mark.unit

@@ -1,0 +1,264 @@
+{
+  "schema_version": 4,
+  "created": "2026-12-11T14:12:09",
+  "task": "Rby1Lab-Dance-RBY1-M",
+  "checkpoint": "logs/rsl_rl/dance_rby1_m/2026-12-09_20-41-52_upload_63-77_crisp_v8_heading_v17/model_999.pt",
+  "robot": {
+    "model": "m"
+  },
+  "motion": {
+    "file": "motion.npz",
+    "source": "src/rby1_lab/assets/data/motions/upload_63-77_crisp_v8_heading.npz"
+  },
+  "control": {
+    "rate": 100.0,
+    "decision_rate": 10.0,
+    "joint_names": [
+      "torso_0",
+      "torso_1",
+      "torso_2",
+      "torso_3",
+      "torso_4",
+      "torso_5",
+      "left_arm_0",
+      "right_arm_0",
+      "head_0",
+      "left_arm_1",
+      "right_arm_1",
+      "head_1",
+      "left_arm_2",
+      "right_arm_2",
+      "left_arm_3",
+      "right_arm_3",
+      "left_arm_4",
+      "right_arm_4",
+      "left_arm_5",
+      "right_arm_5",
+      "left_arm_6",
+      "right_arm_6"
+    ],
+    "default_joint_position": [
+      0.0,
+      0.10000000149011612,
+      -0.20000000298023224,
+      0.10000000149011612,
+      0.0,
+      0.0,
+      0.20000000298023224,
+      0.20000000298023224,
+      0.0,
+      0.20000000298023224,
+      -0.20000000298023224,
+      0.0,
+      0.0,
+      0.0,
+      -1.0,
+      -1.0,
+      0.0,
+      0.0,
+      0.699999988079071,
+      0.699999988079071,
+      0.0,
+      0.0
+    ],
+    "velocity_limit": [
+      1.899999976158142,
+      1.899999976158142,
+      1.899999976158142,
+      2.799999952316284,
+      2.799999952316284,
+      2.799999952316284,
+      3.1415998935699463,
+      3.1415998935699463,
+      2.799999952316284,
+      3.1415998935699463,
+      3.1415998935699463,
+      2.799999952316284,
+      3.1415998935699463,
+      3.1415998935699463,
+      3.1415998935699463,
+      3.1415998935699463,
+      6.283199787139893,
+      6.283199787139893,
+      6.283199787139893,
+      6.283199787139893,
+      2.094399929046631,
+      2.094399929046631
+    ],
+    "urdf_velocity_limit": [
+      2.0944,
+      2.0944,
+      2.0944,
+      3.1416,
+      3.1416,
+      3.1416,
+      3.1416,
+      3.1416,
+      3.14,
+      3.1416,
+      3.1416,
+      3.14,
+      3.1416,
+      3.1416,
+      3.1416,
+      3.1416,
+      6.2832,
+      6.2832,
+      6.2832,
+      6.2832,
+      2.0944,
+      2.0944
+    ],
+    "acceleration_limit": [
+      20.0,
+      20.0,
+      20.0,
+      20.0,
+      20.0,
+      20.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      60.0,
+      60.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0,
+      80.0
+    ],
+    "minimum_time": 0.05,
+    "cutoff_frequency": 10.0,
+    "control_hold_time": 1.0,
+    "max_target_lead": 0.5,
+    "target_interpolation": "smooth",
+    "se2": {
+      "velocity_limit": [
+        1.5,
+        1.5,
+        6.0
+      ],
+      "acceleration_limit": [
+        4.0,
+        4.0,
+        12.0
+      ],
+      "minimum_time": 0.02,
+      "hold_time": 0.3,
+      "reference_interpolation": "smooth",
+      "wheel_speed_limit": 18.84955592153876,
+      "wheel_radius": 0.076,
+      "mecanum_lever": 0.49
+    }
+  },
+  "policy": {
+    "default_backend": "numpy",
+    "files": {
+      "numpy": "policy.npz",
+      "onnxruntime": "policy.onnx"
+    },
+    "observation": {
+      "terms": [
+        {
+          "name": "phase",
+          "size": 3
+        },
+        {
+          "name": "reference_joints",
+          "size": 88
+        },
+        {
+          "name": "base_pose_error",
+          "size": 4
+        },
+        {
+          "name": "base_velocity",
+          "size": 3
+        },
+        {
+          "name": "reference_base_velocity",
+          "size": 12
+        }
+      ],
+      "reference_offsets": [
+        0.0,
+        0.1,
+        0.2,
+        0.5
+      ],
+      "base_velocity_source": "pose_difference"
+    },
+    "action": {
+      "joint_scale": 0.25,
+      "base_scale": [
+        0.3,
+        0.3,
+        0.5
+      ]
+    }
+  },
+  "sha256": {
+    "policy.npz": "c2daa6a54a704361faf788a012b2b992425a3cc8b00603e05f6c7204e58e8f38",
+    "policy.onnx": "5367c1c7109f835507cce34b2458a4630e35be57fcc6f474169489783dc9ef11",
+    "motion.npz": "614a5c26d288c9e1be834ac9f5735ae811c04526c51e6c2ff6350a84b20ddcf4",
+    "trace.npz": "905c1a24a0d22d7b362ca6e891aa08c05f6c76f88a0f9472251f4476ecd3b6a6"
+  },
+  "training": {
+    "checkpoint": "logs/rsl_rl/dance_rby1_m/2026-12-09_20-41-52_upload_63-77_crisp_v8_heading_v17/model_999.pt",
+    "checkpoint_sha256": "7bb9a4bdbd5e3e74ba81a2835c7d10723d554c592c59bb6dd724e05b19271783",
+    "run_created_at": "2026-12-09T11:41:52.635468+00:00",
+    "config_sha256": {
+      "env.yaml": "263afee6914b74a55104b740431a019fe0b37dfcb19d3a5e000b32ee31b1041d",
+      "agent.yaml": "9094ab0e76b471c2645adb916c69e3a48056a193b716dd120014dbfc17f9711d"
+    },
+    "motion": "src/rby1_lab/assets/data/motions/upload_63-77_crisp_v8_heading.npz",
+    "motion_sha256": "614a5c26d288c9e1be834ac9f5735ae811c04526c51e6c2ff6350a84b20ddcf4",
+    "motion_source": "run",
+    "config_differences": [],
+    "observation_differences": [],
+    "plant_differences": [],
+    "warnings": [],
+    "isaaclab": "27.0.4",
+    "rsl_rl": "5.5.1",
+    "base_velocity_source": "pose_difference"
+  },
+  "assets": {
+    "usd": "src/rby1_lab/assets/data/robots/rby1/rby1_m_planar.usd",
+    "usd_sha256": "1c7677cc3030ee3ad2c53e9bc622927da2313e71b199ae60f99d93c4812e72c8",
+    "usd_layers_sha256": {
+      "src/rby1_lab/assets/data/robots/rby1/gripper/rb_gripper_left.usd": "27ba5e1916d777771e26897477b8a6ce5acaaec320abc7d35f03d1053a6e620a",
+      "src/rby1_lab/assets/data/robots/rby1/gripper/rb_gripper_right.usd": "508359f3be73bfe283b2f4571430750c79b12a353907bee32ab1835770ae971e",
+      "src/rby1_lab/assets/data/robots/rby1/rby1_m.usd": "f6c5e54a0dafa4f72fb2c0758ba02fe2946877edcba99ba6856a5e103f36e829",
+      "src/rby1_lab/assets/data/robots/rby1/rby1_m_gripper.usd": "a2bdb17ee3c3d02b798ca6c2f977f79732c08ccbe240407d2ddea92dfe3d2006",
+      "src/rby1_lab/assets/data/robots/rby1/rby1_m_planar.usd": "1c7677cc3030ee3ad2c53e9bc622927da2313e71b199ae60f99d93c4812e72c8"
+    },
+    "urdf": "src/rby1_lab/assets/data/robots/rby1/urdf/rby1_m_v1.2.urdf",
+    "urdf_sha256": "96323144f5bf93681249a959227531d199719c5b021cbacdac666dd6405ac848",
+    "provenance": "src/rby1_lab/assets/data/robots/rby1/PROVENANCE.md",
+    "provenance_sha256": "c067be8264c07aa2b91f3b7ca9b6baa24b414b0d0d401e90648978038bcc0709"
+  },
+  "parity": {
+    "numpy_action_max_error": 1.7881393432617188e-07,
+    "onnxruntime_action_max_error": 3.427267074584961e-07,
+    "observation_max_error": 2.0265579223632812e-06,
+    "observation_term_max_error": {
+      "phase": 4.172325134277344e-07,
+      "reference_joints": 2.0265579223632812e-06,
+      "base_pose_error": 4.6566128730773926e-08,
+      "base_velocity": 2.9802322387695312e-08,
+      "reference_base_velocity": 5.662441253662109e-07
+    },
+    "target_interpolation": "smooth",
+    "se2_reference_interpolation": "smooth",
+    "joint_target_max_error": 1.9622719378276088e-06,
+    "joint_stream_target_max_error": 2.9423931089400668e-06,
+    "se2_command_max_error": 1.1380650273562498e-06,
+    "command_range": "task soft limits"
+  }
+}

@@ -243,7 +243,8 @@ def test_stage_units(model):
 
 @pytest.mark.unit
 def test_articulation_root_is_base_link(model):
-    """The only articulation root is the ``base`` rigid body (``base_root`` on the planar variants), so Isaac Lab can fix it."""
+    """The only articulation root is the ``base`` rigid body (``base_root`` on the planar variants), so Isaac Lab can
+    fix it."""
     _, spec, stage, _ = model
     _, UsdGeom, UsdPhysics = _usd_modules()
     roots = [prim for prim in stage.Traverse() if prim.HasAPI(UsdPhysics.ArticulationRootAPI)]

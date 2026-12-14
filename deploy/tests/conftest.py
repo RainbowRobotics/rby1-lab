@@ -6,18 +6,22 @@
 """Shared fixtures: the bundle under test and the robot model the fake robot uses.
 
 The tests run against a real exported bundle. Set ``RBY1_REACH_BUNDLE`` to choose one; otherwise
-the newest directory under ``bundles/`` is used. Tests that need a bundle are skipped without one,
-and tests that need the robot description are skipped outside the rby1_lab repository.
+the bundle under ``bundles/`` that was exported last (contract ``created``) is used. Tests that need a
+bundle are skipped without one, and tests that need the robot description are skipped outside the
+rby1_lab repository.
 
 The dance tests use a playback bundle made from the repository's test motion (``dance_bundle``), the
 Model M and Model A robot models (``dance_dynamics``, ``dance_dynamics_a``) and the writers of synthetic
 bundle files (``dance_files``).
 """
 
+import calendar
+import datetime
 import functools
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import subprocess
 import sys
@@ -46,11 +50,22 @@ def _bundle_mode(path: Path) -> str | None:
     return raw.get("control", {}).get("mode", "position")
 
 
+def _bundle_created(path: Path) -> float:
+    """Export time of a bundle [s since the epoch, UTC], from its contract's ``created`` (a time without an offset
+    is read as UTC); a contract without one sorts before every other."""
+    try:
+        created = datetime.datetime.fromisoformat(str(json.loads((path / "contract.json").read_text())["created"]))
+    except (KeyError, ValueError):
+        return -math.inf
+    return float(calendar.timegm(created.utctimetuple()))
+
+
 def find_bundle() -> Path | None:
     """Return the bundle directory to test against.
 
-    ``RBY1_REACH_BUNDLE`` names one; otherwise the newest bundle of the controller mode in
-    ``RBY1_REACH_BUNDLE_MODE`` (default ``position``) is used.
+    ``RBY1_REACH_BUNDLE`` names one; otherwise the bundle of the controller mode in ``RBY1_REACH_BUNDLE_MODE``
+    (default ``position``) that was exported last is used: the contract's ``created``, not the directory's
+    modification time, which is the checkout time for every bundle of a fresh clone.
     """
     if os.environ.get("RBY1_REACH_BUNDLE"):
         return Path(os.environ["RBY1_REACH_BUNDLE"])
@@ -60,7 +75,7 @@ def find_bundle() -> Path | None:
         for path in (DEPLOY_DIR / "bundles").glob("*")
         if (path / "contract.json").is_file() and _bundle_mode(path) == mode
     ]
-    return max(bundles, key=lambda path: path.stat().st_mtime) if bundles else None
+    return max(bundles, key=lambda path: (_bundle_created(path), path.name)) if bundles else None
 
 
 @pytest.fixture(scope="session")

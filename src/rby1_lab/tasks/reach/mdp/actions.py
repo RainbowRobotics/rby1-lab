@@ -329,7 +329,9 @@ class ReferenceJointPositionAction(JointPositionAction):
     Helper functions.
     """
 
-    def _limit_tensor(self, value: float | Sequence[float] | dict[str, float], num_joints: int, name: str) -> torch.Tensor:
+    def _limit_tensor(
+        self, value: float | Sequence[float] | dict[str, float], num_joints: int, name: str
+    ) -> torch.Tensor:
         """Return a limit as a tensor of shape (1,) or (num_joints,); both broadcast over the environments.
 
         A dictionary maps joint name patterns to values and must cover every commanded joint.
@@ -358,7 +360,7 @@ class ReferenceJointPositionAction(JointPositionAction):
                 raise ValueError(f"synchronization_groups: a joint matches more than one pattern ({pattern}).")
             groups[ids] = group
         if bool((groups < 0).any()):
-            missing = [name for name, group in zip(self._joint_names, groups.tolist()) if group < 0]
+            missing = [name for name, group in zip(self._joint_names, groups.tolist(), strict=True) if group < 0]
             raise ValueError(f"synchronization_groups must cover every commanded joint; missing: {missing}.")
         return groups
 
