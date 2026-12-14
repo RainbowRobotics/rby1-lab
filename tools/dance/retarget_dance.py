@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Retarget a dancer's keypoints (from GEM-X, see ``rby1_dance_gemx/export_keypoints.py``) to the RB-Y1.
+"""Retarget a dancer's keypoints (from GEM-X, see ``tools/dance/gemx/export_keypoints.py``) to the RB-Y1.
 
 The base follows the dancer's pelvis on the floor: its path and heading, relative to the first frame,
 become the planar base motion. The upper body is solved frame by frame with differential inverse
@@ -59,7 +59,7 @@ The motion is written whatever its checks find; the checks and the retargeter's 
 
 .. code-block:: bash
 
-    uv run python tools/dance/retarget_dance.py --keypoints ../rby1_dance_gemx/keypoints/<clip>.npz \
+    uv run python tools/dance/retarget_dance.py --keypoints tools/dance/gemx/keypoints/<clip>.npz \
         --output src/rby1_lab/assets/data/motions/<clip>.npz
 
 From Python, the stages of :func:`main` (which adds the printed report, the warnings and the exit status); the options
@@ -144,7 +144,7 @@ SIDES = {"right": "Right", "left": "Left"}
 
 
 CAMERA_FACING_YAW = 0.5 * np.pi
-"""Heading of a dancer who faces the camera, in the keypoint frame (rby1_dance_gemx/export_keypoints.py: x' = x_gem,
+"""Heading of a dancer who faces the camera, in the keypoint frame (tools/dance/gemx/export_keypoints.py: x' = x_gem,
 y' = -z_gem; the static GEM-X camera looks along +z_gem, so facing it is +y')."""
 
 

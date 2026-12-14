@@ -12,7 +12,7 @@
 | SOMA-X 자산 v0.3.3 (Apache 2.0) | GVHMR (비상업) |
 | YOLOX HumanArt onnx (OpenMMLab), GEM-X 번들의 ViTPose | ViPE (UniDepth·UniK3D가 CC BY-NC), EgoHand-v1(승인제) |
 
-GEM-X 환경은 `~/rb5090/rby1_dance_gemx/`에 따로 있습니다(설치 기록 `NOTES.md`). 음원과 안무의 사용 허락은 별도로 받아야 합니다.
+GEM-X 단계는 `tools/dance/gemx/`에 있습니다(설치 `setup_gemx.sh`, 안내 `README.md`). 가중치와 자산은 저장소에 넣지 않고 설치할 때 받습니다. 음원과 안무의 사용 허락은 별도로 받아야 합니다.
 
 ## 촬영 규격
 
@@ -25,8 +25,8 @@ GEM-X 환경은 `~/rb5090/rby1_dance_gemx/`에 따로 있습니다(설치 기록
 
 | 단계 | 명령 | 결과 |
 |---|---|---|
-| 1. 모션 추정 | `rby1_dance_gemx`: `gem-infer motion-video --task body --camera-mode static --postprocess ...` (`run_smoke.sh` 참고) | `motion.pt` (SOMA 파라미터, 30 fps) |
-| 2. 키포인트 | `WARP_CACHE_PATH=.warp_cache .venv/bin/python export_keypoints.py --input <motion.pt> --output keypoints/<clip>.npz` | 77관절 위치, Z-up |
+| 1. 모션 추정 | `tools/dance/gemx/run_gemx.sh <영상> outputs/<clip>` (`gem-infer motion-video --task body --camera-mode static --postprocess`) | `motion.pt` (SOMA 파라미터, 30 fps) |
+| 2. 키포인트 | `cd tools/dance/gemx && WARP_CACHE_PATH=.warp_cache .venv/bin/python export_keypoints.py --input outputs/<clip>/motion.pt --output keypoints/<clip>.npz` | 77관절 위치, Z-up |
 | 3. 리타게팅 | `uv run python tools/dance/retarget_dance.py --keypoints ... --output src/rby1_lab/assets/data/motions/<clip>.npz` | 100 Hz 모션(IK 뒤 토크 성형 포함, '토크 한계 두 가지' 참고) + 실현성 판정(`feasibility.verdict`). 판정 실패·경고는 출력만 하고 종료 코드는 `--strict`일 때만 1 |
 | 3b. 실현성 확인 | `.venv/bin/python tools/dance/motion_feasibility.py src/rby1_lab/assets/data/motions/<clip>.npz` | 기존 모션 파일을 지금 표로 다시 판정(파일은 안 바꿈). 종료 코드 0 = 통과(경고 허용), 1 = 실패(`--strict`면 경고도), 2 = 검사 불가. `--json`은 판정 전체 |
 | 4. 충돌 확인 | `cd deploy && .venv/bin/python tools/check_motion_clearance.py ../src/rby1_lab/assets/data/motions/<clip>.npz` | 기준 모션의 최소 링크 거리(저장소 URDF 기준, 로봇에 올린 모델 아님). 종료 코드 0 = 모션 `--min-distance` − 2 mm(하한 3.8 cm) 이상, 1 = 미달, 2 = 검사 불가. 번들 디렉터리도 받음 |
@@ -531,7 +531,7 @@ URDF의 가속 한계(토르소 5, 팔 10 rad/s²)는 표준 URDF 속성이 아�
 
 ## 회전 전까지 자름 (2026-11-04)
 
-댄서가 12.2초부터 한 바퀴 돌기 시작하므로 키포인트를 12.1초에서 잘랐습니다: `rby1_dance_gemx/keypoints/upload_T_F-B7fyTlc_63-75.npz`
+댄서가 12.2초부터 한 바퀴 돌기 시작하므로 키포인트를 12.1초에서 잘랐습니다: `tools/dance/gemx/keypoints/upload_T_F-B7fyTlc_63-75.npz`
 (364 프레임, 원본 63-77은 보존). `upload_63-77.npz`와 `upload_63-77_chest_pelvis_roll.npz`(파일 이름은 유지)와 재생 번들이 이 12.1초
 버전입니다. 토크 0.65배, 최대 바퀴 속도 9.9 rad/s, 끝 프레임 관절 속도 0.36 rad/s 이하.
 
@@ -869,7 +869,7 @@ v7(`tipping_margin` 최대값 5)은 Isaac 평가(16 env, model_999)에서 합격
 
 ## 관절 회전으로 손목 목표 잡기 — 시험, 채택 보류 (2026-11-18)
 
-- 구현: `rby1_dance_gemx/export_keypoints.py`가 관절 프레임의 월드 회전(`rotations`, T×77×3×3, Z-up)과 `--end-time` 자르기를 지원한다. 새 키포인트 파일 `keypoints/upload_T_F-B7fyTlc_63-75_rot.npz`(위치는 기존 파일과 1 µm 이내로 같음). `retarget_dance.py --hand-frame joint`는 몸 모델의 전완 관절 프레임(팔꿈치가 40° 넘게 굽은 프레임에서 팔꿈치 평면에 맞춘 상수 회전 적용)에서 손 방향을 잰다. 기본값은 `elbow-plane`(배포된 기준 모션과 같은 동작)이고, 회전이 없는 파일이면 자동으로 그쪽을 쓴다. 단위 테스트 추가.
+- 구현: `tools/dance/gemx/export_keypoints.py`가 관절 프레임의 월드 회전(`rotations`, T×77×3×3, Z-up)과 `--end-time` 자르기를 지원한다. 새 키포인트 파일 `keypoints/upload_T_F-B7fyTlc_63-75_rot.npz`(위치는 기존 파일과 1 µm 이내로 같음). `retarget_dance.py --hand-frame joint`는 몸 모델의 전완 관절 프레임(팔꿈치가 40° 넘게 굽은 프레임에서 팔꿈치 평면에 맞춘 상수 회전 적용)에서 손 방향을 잰다. 기본값은 `elbow-plane`(배포된 기준 모션과 같은 동작)이고, 회전이 없는 파일이면 자동으로 그쪽을 쓴다. 단위 테스트 추가.
 - 확인한 사실:
   - 손 방향(손목→가운데 손가락 뿌리)은 위치로 구하나 회전으로 구하나 같다(최대 0.0002°). 키포인트가 몸 모델 FK의 출력이라서다. "2.8 cm 간격이라 잡음에 약하다"는 앞선 설명은 틀렸다. 흔들림은 추정된 손목 회전 자체의 것이다.
   - 전완 관절 프레임은 팔꿈치 평면과 잘 맞는다(굽은 프레임에서 법선 편차 평균 4.4°/5.6°). 팔이 펴져도 정의된다.

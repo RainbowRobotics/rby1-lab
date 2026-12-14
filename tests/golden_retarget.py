@@ -50,8 +50,8 @@ sys.path.insert(0, str(PROJECT_ROOT / "tools" / "dance"))
 
 import retarget_dance  # noqa: E402
 
-GOLDEN_DIR = PROJECT_ROOT / "logs" / "retarget_baseline_2026-12"
-KEYPOINT_DIR = PROJECT_ROOT.parent / "rby1_dance_gemx" / "keypoints"
+GOLDEN_DIR = PROJECT_ROOT / "tests" / "data" / "retarget_golden"
+KEYPOINT_DIR = PROJECT_ROOT / "tools" / "dance" / "gemx" / "keypoints"
 CLIP_63_75 = KEYPOINT_DIR / "upload_T_F-B7fyTlc_63-75.npz"
 CLIP_63_75_ROT = KEYPOINT_DIR / "upload_T_F-B7fyTlc_63-75_rot.npz"
 SYNTHETIC_KEYPOINTS = "G3_keypoints.npz"

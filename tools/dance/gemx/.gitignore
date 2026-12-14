@@ -1,0 +1,9 @@
+# everything setup_gemx.sh and run_gemx.sh put here (about 18 GB); only the scripts and keypoints/ are tracked
+GEM-X/
+.venv/
+bin/
+weights/
+clips/
+outputs/
+.warp_cache/
+.torch_kernel_cache/
