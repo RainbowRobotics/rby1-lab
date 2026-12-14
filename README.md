@@ -39,8 +39,8 @@ Isaac Lab `release/3.0.0` 체크아웃입니다. 검증한 Isaac Lab 커밋은 `
 git lfs install                                    # 한 번만. USD, 모션(npz), 정책(onnx)이 LFS에 있음
 git clone -b release/3.0.0 https://github.com/isaac-sim/IsaacLab.git
 git -C IsaacLab checkout 6cd920843                 # 검증한 커밋
-git clone <이 저장소의 URL> rby1_lab               # IsaacLab과 같은 폴더 아래에
-cd rby1_lab
+git clone https://github.com/RainbowRobotics/rby1-lab.git   # IsaacLab과 같은 폴더 아래에 (비공개 저장소, 조직 계정 필요)
+cd rby1-lab
 uv sync --extra isaacsim                           # Isaac Sim을 포함한 환경(.venv) 생성
 uv run --extra isaacsim python -m pytest           # 시뮬레이터 없이 도는 기본 테스트로 설치 확인
 ```

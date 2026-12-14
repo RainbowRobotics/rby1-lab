@@ -10,7 +10,7 @@ build-backend = "uv_build"
 [project]
 name = "rby1_lab"
 version = "0.1.0"
-description = "Isaac Lab environments for rby1_lab."
+description = "RB-Y1 Isaac Lab tasks (Reach, gear assembly, dance), motion retargeting and the robot-side runtime."
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [
