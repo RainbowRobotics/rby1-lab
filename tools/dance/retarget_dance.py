@@ -135,6 +135,9 @@ from motion_io import (  # noqa: E402
     verdict_messages,
     write_motion,
 )
+from support_shaping import add_arguments as add_support_arguments  # noqa: E402
+from support_shaping import settings_from as support_settings_from  # noqa: E402
+from support_shaping import shape_base, shortfall_warning  # noqa: E402
 from torque_shaping import ShapingSettings, shape_torques  # noqa: E402
 
 SIDES = {"right": "Right", "left": "Left"}
@@ -464,8 +467,9 @@ def retarget_warnings(metadata: dict, min_distance: float) -> list[str]:
     """What the retargeting gave up or could not model, one ``warning [name]: ...`` line each, from its metadata.
 
     ``barrier_dropped``, ``clearance`` (below ``min_distance`` less :data:`motion_io.CLEARANCE_TOLERANCE`),
-    ``torque_relaxed``, ``motion_limit_conflict``, ``base_rotation`` (the torque limit on a turning base) and
-    ``torque_shaping`` (the shaping stage did not reach its target). The motion's checks (joint ranges, speeds, torques,
+    ``torque_relaxed``, ``motion_limit_conflict``, ``base_rotation`` (the torque limit on a turning base),
+    ``torque_shaping`` (the shaping stage did not reach its target) and ``support_shaping`` (the base path stage did not
+    reach its ZMP margin). The motion's checks (joint ranges, speeds, torques,
     support) are the verdict's (``motion_io.verdict_messages``); both count for ``--strict``. Keys a file of an older
     revision lacks count as nothing found.
     """
@@ -518,6 +522,7 @@ def retarget_warnings(metadata: dict, min_distance: float) -> list[str]:
             f" {shaping.get('iterations')} program(s), slack"
             f" {shaping.get('slack_used')}); the motion written reaches {reached} (the motion check shows the joints)."
         )
+    lines.extend(shortfall_warning(metadata.get("support_shaping", {})))
     return lines
 
 
@@ -832,15 +837,29 @@ def build_parser() -> argparse.ArgumentParser:
         " in that check, with 0.3 at 0.885 (2026-11-29).",
     )
     parser.add_argument(
+        "--support-shaping",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="As the last stage, displace the base path (x and y, never the joints or the yaw) the least so that the"
+        " zero-moment point of every 48 ms window keeps --support-margin inside the support polygon"
+        " (tools/dance/support_shaping.py, metadata support_shaping). The stage holds the base limits the dance task"
+        " commands with (motion_io.REFERENCE_BASE_VELOCITY, COMMAND_BASE_ACCELERATION, WHEEL_SPEED_LIMIT), not"
+        " --base-velocity, --base-acceleration and --wheel-speed-limit, which shaped the path before it. Where the"
+        " limits do not leave the margin it warns (warning [support_shaping]). Off by default: the motions up to"
+        " crisp_v7 were written without it; upload_63-77_crisp_v8_heading.npz is crisp_v7_heading through this stage"
+        " (margin -3.1 -> +5.1 cm, displacement 3.8 cm at most, 2026-12-10).",
+    )
+    add_support_arguments(parser, prefix="support-")
+    parser.add_argument(
         "--strict",
         action="store_true",
         help="Exit with status 1 when the written motion fails a check (joint ranges, URDF speeds, gear and drive"
         " torque ratings) or warns (torque margin, support, the 95 %% range the task and runtime clamp to, core"
         " ranges), or when the retargeting warns: collision barrier dropped, clearance below --min-distance less"
         " motion_io.CLEARANCE_TOLERANCE, torque limit relaxed, braking beyond --acceleration, torque limit on a"
-        " turning base, torque shaping short of its target. The motion is written either way and every warning is"
-        " printed (motion_io.feasibility_verdict, retarget_warnings); 'note:' lines do not count. Without --strict the"
-        " exit status is 0 whatever the checks find.",
+        " turning base, torque or support shaping short of its target. The motion is written either way and every"
+        " warning is printed (motion_io.feasibility_verdict, retarget_warnings); 'note:' lines do not count. Without"
+        " --strict the exit status is 0 whatever the checks find.",
     )
     parser.add_argument(
         "--barrier-gain",
@@ -1764,11 +1783,14 @@ def motion_metadata(args: argparse.Namespace, reference: SimpleNamespace, diagno
 def main(argv: list[str] | None = None) -> int:
     """Retarget with the options ``argv`` (the command line if None) and write the motion; returns the exit code.
 
-    The stages: :func:`dancer_reference`, :func:`solve`, :func:`motion_metadata` and ``motion_io.write_motion``; main
-    adds the printed report, the warnings and the exit status.
+    The stages: :func:`dancer_reference`, :func:`solve`, :func:`motion_metadata`, with ``--support-shaping``
+    :func:`support_shaping.shape_base`, and ``motion_io.write_motion``; main adds the printed report, the warnings and
+    the exit status.
     """
     parser = build_parser()
     args = parser.parse_args(argv)
+    # read before the IK: a bad --support-* value stops here, not after the solve
+    support_settings = support_settings_from(args, prefix="support-") if args.support_shaping else None
     try:
         reference = dancer_reference(args)
         solution, base_pose, diagnostics = solve(
@@ -1778,6 +1800,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(error))
     num_frames, dt = len(solution), 1.0 / args.rate
     metadata = motion_metadata(args, reference, diagnostics)
+    metadata["support_shaping"] = {"enabled": False}
+    if support_settings is not None:
+        # the joints are final here: the stage moves the base under them, so the figures above stay those of the IK
+        base_pose, shaped = shape_base(args.rate, solution, base_pose, support_settings, args.urdf)
+        metadata["support_shaping"] = {"enabled": True, **shaped}
     warnings_ = retarget_warnings(metadata, args.min_distance)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     report = write_motion(args.output, args.rate, solution, base_pose, metadata, urdf=args.urdf)
@@ -1809,6 +1836,7 @@ def main(argv: list[str] | None = None) -> int:
                 "arm_frame": args.arm_frame,
                 "arm_direction_error_deg": metadata["arm_direction_error_deg"],
                 "torque_shaping": shaping_summary(metadata["torque_shaping"]),
+                "support_shaping": {k: v for k, v in metadata["support_shaping"].items() if k != "iterations"},
             },
             indent=1,
         )

@@ -528,6 +528,8 @@ def test_retarget_defaults_match_the_dance_env():
         a <= limit for a, limit in zip(defaults.base_acceleration, dance_env_cfg.BASE_ACCELERATION_LIMIT, strict=True)
     )
     assert defaults.wheel_speed_limit == pytest.approx(dance_env_cfg.WHEEL_SPEED_LIMIT)
+    # the base path stage after it (--support-shaping) may use all of the commanded acceleration
+    assert motion_io.COMMAND_BASE_ACCELERATION == dance_env_cfg.BASE_ACCELERATION_LIMIT
     # joint speeds: the arms at the commanded limits, which are the URDF's; torso and head below theirs
     names = _dance_joint_names()
     urdf = dict(zip(names, motion_io.joint_limits(motion_io.load_model())[2], strict=True))

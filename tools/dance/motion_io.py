@@ -157,6 +157,11 @@ REFERENCE_BASE_ACCELERATION = (3.0, 3.0, 12.0)
 Not the dance task's command limit (``dance_env_cfg.BASE_ACCELERATION_LIMIT``, 4, 4, 12), which bounds what the
 policy commands; the reference keeps within it (a test checks that)."""
 
+COMMAND_BASE_ACCELERATION = (4.0, 4.0, 12.0)
+"""Body-frame acceleration the base is commanded within [m/s^2, m/s^2, rad/s^2]: the dance task's
+``dance_env_cfg.BASE_ACCELERATION_LIMIT`` (a test keeps them equal). The support shaping stage
+(``support_shaping.py``) may use what :data:`REFERENCE_BASE_ACCELERATION` leaves of it."""
+
 JOINT_RANGE_MARGIN_FRACTION = 0.025
 """Fraction of each joint's range a reference motion keeps from both of its ends [-]. The dance task and the runtime
 clamp joint targets to the middle 95 % of the range (``soft_joint_pos_limit_factor`` 0.95,

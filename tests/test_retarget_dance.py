@@ -224,6 +224,13 @@ def test_parser_defaults_are_unchanged():
         "torque_limit": False,
         "torque_shaping": True,
         "torque_margin": 0.15,
+        # the base path stage is opt-in: the motions up to crisp_v7 and the goldens are written without it
+        "support_shaping": False,
+        "support_margin": 0.05,
+        "support_tau": 0.6,
+        "support_jerk_time": 0.03,
+        "support_max_shift": 0.5,
+        "support_hold": 0.3,
         "strict": False,
         "barrier_gain": 20.0,
         "wrist_posture_cost": 0.2,
