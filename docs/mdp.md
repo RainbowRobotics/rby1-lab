@@ -385,3 +385,10 @@ uv run --extra isaacsim python tools/docs/annotate_mdp_figures.py
 
 - `scripts/render_mdp_figures.py`는 환경을 하나 만들어 장면을 렌더링하고, 좌표계·키포인트·관절이 이미지의 어디에 찍히는지를 JSON으로 `logs/mdp_figures/`에 저장합니다.
 - `tools/docs/annotate_mdp_figures.py`는 그 좌표로 화살표와 라벨을 그리고 보상 곡선을 그려 `docs/figures/mdp/`에 씁니다. Isaac Sim 없이 돌아가므로 라벨만 고칠 때는 이것만 다시 실행하면 됩니다.
+- **처음 받은 저장소에서는 렌더링부터 합니다.** `logs/`는 git에 없으므로(내부 기록, 저장소에 없음) 새로 받은 저장소에는 `logs/mdp_figures/`가 없습니다. 이 상태에서 주석 단계만 실행하면 장면 그림은 `skipped <장면> (not rendered)`로 건너뛰고 보상 곡선 그림 3개만 다시 그립니다. 위 `for` 루프의 `scripts/render_mdp_figures.py --scene <장면>`을 먼저 실행합니다(Isaac Sim 필요). 한 장면만 고칠 때는 그 장면만 렌더링하면 됩니다.
+
+```bash
+# 예: 배포형 Reach 장면 그림(deploy_reach.png)만 다시 만들기. 보상 곡선 그림은 --scene 없이 실행할 때만 그린다
+uv run --extra isaacsim python scripts/render_mdp_figures.py --scene deploy_reach
+uv run --extra isaacsim python tools/docs/annotate_mdp_figures.py --scene deploy_reach
+```

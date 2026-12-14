@@ -22,7 +22,7 @@ Samples follow the task's reset: base pose uniform in the ranges, a gear type at
 
 .. code-block:: bash
 
-    uv run python tools/workspace/gear_placement.py --output /tmp/gear_placement.json
+    uv run --extra isaacsim python tools/workspace/gear_placement.py --output /tmp/gear_placement.json
 """
 
 from __future__ import annotations

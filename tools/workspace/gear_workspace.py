@@ -22,7 +22,7 @@ preferred, so neighbouring cells share an arm configuration. The result is a tab
 
 .. code-block:: bash
 
-    uv run python tools/workspace/gear_workspace.py --model a --torso ready
+    uv run --extra isaacsim python tools/workspace/gear_workspace.py --model a --torso ready
 """
 
 from __future__ import annotations

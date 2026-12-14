@@ -1,19 +1,183 @@
 # RB-Y1 기어 조립 환경 구현 정리
 
+지금 코드의 값은 바로 아래 '현재 설정' 절에만 적습니다. 그 뒤 '개발 기록'은 2026-10-16부터의 날짜순 기록이고 당시 값입니다.
+두 곳이 다르면 '현재 설정'과 코드가 맞습니다.
+
+## 현재 설정 (2026-12-14 코드 기준)
+
+Isaac Lab 예제 `IsaacContrib-Deploy-GearAssembly-UR10e-2F140-ROS-Inference`를 RB-Y1 Model A 오른팔로 옮긴 학습 환경입니다.
+오른손 그리퍼가 쥔 기어를 받침의 축에 끼웁니다. 기어 조립 결과는 모두 시뮬레이션에서 얻었고, 실제 로봇에서는 실행한 적이 없습니다.
+
+표의 값은 모두 코드에서 읽었습니다. 줄 번호는 2026-12-14 기준이므로, 코드가 바뀌었으면 상수 이름으로 찾습니다.
+출처 열의 약칭은 다음과 같습니다.
+
+- `cfg`: `src/rby1_lab/tasks/gear_assembly/config/rby1/joint_pos_env_cfg.py`
+- `ros`: `src/rby1_lab/tasks/gear_assembly/config/rby1/ros_inference_env_cfg.py`
+- `robots`: `src/rby1_lab/assets/robots/rby1.py`
+- `deploy_cfg`: `src/rby1_lab/tasks/reach/config/rby1/deploy_env_cfg.py`
+- `예제 cfg`: Isaac Lab 체크아웃(`../IsaacLab`, `release/3.0.0`)의
+  `source/isaaclab_tasks/isaaclab_tasks/contrib/deploy/gear_assembly/gear_assembly_env_cfg.py`
+- `예제 agent`: 같은 체크아웃의
+  `source/isaaclab_tasks/isaaclab_tasks/contrib/deploy/gear_assembly/config/ur_10e/agents/rsl_rl_ppo_cfg.py`
+
+| 항목 | 값 | 출처 (파일:줄, 상수) |
+|---|---|---|
+| 태스크 ID | `Rby1Lab-GearAssembly-RBY1-A` (학습·평가 기본) | `src/rby1_lab/tasks/gear_assembly/config/rby1/__init__.py:17` |
+| 태스크 ID (변형) | `Rby1Lab-GearAssembly-RBY1-A-ROS-Inference`: 같은 환경에 Isaac ROS용 env.yaml 키를 더함. `Rby1Lab-GearAssembly-RBY1-A-CoreLaw`: 오른팔 토크를 코어 임피던스 법칙으로 계산 | 같은 파일 `:28`, `:39` |
+| 로봇 | RB-Y1 Model A v1.2, 구동 오른손 그리퍼. 자산 `rby1_a_gripper_actuated_right_arm.usd` | `robots:603` `RBY1_A_GEAR_RIGHT_ARM_CFG`, `cfg:377` |
+| 움직이는 관절 | 9개: `right_arm_0`~`right_arm_6`, `gripper_finger_r1`, `gripper_finger_r2` | `cfg:64` `ARM_JOINT_NAMES`, `cfg:67` `FINGER_JOINT_NAMES` |
+| 잠근 관절 | `torso_0`~`torso_5`, `head_0`~`head_1`, `left_arm_0`~`left_arm_6`, `left_wheel`, `right_wheel` 17개를 USD 고정 조인트로 0 rad에 잠금. 위치 서보로 버티는 것이 아님 | `tools/assets/build_rby1_usd.py:262` `GEAR_LOCKED_JOINTS`, `robots:603` |
+| 베이스와 중력 | 베이스 고정. 로봇 링크의 중력은 끔(제어기가 중력을 보상한다고 보고, 그 오차는 아래 '모델 오차'로 넣음). 기어에는 중력이 작용 | `cfg:385` `fix_root_link`, `cfg:387` `disable_gravity` |
+| 물리 주기 | dt 1/120 s, 데시메이션 4 → 정책 30 Hz | `cfg:76` `PHYSICS_DT`, `cfg:83` `DECIMATION` |
+| 에피소드 | 6.66 s = 정책 200스텝 | `예제 cfg:324` `episode_length_s` |
+| 기본 환경 수 | 1024개, 간격 2.5 m | `예제 cfg:307` |
+| 행동 | 7차원, `right_arm_0`~`right_arm_6` 순. 관절 목표 = 기준 + 0.025 rad × 행동. 행동은 ±1로 자름. 그리퍼 행동은 없고, 리셋 때 쥔 채로 시작 | `cfg:86` `ACTION_SCALE`, `cfg:414`, `예제 agent:17` `clip_actions`, `예제 cfg:186` |
+| 행동 기준 | `relative_anchor="measured"`: 정책 스텝마다 그때 측정한 관절 위치에 더함(Isaac ROS action decoder와 같은 방식). `"target"`(직전 목표에 더함)으로 바꿀 수 있음. 최종 결정이 아님('미결 사항' 1) | `cfg:420`, `src/rby1_lab/tasks/reach/mdp/actions_cfg.py:98` |
+| 제어기 모델 | 관절 임피던스 제어기 모델(`controller="impedance"`, 사다리꼴 생성기 `generator="exact"`). 목표 스트림 100 Hz, 명령 지연 4~14 ms | `cfg:425`~`428`, `deploy_cfg:42` `STREAM_RATE`, `deploy_cfg:292` `IMPEDANCE_COMMAND_DELAY_RANGE` |
+| 생성기 한계 | 속도 3.0 rad/s, 가속도 20 rad/s², 최소 시간 0.01 s | `cfg:89`, `cfg:92`, `cfg:95` `REFERENCE_*` |
+| 명령 임피던스 | 강성 900/900/900/500/500/500/1000 N·m/rad, 감쇠비 1.0, 토크 한계 70/70/70/40/15/15/20 N·m (`right_arm_0`~`right_arm_6` 순) | `deploy_cfg:270`, `:277`, `:280` `IMPEDANCE_*` |
+| 오른팔 effort 한계 | 47.5 / 50.7 / 59.8 / 31.4 / 14.8 / 14.8 / 20.0 N·m (`right_arm_0`~`right_arm_6` 순). 이전 질량 기준 값임('미결 사항' 4) | `cfg:103` `GEAR_ARM_EFFORT_LIMITS` |
+| 모델 오차 | 중력 모델 오차 비율 0~0.15, 편향 토크 ±3.33/3.33/3.33/2.18/1.63/1.63/4.03 N·m, 에피소드마다 뽑음 | `deploy_cfg:303` `GRAVITY_ERROR_SCALE_RANGE`, `deploy_cfg:299` `IMPEDANCE_BIAS_TORQUE` |
+| 오른팔 랜덤화 | 관절 마찰 ×0.6~1.6, 강성 ×0.93~1.07, 감쇠 ×0.6~1.4, 리셋마다 | `cfg:323`, `cfg:332`, `cfg:333` |
+| 그리퍼 | 손가락 위치 드라이브: 강성 10000 N/m, 감쇠 40 N·s/m. effort 한계가 손가락 하나의 파지력이며 기본 30 N, 리셋마다 20~40 N. 패드 마찰 0.8~1.2 | `robots:486` `RBY1_RIGHT_GRIPPER_FINGER_ACTUATOR`, `cfg:313`, `cfg:301` |
+| 관측 policy (21차원) | `right_arm_0`~`right_arm_6` 위치 7(관절별 ±0.2° 오프셋) + 속도 7 + 축 위치 3(축별 ±5 mm) + 축 자세 쿼터니언 4(x, y, z, w; ±0.03491 rad ≈ ±2°). 오차는 리셋 때 뽑아 에피소드 동안 유지. 축 위치는 환경 원점 기준인데, 로봇 베이스가 원점에 고정이라 베이스 기준과 같음 | `cfg:183`, `ros:26` `POLICY_OBSERVATION_SIZE` |
+| 관측 critic (32차원) | 오른팔과 손가락의 위치 9 + 속도 9, 축 위치 3 + 자세 4, 기어 위치 3 + 자세 4. 잡음 없음 | `cfg:215`, `ros:29` `CRITIC_OBSERVATION_SIZE` |
+| 목표(command) | 별도 command 항은 없음. 리셋 때 `gear_small`·`gear_medium`·`gear_large` 중 하나를 고르고, 그 기어의 축 위치와 자세가 관측으로 들어감 | `cfg:245` `randomize_gear_type`, `cfg:146` `GEAR_OFFSETS` |
+| 받침 배치 | 중심 (0.30, −0.35, 0.85) m, yaw 15°. 범위 x ±5 cm, y ±12.5 cm, z ±5 cm, roll·pitch ±2°, yaw ±15°(예제 범위 × 0.5). 받침은 예제처럼 공중에 고정 | `cfg:129` `GEAR_BASE_POSITION`, `cfg:132`, `cfg:135` `GEAR_BASE_RANGE_SCALE`, `cfg:257`~`262` |
+| 기어 시작 위치 | 축에서 x·y ±2 cm, 위로 5.75~7.75 cm | `cfg:265` |
+| 파지 | `link_right_arm_6`이 기어 원점 위 0.2926 m, 기어 축 둘레 +90°(2026-10-17에 −90°로 바꿨다가 2026-10-19에 되돌림). 손 위치 y ±5 mm, z ±2 mm. IK 시작 자세 (−0.287, −1.062, 0.538, −1.764, −1.056, 1.456, 1.309) rad | `cfg:139` `GEAR_GRASP_HEIGHT`, `cfg:149` `GRASP_ROT_OFFSET`, `cfg:281`, `cfg:121` `ARM_WORK_POSE` |
+| 솔버 | 기어와 받침의 position iteration 32회. 로봇은 position 8회, velocity 1회 | `cfg:168` `GEAR_SOLVER_POSITION_ITERATIONS`, `cfg:391` |
+| 보상 | 예제의 키포인트 보상(선형 −1.5, 지수 +1.5)과 행동 변화 벌점(−5e-6). 종료 벌점 2.0(낙하·기울어짐으로 끝날 때 1회, 가중치 −60). 관절 한계 근접 벌점(가중치 −1, 여유 0.15 rad) | `예제 cfg:256`~`276`, `cfg:160` `TERMINATION_PENALTY`, `cfg:441`, `cfg:447` |
+| 종료 | 시간 초과, 기어 낙하(손에서 15 cm), 기어 기울어짐(roll·pitch 15°, yaw 180°) | `예제 cfg:283`~`301`, `cfg:455`~`457` |
+| 에이전트 | RSL-RL PPO. LSTM 2층 × 256 + MLP [256, 128, 64], 관측 정규화. 환경당 512스텝, 기본 1500 iteration, 50 iteration마다 저장. 로그 폴더 `logs/rsl_rl/gear_assembly_rby1_a/` | `src/rby1_lab/tasks/gear_assembly/config/rby1/agents/rsl_rl_ppo_cfg.py:19`, `예제 agent:13`~`15` |
+| `-ROS-Inference`가 더하는 키 | `obs_order`, `policy_action_space`, `arm_joint_names`, `num_arm_joints`, `action_space` 7, `observation_space` 21, `state_space` 32, `joint_action_scale`, `action_scale_joint_space`, `initial_joint_pos`(= `ARM_WORK_POSE`), `fixed_asset_init_*`, `fixed_asset_pos_obs_noise_level` | `ros:39`~`61` |
+| `-CoreLaw`가 다른 점 | dt 1/240 s, 데시메이션 8. 강성 791.29/728.35/426.67/196.19/187.29/206.65/433.51 N·m/rad. 적분항 gain 2.0, 한계 10/10/10/7/1/1/1 N·m. 강성·감쇠 랜덤화는 법칙 안에서 함 | `cfg:475` `CORE_LAW_PHYSICS_DT`, `cfg:514`, `cfg:481` `CORE_LAW_STIFFNESS`, `cfg:491` `CORE_LAW_INTEGRAL` |
+
+### 실행 명령
+
+```bash
+# 학습. 옵션을 빼면 1024 환경 × 1500 iteration입니다. 본 학습 2차는 256 환경 × 500 iteration, 시드 42와 2였습니다.
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim isaaclab train --task Rby1Lab-GearAssembly-RBY1-A \
+    --num_envs 256 --max_iterations 500 --seed 42 --run_name <이름>
+
+# 평가: 삽입 성공률, 끝난 이유, 관절 한계 여유, 토크 비율. 기본은 256 환경 × 2 에피소드입니다.
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python scripts/evaluate_gear.py \
+    --task Rby1Lab-GearAssembly-RBY1-A --checkpoint <model.pt> [--no_noise] [--out <결과.json>]
+
+# 정책 없이 파지 점검: 리셋 IK 잔차, 정지 → 들기 → 원운동 중 이탈
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python scripts/check_gear_grasp.py --num_envs 128
+```
+
+- `uv run`에는 항상 `--extra isaacsim`을 붙입니다. 빼면 uv가 환경을 다시 맞추면서 Isaac Sim을 제거합니다(README '설치').
+- `--headless` 옵션은 없습니다. 화면 없이 도는 것이 기본이고, 화면을 보려면 `--viz kit`을 붙입니다.
+- 학습 결과는 `logs/rsl_rl/gear_assembly_rby1_a/<시각>_<이름>/`에 생깁니다. `logs/`는 git에 넣지 않습니다(`.gitignore`).
+  학습된 기어 체크포인트는 저장소에 없으므로, 평가하려면 먼저 학습해야 합니다.
+- 테스트와 도구 명령은 문서 끝의 '검증' 절에 있습니다.
+
+### 네트워크 (기어 자산)
+
+- 로봇 USD는 저장소 안에 있습니다(`src/rby1_lab/assets/data/robots/rby1/`, Git LFS).
+- 기어 3종과 받침의 USD 4개는 저장소에 없습니다. Isaac Lab 예제 설정이 `ISAAC_NUCLEUS_DIR`(= `<자산 루트>/Isaac`) 아래 경로로
+  지정하고(`예제 cfg:60`, `:87`, `:114`, `:141`), 시뮬레이터가 환경을 만들 때 그 주소에서 읽습니다.
+  - `<자산 루트>/Isaac/Props/Factory/gear_assets/factory_gear_{base,small,medium,large}/factory_gear_{base,small,medium,large}.usd`
+- 바닥도 같은 서버에서 읽습니다(`GroundPlaneCfg` 기본값).
+  - `<자산 루트>/Isaac/IsaacLab/Environments/Grid/default_ground_plane_checker_v1/default_ground_plane.usda`
+- `<자산 루트>`는 Isaac Lab의 `source/isaaclab/isaaclab/utils/assets.py` `_resolve_asset_root()`가 아래 순서로 정합니다.
+  1. 환경 변수 `ISAACSIM_ASSET_ROOT`
+  2. 환경 변수 `ISAACSIM_ASSET_REGION_PROFILE`(`us`, `china`)이 고르는 루트
+  3. `../IsaacLab/apps/isaaclab.python.kit`의 `persistent.isaac.asset_root.default`.
+     지금 체크아웃의 값은 `https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.2`입니다.
+- 그래서 기본 설정에서는 시뮬레이터를 띄우는 명령(학습, 평가, 파지 점검, 통합 테스트)에 이 서버로 나가는 HTTPS 연결이 필요합니다.
+  시뮬레이터 없이 도는 기본 테스트는 설정만 읽으므로 이 연결이 필요 없습니다.
+- 로컬 사본을 쓰려면 같은 디렉터리 구조(`Isaac/Props/...`, `Isaac/IsaacLab/...`)를 가진 루트를 `ISAACSIM_ASSET_ROOT=<루트>`로 지정합니다.
+  코드에서 읽은 내용이고, 로컬 사본이나 오프라인으로 실행해 보지는 않았습니다(확인하지 못함).
+- 이 절은 자산만 다룹니다. 패키지 설치에 쓰는 서버는 `pyproject.toml`의 `[[tool.uv.index]]`에 있습니다.
+
+### 결과 요약
+
+- 이 문서의 학습, 평가, 파지 점검, 처리량 수치는 모두 **시뮬레이션 검증**입니다(Isaac Sim PhysX).
+- **실제 로봇 검증은 미실행**입니다. 기어 조립 정책도, 이 환경의 행동 방식도 실제 로봇에서 실행한 적이 없습니다.
+  Isaac ROS 추론 노드로 정책을 돌린 적도 없습니다.
+
+가장 최근 결과는 본 학습 2차(2026-10-25)의 `model_499`입니다. 256 환경 × 2 에피소드 = 512 에피소드를 평가했습니다.
+
+| 지표 | 시드 42 | 시드 2 | 구분 |
+|---|---|---|---|
+| 삽입 성공, 학습 환경, 관측 잡음 켬 (작은/중간/큰 기어) | 27.3 % (0.6 / 14.5 / 69.5) | 13.1 % (0.0 / 7.7 / 29.3) | 시뮬레이션 검증 |
+| 끝난 이유 (같은 평가): 시간 초과 / 기울어짐 / 낙하 | 87.9 / 11.9 / 0.2 % | 88.1 / 11.9 / 0.0 % | 시뮬레이션 검증 |
+| 삽입 성공, `-CoreLaw` 환경에서 평가 | 16.6 % | 3.9 % | 시뮬레이션 검증 |
+| 삽입 성공, 관측 잡음 끔 (`--no_noise`) | 34.8 % | 13.3 % | 시뮬레이션 검증. 결과 파일은 확인하지 못함 |
+| 실제 로봇 | 없음 | 없음 | 미실행 |
+
+- 삽입 성공은 에피소드가 끝날 때 기어 중심이 축에서 수평 2.5 mm, 수직 1 mm 안에 있는 비율입니다(`scripts/evaluate_gear.py:73`).
+- 27.3 %, 13.1 %, 16.6 %, 3.9 %와 끝난 이유는 각 run의 `eval_table.md`, `eval_drive_model_499.json`, `eval_core_model_499.json`에 있습니다
+  (`logs/rsl_rl/gear_assembly_rby1_a/2026-10-24_14-16-19_full2_pen_seed42/`, `…/2026-10-24_14-17-20_full2_pen_seed2/`,
+  [내부 기록(저장소에 없음)]). 2026-12-14에 작성자 PC에서 파일과 대조했습니다.
+- 34.8 %와 13.3 %(잡음 끔)는 본문 '결과 (2026-10-25)'에 적힌 값입니다. 원본 `eval/nonoise_*.json`은 세션 scratchpad에 있었고
+  지금은 찾을 수 없어서, 확인하지 못함으로 둡니다.
+- 본문의 71 %는 삽입 성공이 아닙니다. '오른쪽 배치, 시드 2' 시험 학습(`model_49`)에서 기울어짐 종료로 끝난 에피소드의 비율이고,
+  같은 평가의 삽입 성공은 5.1 %입니다(`logs/rsl_rl/gear_assembly_rby1_a/2026-10-19_13-17-25_trial_right_seed2/eval_model_49.json`의
+  `end_tilted` 0.7051, `success_rate` 0.0508, [내부 기록(저장소에 없음)]).
+  - 이와 별개로 UR10e 예제 기준선의 삽입 성공이 71.0 %입니다(`model_450`, 잡음 켬, 1024 에피소드,
+    `logs/rsl_rl/gear_assembly_ur10e/2026-10-14_17-40-11/eval/model_450_noise.json`, [내부 기록(저장소에 없음)]).
+    RB-Y1 결과가 아니므로 섞어 쓰지 않습니다.
+
+개발 기록의 절별 구분은 다음과 같습니다.
+
+| 절 | 구분 |
+|---|---|
+| G0의 도달성과 배치 탐색, '오른쪽 배치'의 배율 표 (`gear_workspace.py`, `gear_placement.py`) | 모델 계산(pinocchio IK). 시뮬레이션과 실제 로봇 모두 미실행 |
+| G0·G2·G3의 파지 점검, G4의 행동 기준, G7 처리량, 시험 학습 1~3, W2, 본 학습 1차와 원인 분리, 코어 법칙 시험 학습, 본 학습 2차 | 시뮬레이션 검증 |
+| G4와 '코어 임피던스 법칙'의 '실기' 열 | 실제 로봇 검증. 다만 `rby1_sysid`가 기록한 관절 임피던스 5° 스텝 응답이고, 기어 조립 실행이 아님 |
+| `-CoreLaw` 강성의 실기 안정성, 2026-10-25의 '다음 제안' | 미실행 |
+| 펌웨어 검토의 남은 확인 (a)~(c) | 이 문서에 결과가 없음. 그 뒤 진행 여부는 저장소에서 확인하지 못함 |
+
+### 미결 사항
+
+1. **행동 기준.** 지금은 `relative_anchor="measured"`로 학습하고 평가합니다(`cfg:420`). 최종 결정이 아닙니다.
+   `"target"`은 표류가 작고 행동이 더 많이 반영되지만, Isaac ROS의 action decoder 대신 자체 decoder가 필요합니다(G4 '행동 기준').
+2. **`-CoreLaw` 강성의 실기 안정성.** `right_arm_4`·`right_arm_5`·`right_arm_6`의 fₙ 6 Hz 강성(187.29 / 206.65 / 433.51 N·m/rad)은
+   실제 로봇에서 안정성을 측정하지 않았습니다(`cfg:481` `CORE_LAW_STIFFNESS`의 docstring).
+3. **`-ROS-Inference` 키.** 키 이름과 계산 방식은 Isaac Lab의 UR10e 예제(`UR10e2F140GearAssemblyROSInferenceEnvCfg`)를 따랐습니다.
+   Isaac ROS 추론 노드의 소스나 실행 결과와는 대조하지 않았습니다.
+4. **구동기 값의 기준.** 오른팔 effort 한계는 2026-11-27 이전 URDF 질량으로 계산한 중력 토크를 뺀 값입니다. 자산은 지금 측정 질량을
+   쓰므로 `right_arm_0`~`right_arm_3`의 한계가 1.1~2.5 N·m쯤 높을 수 있습니다(Reach 자세 뱅크로 본 추정, `cfg:103` docstring).
+   `right_arm_6`의 식별값(구동기 출력, armature, 마찰, 임피던스 법칙)은 코어의 옛 `arm_6` 토크 상수 단위이고, 실제 단위는
+   0.4946배입니다(`robots` 모듈 docstring).
+   학습된 체크포인트와 맞추려고 그대로 두었습니다. 다시 계산하는 도구는 `tools/workspace/gravity_caps.py`입니다.
+5. **토크 포화.** 본 학습 2차 시드 42의 `model_499` 평가에서 토크/effort 한계의 99.9 백분위가 `right_arm_0`·`right_arm_4`·
+   `right_arm_5`·`right_arm_6`에서 1.0입니다(`eval_drive_model_499.json`, [내부 기록(저장소에 없음)]). 시험 학습 2 때
+   "본 학습 전에 확인"하기로 한 항목인데, 원인을 확인한 기록이 없습니다.
+6. **성공률.** 27.3 %(시드 42)와 13.1 %(시드 2)이고 작은 기어는 0.6 % 이하입니다. 2026-10-25의 '다음 제안'(보상 기준선 이동,
+   종료 벌점 0.3~0.5)은 실행하지 않았습니다.
+7. **펌웨어 검토의 남은 확인 (a)~(c).** '드라이버 펌웨어 분석 반영 검토' 절에 적힌 그대로이고, 이 문서에는 그 뒤 결과가 없습니다
+   (그 뒤 진행 여부는 저장소에서 확인하지 못함).
+
+### 내부 기록
+
+본문이 인용하는 아래 자료는 작성자 PC에만 있고 이 저장소에는 없습니다. 본문에는 `[내부 기록(저장소에 없음)]`으로 표시했습니다.
+
+- `logs/` 아래의 학습 run, 체크포인트, 평가 결과(`.gitignore`로 제외)
+- `~/.claude/plans/`, 세션 scratchpad, `~/rb5090/scratch/` 아래의 계획과 보고서
+- `rby1_sysid`: 실제 로봇 식별 도구와 기록(별도 디렉터리, 이 저장소 밖)
+- RB-Y1 코어와 모터 드라이버 펌웨어의 소스 위치(`core/...`, `COBOT_GEAR_ENC`)
+
+## 개발 기록 (2026-10-16부터 날짜순, 당시 값)
+
 2026-10-16 기준입니다. Isaac Lab 예제 `IsaacContrib-Deploy-GearAssembly-UR10e-2F140-ROS-Inference`를 RB-Y1 Model A
 오른팔로 옮긴 학습 환경 `Rby1Lab-GearAssembly-RBY1-A`의 설계와 측정값을 적었습니다. 계획은
-`~/.claude/plans/typed-exploring-anchor.md`(G0~G8)입니다. 실기·ROS 연동은 범위 밖이고, 관측·행동·env.yaml 키는 Isaac ROS 추론
-노드를 수정 없이 쓸 수 있도록 예제 규약을 따릅니다.
+`~/.claude/plans/typed-exploring-anchor.md`(G0~G8, [내부 기록(저장소에 없음)])입니다. 실기·ROS 연동은 범위 밖이고,
+관측·행동·env.yaml 키는 Isaac ROS 추론 노드를 수정 없이 쓸 수 있도록 예제 규약을 따릅니다.
 
 ## 결정 사항
 
 | 항목 | 결정 |
 |---|---|
-| 로봇 | Model A, 오른팔 7관절만 정책이 구동. 몸통·머리·왼팔·바퀴는 0 rad 자세를 위치 서보로 유지 |
+| 로봇 | Model A, 오른팔 7관절만 정책이 구동. `torso_0`~`torso_5`, `head_0`~`head_1`, `left_arm_0`~`left_arm_6`, `left_wheel`, `right_wheel`은 고정 조인트로 0 rad에 잠금(2026-10-19부터, 아래 '고정 조인트 자산'. 처음 결정은 위치 서보로 유지) |
 | 제어기 | 실기 관절 임피던스 제어기 모델(정확한 사다리꼴 생성기, 명령 지연 4~14 ms, 실현 임피던스 법칙, 로봇 중력 끔) |
 | 행동 | 예제와 같은 증분: 목표 = 기준 + 0.025·a, 30 Hz. 기준(anchor)은 아래 "행동 기준" 참고 |
 | 그리퍼 | 직동 손가락 2관절을 구동하고 충돌체로 실제로 쥠. 파지력은 미상이라 랜덤화 |
-| 물리 | dt 1/240 s, 데시메이션 8 (30 Hz), 100 Hz 스트림 |
+| 물리 | dt 1/120 s, 데시메이션 4 (30 Hz), 100 Hz 스트림 (2026-10-20부터. 처음 결정은 dt 1/240 s, 데시메이션 8이고 `-CoreLaw` 변형은 지금도 그 값) |
 
 ## G0. 측정과 배치
 
@@ -55,7 +219,9 @@
   - 리셋 때 관절 6 범위는 −1.99~−0.93 rad, 한계 여유 0.72 rad 이상입니다(512 리셋). IK와 패드 사이 파지는 그대로입니다.
     원운동 중 끝난 에피소드는 13/512로, 이전 9/512와 비슷합니다(파지력 무작위).
 - 임피던스 effort 한계 = 명령 토크 한계 70/70/70/40/15/15/20 − 작업공간 최대 중력(그리퍼 + 큰 기어):
-  47.5/52.2/59.8/31.4/14.8/14.9/20.0 N·m.
+  47.5/52.2/59.8/31.4/14.8/14.9/20.0 N·m(당시 계산값).
+  지금 코드는 47.5/50.7/59.8/31.4/14.8/14.8/20.0 N·m입니다(`GEAR_ARM_EFFORT_LIMITS`). `right_arm_1`은 2026-10-19에 50.7로 낮췄고,
+  `right_arm_4`와 `right_arm_5`는 한 그룹으로 14.8을 씁니다.
 
 ## G1. 구동 그리퍼 자산
 
@@ -108,6 +274,7 @@
 
 **물리 주기**: 임피던스 모델은 기록 주기(2 ms) 재생으로 맞췄습니다. `rby1_sysid/tools/replay_isaac.py --physics_dt`를 추가해 실기
 임피던스 5° 스텝 14개를 1/240 s로 다시 재생했습니다(`impedance_validation.sh dt240 --physics_dt 0.0041667`).
+`rby1_sysid`의 도구와 기록은 [내부 기록(저장소에 없음)]입니다.
 
 | 관절 | 실기 오버슈트 | 2 ms 재생 | 1/240 s 재생 | 상승시간 실기 / 2 ms / 1/240 s |
 |---|---|---|---|---|
@@ -121,7 +288,8 @@
 1/240 s에서 0~5번 관절 오버슈트는 2 ms 대비 1.6 %p 안에서 바뀌고 상승시간은 3~4 ms 실기 쪽으로 갑니다. 롤만 +4.4 %p지만 실기 좌우
 값(24.9/29.8 %) 사이입니다.
 
-**물리 주기 1/120 s로 변경 (2026-10-20)**: 처리량 때문에 다시 검증했습니다(`impedance_validation.sh dt120 --physics_dt 0.0083333`).
+**물리 주기 1/120 s로 변경 (2026-10-20)**: 처리량 때문에 다시 검증했습니다(`impedance_validation.sh dt120 --physics_dt 0.0083333`,
+[내부 기록(저장소에 없음)]).
 
 | 관절 | 실기 오버슈트 | 2 ms | 1/240 s | 1/120 s | 상승시간 실기 / 1/240 / 1/120 s |
 |---|---|---|---|---|---|
@@ -150,9 +318,11 @@
 - Isaac Lab `GearAssemblyEnvCfg`를 상속. 스탠드 제거, 지면 z 0, 테이블 없음(예제처럼 받침이 공중에 고정), 기어·받침 기본 자세를 위 배치로.
 - 관측 policy 21차원: 오른팔 q(엔코더 오프셋 ±0.2°, 에피소드마다 관절별), q̇, 축 위치(±5 mm, 축별), 축 자세(±2°).
   critic 32차원: 오른팔·손가락 q·q̇, 축 자세, 기어 자세.
-- 랜덤화: 기어 종류, 받침·기어 배치, 파지 위치(y ±5 mm, z ±2 mm), 파지력 20~40 N, 패드 마찰, 오른팔 마찰 ×0.6~2.4(2026-10-20, 이전 ×0.6~1.6)·강성 ×0.93~1.07·
+- 랜덤화: 기어 종류, 받침·기어 배치, 파지 위치(y ±5 mm, z ±2 mm), 파지력 20~40 N, 패드 마찰,
+  오른팔 마찰 ×0.6~1.6(2026-10-20에 ×0.6~2.4로 넓혔다가 2026-10-22에 되돌림)·강성 ×0.93~1.07·
   감쇠 ×0.6~1.4, 중력 오차 δ 0~0.15, 편향 토크 ±쿨롱.
 - 보상·종료: 예제 키포인트 보상과 종료(15/15/180°)에 관절 한계 근접 벌점(여유 0.15 rad)을 더했습니다.
+  2026-10-24부터 종료 벌점 2.0도 있습니다(아래 '본 학습 2차').
 - 에이전트: 예제 LSTM(2×256 + [256, 128, 64]) PPO, experiment `gear_assembly_rby1_a`.
 - `Rby1Lab-GearAssembly-RBY1-A-ROS-Inference`: env.yaml에 Isaac ROS 키(`obs_order`, `arm_joint_names`, `action_scale_joint_space`,
   `initial_joint_pos`, `fixed_asset_init_*`, `observation_space` 21, `state_space` 32)를 더한 변형.
@@ -160,16 +330,19 @@
 ## G7. 처리량
 
 헤드리스·영상 없이 잰 환경 스텝 처리량입니다(`env.step` 1회 = 정책 1스텝).
+이 절의 표와 소요 시간 추정은 2026-10-16 설정(물리 1/240 s, 기어 솔버 16회)으로 잰 값입니다.
+지금 설정은 물리 1/120 s, 기어 솔버 32회이고, 1024 env에서 3657 steps/s입니다(G4의 2026-10-20 표).
 
 | 환경 | 256 env | 1024 env |
 |---|---|---|
 | UR10e 예제 | 2339 steps/s | 4208 steps/s |
 | RB-Y1 기어 (기어 솔버 32회) | 736 steps/s | 1799 steps/s |
-| RB-Y1 기어 (기어 솔버 16회, 현재) | | 2133 steps/s |
+| RB-Y1 기어 (기어 솔버 16회, 2026-10-16 당시 설정) | | 2133 steps/s |
 
 - 지난 UR10e 학습의 153 s/iter는 영상 녹화를 켠 값이었습니다.
 - 접촉한 물체는 섬 안 최대 반복 수로 풀리므로 기어의 32회가 로봇 전체에 적용됩니다. 16회는 같은 파지 시험에서 32회와 차이가 없고
   (30 N, 마찰 1.0: 원운동 이탈 5/128 대 4/128), 8회는 리셋이 급증해 16회로 정했습니다.
+  이것은 1/240 s에서의 결정입니다. 2026-10-20에 1/120 s로 바꾸면서 32회로 올렸습니다(G4).
 - RB-Y1이 2~3배 느린 원인: 물리 스텝 절반(1/240 s), 큰 관절 트리, 행동 항의 생성기 모델(물리 스텝마다 GPU→CPU 동기화, 1024 env에서
   스텝당 70~86 ms). 줄일 수 있는 방법은 몸통·왼팔·머리·바퀴를 USD 고정 조인트로 바꾼 기어 전용 자산(26 → 9 자유도), 행동 항의
   동기화 제거, `num_steps_per_env` 축소입니다.
@@ -183,7 +356,7 @@
 - 환경은 `RBY1_A_GEAR_RIGHT_ARM_CFG`를 씁니다. `rby1_impedance_arm_actuators(..., other_arm=False)`라서 왼팔 서보가 없습니다.
 - 같은 오른팔 자세에서 몸통·머리·손목 링크는 이전 자산(위치 서보)과 1 mm, 0.2° 이내로 같습니다.
   남은 차이는 이전 서보가 0 자세에서 0.1° 정도 처지던 만큼입니다.
-- 처리량(`profile_env.py`, 행동 0, 타이머 동기화 포함):
+- 처리량(`profile_env.py`, [내부 기록(저장소에 없음)]; 행동 0, 타이머 동기화 포함):
 
   | 조건 | 1024 env | 2048 env |
   |---|---|---|
@@ -257,7 +430,7 @@
 ### 시험 학습 2: 가운데 배치, 테이블 없음 (256 env, 측정 q 기준, 2026-10-16)
 
 50 iteration을 마쳤습니다. iteration당 약 165~190 s가 걸렸고, 10 iteration마다 체크포인트를 저장했습니다.
-로그는 `logs/rsl_rl/gear_assembly_rby1_a/2026-10-16_23-13-11_trial_center/`입니다.
+로그는 `logs/rsl_rl/gear_assembly_rby1_a/2026-10-16_23-13-11_trial_center/`입니다([내부 기록(저장소에 없음)]).
 
 | 지표 (마지막 5 iteration 평균) | 가운데 배치 (iter 45~49) | 이전 배치 (iter 40~44) | UR10e (iter 55~59) |
 |---|---|---|---|
@@ -275,7 +448,8 @@
 
 ### 시험 학습 3: 파지 −90° (256 env, 측정 q 기준, 2026-10-17)
 
-조건은 시험 학습 2와 같고, 파지 방향만 −90°입니다. 로그는 `logs/rsl_rl/gear_assembly_rby1_a/2026-10-17_12-34-28_trial_flip/`입니다.
+조건은 시험 학습 2와 같고, 파지 방향만 −90°입니다. 로그는 `logs/rsl_rl/gear_assembly_rby1_a/2026-10-17_12-34-28_trial_flip/`입니다
+([내부 기록(저장소에 없음)]).
 
 | 지표 | 파지 −90° (iter 45~49) | 파지 +90° (시험 2, iter 45~49) |
 |---|---|---|
@@ -294,7 +468,7 @@
 ### 원인 가르기: 파지 방향 × 시드 (2026-10-17)
 
 두 파지 방향을 시드 2로 한 번씩 더 돌렸습니다(256 env, 50 iteration, 동시 실행).
-+90° 실행은 스크래치 설정 하위 클래스로 돌렸고, 저장된 env.yaml이 시험 2와 시드만 다릅니다.
++90° 실행은 스크래치 설정 하위 클래스([내부 기록(저장소에 없음)])로 돌렸고, 저장된 env.yaml이 시험 2와 시드만 다릅니다.
 
 | 실행 | 보상 (iter 45~49) | 기울어짐 종료 | 삽입 성공 | 관절 최소 여유 (평가, 0~6번) [rad] |
 |---|---|---|---|---|
@@ -335,7 +509,7 @@
 ## 본 학습 1차 중단과 원인 분리 (2026-10-21)
 
 - 본 학습(1/120 s, 솔버 32, 마찰 ×0.6~2.4, 오른쪽 배치 ×0.5, 256 env × 500 iteration, 시드 42·2)은 iteration 370~385에서 멈췄습니다.
-  체크포인트는 `model_350`까지 남아 있습니다.
+  체크포인트는 `model_350`까지 남아 있습니다(`logs/` 아래, [내부 기록(저장소에 없음)]).
   - 시드 42는 일부러 기울여 끝내는 쪽으로 무너졌습니다. 기울어짐 96 %, 에피소드 34스텝입니다.
     기어가 멀면 거리 감점(−1.5 × 거리)이 근접 보너스보다 커서 스텝 보상이 음수이고, 그래서 일찍 끝낼수록 총보상이 큽니다.
   - 시드 2는 정체됐습니다. iteration 200 이후 키포인트 0.13, 기울어짐 72 %입니다.
@@ -357,14 +531,14 @@
 ## 코어 임피던스 법칙 (2026-10-22)
 
 - Lab의 "임피던스 마찰 절반"은 제어기 모델이 단순해서 생긴 보정으로 봤습니다. Lab은 실제 속도로 감쇠하고 토크 지연이 없습니다.
-  그래서 RB-Y1 코어의 법칙(`core/control/impl/joint_impedance_control.h`)을 그대로 옮겼습니다.
+  그래서 RB-Y1 코어의 법칙(`core/control/impl/joint_impedance_control.h`, 코어 소스는 [내부 기록(저장소에 없음)])을 그대로 옮겼습니다.
   - 모듈: `src/rby1_lab/tasks/reach/mdp/core_impedance.py`의 `CoreImpedanceLaw`
   - 식: τ = K_명령·e + ζ(√M√K + √K√M)·ė, 이를 토크 한계로 자릅니다. 속도는 코어 추정값(5개 차분 평균 = 10 ms 후진 차분)을 쓰고,
     토크는 관절군별 지연 뒤에 적용합니다. 코리올리 항은 뺐습니다.
   - 질량행렬은 PhysX 행렬(armature 포함)을 씁니다. 코어처럼 로봇 전체 행렬의 제곱근에서 팔 블록을 떼어 냅니다.
   - 마찰과 armature는 식별값입니다(`_ARM_MOTOR_PARAMS`). 강성은 명령값(900/500/1000)입니다.
-    실기 K가 명령의 약 1.2~1.4배(실현 강성: 팔꿈치 1.18~1.26, 어깨 피치 1.36~1.44, 손목 1.20, 롤 1.03; `rby1_sysid/robot/runs/sysid/EVALUATION_2026-10-14.md` 7b절)로 적합된 것은, 지연된 속도를 쓰는 감쇠를 적합 모형이 반영하지 못해 생긴 결과로 봅니다.
-- 재생 검증: 실기 임피던스 5° 스텝 22개, `rby1_sysid/tools/replay_isaac.py --law core`.
+    실기 K가 명령의 약 1.2~1.4배(실현 강성: 팔꿈치 1.18~1.26, 어깨 피치 1.36~1.44, 손목 1.20, 롤 1.03; `rby1_sysid/robot/runs/sysid/EVALUATION_2026-10-14.md` 7b절, [내부 기록(저장소에 없음)])로 적합된 것은, 지연된 속도를 쓰는 감쇠를 적합 모형이 반영하지 못해 생긴 결과로 봅니다.
+- 재생 검증: 실기 임피던스 5° 스텝 22개, `rby1_sysid/tools/replay_isaac.py --law core`([내부 기록(저장소에 없음)]).
   토크 지연은 팔꿈치 10 ms, 롤 6 ms(벤더 시뮬 값)를 그대로 두고, 어깨 4.5 ms와 손목 7 ms를 다시 맞췄습니다.
 
   | 관절 | 실기 | 코어 1/240 s (지연 맞춤) | 코어 1/120 s (벤더 지연) | 드라이브 모델 1/120 s (마찰 절반) |
@@ -389,10 +563,11 @@
 
 ### 코어 법칙: fₙ 3 Hz 강성과 적분항 (2026-10-23)
 
-- `임피던스/위치 제어 모드 안정성` 세션의 결과를 반영했습니다.
+- `임피던스/위치 제어 모드 안정성` 세션([내부 기록(저장소에 없음)])의 결과를 반영했습니다.
   - 강성: 실제 관성 기준 fₙ 3 Hz, K [791, 728, 427, 196, 47, 52, 108] Nm/rad
   - 명령 ζ 1.0
-  - 적분항(`feature/impedance-integral` 0524b7d): gain 2, limit [10, 10, 10, 7, 1, 1, 1] Nm, deadband 1.7e-4, error_max 0.035
+  - 적분항(코어 브랜치 `feature/impedance-integral` 0524b7d, [내부 기록(저장소에 없음)]):
+    gain 2, limit [10, 10, 10, 7, 1, 1, 1] Nm, deadband 1.7e-4, error_max 0.035
 - `CoreImpedanceLaw`에 적분항을 넣었습니다. `UpdateIntegralTorque`와 같은 동작입니다(0.2 s 정지, deadband와 error_max, 포화 방향 정지, 한계).
   재생 도구는 기록의 코어 파라미터를 읽어 그대로 재현합니다.
 - 실기 스윕 기록 14개(어깨 0과 팔꿈치 3의 스텝, 적분 유무)로 다시 검증했습니다.
@@ -407,8 +582,8 @@
 - 결정(2026-10-23): 손목·롤만 fₙ 6 Hz로 둡니다. `CORE_LAW_STIFFNESS` = [791, 728, 427, 196, 187, 207, 434] Nm/rad입니다.
   - 파지 점검(512 env): 정지 0, 들기 0, 원운동 1/512입니다. 드라이브 모델에서는 원운동 29~35/512였습니다.
   - 행동 반영률(15 스텝 뒤)은 손목 45~49 %, 롤 54 %이고, 행동 0일 때 표류는 0.9 mm/s입니다.
-  - 실기 손목·롤 안정성은 아직 측정하지 않았습니다. 절차는 `rby1_sysid/COMMANDS.md` 4c에 있습니다.
-  - 시험 학습: `trial_core6hz_seed42`, `trial_core6hz_seed2`(256 env × 50 iteration, 1/240 s)
+  - 실기 손목·롤 안정성은 아직 측정하지 않았습니다. 절차는 `rby1_sysid/COMMANDS.md` 4c에 있습니다([내부 기록(저장소에 없음)]).
+  - 시험 학습: `trial_core6hz_seed42`, `trial_core6hz_seed2`(256 env × 50 iteration, 1/240 s; `logs/` 아래, [내부 기록(저장소에 없음)])
   - 결과(`model_49` 평가, 각 환경 자체):
 
     | 학습 환경 | 시드 42 | 시드 2 |
@@ -430,13 +605,13 @@
   - CoreLaw 변형도 같은 벌점을 상속하고, 그 정책 스텝 간격으로 가중치를 다시 계산합니다.
   - 테스트: `tests/test_gear_assembly_cfg.py::test_dropping_or_tilting_the_gear_never_pays`
 - 실행: `Rby1Lab-GearAssembly-RBY1-A`(A 설정: 1/120 s, decimation 4, 솔버 32, 마찰 ×0.6~1.6), 256 env × 500 iteration,
-  50 iteration마다 저장합니다. `setsid nohup`으로 분리 실행합니다.
+  50 iteration마다 저장합니다. `setsid nohup`으로 분리 실행합니다. 아래 run 폴더와 세션 scratchpad는 [내부 기록(저장소에 없음)]입니다.
   - `logs/rsl_rl/gear_assembly_rby1_a/2026-10-24_14-16-19_full2_pen_seed42`(PID 3521733)
   - `logs/rsl_rl/gear_assembly_rby1_a/2026-10-24_14-17-20_full2_pen_seed2`(PID 3522559)
   - stdout: 세션 scratchpad `seeds/full2_pen_seed{42,2}.log`
 - 감시: 세션 scratchpad `seeds/full2_monitor.py`(분리 실행, 로그 `seeds/full2_monitor.log`)
   - 50 iteration 체크포인트마다 CoreLaw와 드라이브(같은 환경)로 `evaluate_gear.py`를 2 에피소드씩 돌립니다.
-  - 결과는 각 run 디렉터리의 `eval_table.md`/`eval_table.json`에 쌓입니다.
+  - 결과는 각 run 디렉터리의 `eval_table.md`/`eval_table.json`에 쌓입니다([내부 기록(저장소에 없음)]).
   - 학습 중에는 GPU 여유가 9 GB 이상일 때만 64 env로 평가합니다. 학습이 끝나면 256 env로 다시 평가합니다.
   - 붕괴 감시: 기울어짐 종료가 0.9 이상인 iteration이 20회 넘게 이어지면 로그에 ALERT를 남기고 run 디렉터리에 `COLLAPSE_ALERT`를 만듭니다.
 - 10/20 본 학습이 iteration 370~385에서 멈춘 것은 사용자 요청으로 직접 중단한 것입니다(오류가 아님).
@@ -457,12 +632,14 @@
 
   - 초반 학습이 크게 느려졌습니다. model_50~150은 0~1.8 %입니다. 벌점이 없던 A 설정 시험 학습은 50 iteration에 이미 23~26 %였습니다.
   - 시드 42 드라이브 기준 350 iteration(27.9 %) 이후는 정체입니다.
-- 실패 유형(시드 42, 드라이브 환경, model_499; 오케스트레이션 세션 분석):
+- 실패 유형(시드 42, 드라이브 환경, model_499; 오케스트레이션 세션 분석, [내부 기록(저장소에 없음)]):
   - 작은 기어 실패의 74 %는 기어를 축 약 30 mm 위, 6~14 mm 옆에 둔 채 내리지 못하고 시간 초과까지 맴돕니다. 중간 기어도 이 유형이 41 %입니다.
   - 큰 기어는 70 %가 안착합니다.
   - 해석: 벌점 2.0이 커서, 삽입 중 기울어질 위험을 감수하지 않는 소극적 정책이 되었습니다.
 - 관측 잡음 제거 평가(`evaluate_gear.py --no_noise`, model_499, 256 env × 2 에피소드).
-  결과 파일: 오케스트레이션 세션 scratchpad `eval/nonoise_*.json`
+  결과 파일: 오케스트레이션 세션 scratchpad `eval/nonoise_*.json`([내부 기록(저장소에 없음)]).
+  이 파일은 2026-12-14에 작성자 PC에서도 찾지 못했습니다. 그래서 아래 '잡음 없음' 열은 확인하지 못함입니다.
+  '잡음 있음' 열은 `eval_table.md`와 같습니다.
 
   | run · 환경 | 잡음 있음 | 잡음 없음 | 작은/중간/큰 (잡음 없음) |
   |---|---|---|---|
@@ -480,7 +657,8 @@
 
 ## 드라이버 펌웨어 분석 반영 검토 (2026-11-05)
 
-오케스트레이션 세션이 모터 드라이버 펌웨어 2종을 분석했습니다(`~/rb5090/scratch/report/firmware_analysis_2026-11-05.md`).
+오케스트레이션 세션이 모터 드라이버 펌웨어 2종을 분석했습니다(`~/rb5090/scratch/report/firmware_analysis_2026-11-05.md`,
+[내부 기록(저장소에 없음)]).
 - 팔·몸통 드라이버는 `COBOT_GEAR_ENC` 계열(모터측 16384 cpr, 101:1)로 추정합니다. 확정은 사용자 답을 기다립니다.
 - Lab 모델 기준으로 검토한 결과, **바꿀 동작은 없습니다**. 아래 표에 항목별 판단과 근거를 정리했습니다.
 
@@ -489,12 +667,12 @@
 | 위치 PID는 REF 프레임(500 Hz)마다 실행, 프레임 사이 영차 유지 | 위치 모드 모델 `HIGH_PD`는 연속 PD + 감쇠 대리라 영향 없음. `CoreImpedanceLaw`는 코어 법칙을 물리 스텝(1/240 s)마다 계산 | 없음 |
 | D항 = 프레임당 오차 차분, kd_eff ≈ (3~5 ms)·kp | 식별 kd ≈ 0과 일치. 시뮬 감쇠는 모델에 없는 감쇠의 대리라는 해석 유지 | 없음 |
 | 포화 두 겹: limit_mode == 1이면 Iff ± limit_digit A 띠, 그 위에 절대 한계 | **띠는 쓰이지 않음.** 아래 근거 참고. 현재 구조(코어 토크 한계 → 드라이버 절대 한계)가 맞음 | 없음 |
-| 펌웨어 내부 지연 ≤ 0.2 ms. 상태 전류는 500 Hz 5탭 박스카(약 4 ms 늦음) | `ARM_TORQUE_DELAY`(4.5~12 ms)는 위치 오버슈트로 맞춘 값이라 영향 없음. 위치 모드 식별 지연 14~17 ms(`fit.py`, 보고 전류 기준)는 이 4 ms를 포함 | `rby1.py` docstring에 명시 |
+| 펌웨어 내부 지연 ≤ 0.2 ms. 상태 전류는 500 Hz 5탭 박스카(약 4 ms 늦음) | `ARM_TORQUE_DELAY`(4.5~12 ms)는 위치 오버슈트로 맞춘 값이라 영향 없음. 위치 모드 식별 지연 14~17 ms(rby1_sysid `fit.py`, [내부 기록(저장소에 없음)]; 보고 전류 기준)는 이 4 ms를 포함 | `rby1.py` docstring에 명시 |
 | 드라이버는 속도를 보내지 않음. 코어의 5샘플 위치 차분이 유일한 속도 | `CoreImpedanceLaw`의 10 ms 속도창 가정이 확인됨 | 없음 |
 | A 계열 속도 의존 게인 스케줄링: 참조 0.62 rad/s 이상이면 P·D 최대 −30 %, 3.1 rad/s 이상이면 절반 | 임피던스(fb = 0)인 기어 환경과는 무관. 위치 모드 `HIGH_PD`의 감쇠는 2 rad/s 램프 스텝 오버슈트에 맞춘 값이라, 낮아진 게인에서 측정됐을 수 있음 | 확인 필요 (b) |
 | fb = 0에서도 드라이버 적분기 누적, fb를 올리면 즉시 출력 | 임피던스 스텝 재생 지표(임피던스 구간의 스텝)는 영향 없음. 임피던스 → 위치 전환 직후 구간은 비교에서 제외 | 없음 |
 
-**포화 띠가 쓰이지 않는 근거**
+**포화 띠가 쓰이지 않는 근거** (아래 코어·펌웨어 소스 위치는 [내부 기록(저장소에 없음)])
 - 코어 `RBMotor::SendReference`는 REF 프레임을 DLC 7로 보냅니다. data[7](한계 바이트)이 없습니다.
   - 위치: `rby1-impedance-integral` bd55b82, `core/hardware/driver/rbmotor.cpp:266`, 송신은 294행 `Write(..., 7, buf)`
 - 펌웨어는 `if(dlc >= 8)`일 때만 limit_mode를 읽습니다. 그 밖에는 ±`MAX_CUR_LIMIT`를 씁니다.
@@ -508,15 +686,30 @@
   - 로봇 동작이므로 사용자가 실행합니다.
   - 결과에 따라 Reach 위치 모델 감쇠를 다시 맞출지 정합니다.
 - (c) 재생 토크 비교: 시뮬 토크에 500 Hz 5탭 박스카를 적용합니다.
-  - rby1_sysid `replay_isaac.py` 개선 제안입니다. 이번에는 바꾸지 않았습니다.
+  - rby1_sysid `replay_isaac.py`([내부 기록(저장소에 없음)]) 개선 제안입니다. 이번에는 바꾸지 않았습니다.
   - 위치 지표(오버슈트, 50 % 도달)는 영향이 없습니다.
 
 ## 검증
 
 ```bash
-uv run --extra isaacsim pytest                                                 # 단위 (자산·설정·생성기·손가락·등록)
-uv run --extra isaacsim pytest -m integration tests/test_gear_env.py tests/test_env_smoke.py tests/test_impedance_action.py
-uv run python tools/workspace/gear_workspace.py --torso zero --output <out.npz>
-uv run --extra isaacsim python scripts/check_gear_grasp.py --num_envs 128
-uv run --extra isaacsim python scripts/check_relative_action.py --num_envs 64 [env.actions.arm_action.relative_anchor=target]
+# 시뮬레이터 없이 도는 기본 테스트 (자산·설정·생성기·손가락·등록)
+uv run --extra isaacsim python -m pytest
+
+# Isaac Sim을 띄우는 통합 테스트: 한 번에 파일 하나씩
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python -m pytest -m integration tests/test_gear_env.py
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python -m pytest -m integration tests/test_env_smoke.py
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python -m pytest -m integration tests/test_impedance_action.py
+
+# 도달성 계산 (pinocchio, 시뮬레이터를 띄우지 않음)
+uv run --extra isaacsim python tools/workspace/gear_workspace.py --torso zero --output <out.npz>
+
+# Isaac Sim에서 파지와 행동 기준 점검
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python scripts/check_gear_grasp.py --num_envs 128
+OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python scripts/check_relative_action.py --num_envs 64 \
+    [env.actions.arm_action.relative_anchor=target]
 ```
+
+- 통합 테스트는 파일마다 따로 실행합니다. 여러 파일을 한 번에 주면 Kit이 시작하다 죽습니다(이유는 README '테스트').
+- 시뮬레이터를 띄우지 않는 명령에도 `--extra isaacsim`을 붙입니다. 빼면 uv가 환경을 다시 맞추면서 Isaac Sim을 제거합니다.
+- `--headless` 옵션은 없습니다. 화면 없이 도는 것이 기본입니다.
+- 학습과 평가 명령은 맨 위 '현재 설정'의 '실행 명령'에 있습니다.

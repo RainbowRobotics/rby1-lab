@@ -32,12 +32,15 @@ both tasks configure is the commanded impedance torque limit, not an identified 
 from 4cea75c on. An older core converts commanded arm_6 torque with the old constant, so there it probably allows
 about 0.4946 x 20 N*m; that is inferred, not measured. The gravity torques here are in real units.
 
+The tool starts no simulator. ``--extra isaacsim`` is there because ``uv run`` without it re-syncs the environment
+and removes Isaac Sim (README, installation).
+
 .. code-block:: bash
 
-    uv run python tools/workspace/gravity_caps.py
-    uv run python tools/workspace/gravity_caps.py --urdf <core URDF 300a585>
-    uv run python tools/workspace/gear_workspace.py --torso zero --output <cells.npz>
-    uv run python tools/workspace/gravity_caps.py --task gear --poses <cells.npz> --payload_mass 0.047
+    uv run --extra isaacsim python tools/workspace/gravity_caps.py
+    uv run --extra isaacsim python tools/workspace/gravity_caps.py --urdf <core URDF 300a585>
+    uv run --extra isaacsim python tools/workspace/gear_workspace.py --torso zero --output <cells.npz>
+    uv run --extra isaacsim python tools/workspace/gravity_caps.py --task gear --poses <cells.npz> --payload_mass 0.047
 """
 
 from __future__ import annotations
