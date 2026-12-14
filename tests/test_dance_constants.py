@@ -330,10 +330,11 @@ def test_command_limits_are_the_same_everywhere():
     assert se2["mecanum_lever"] == base.mecanum_lever
     assert se2["minimum_time"] == base.minimum_time
 
-    # the retargeter's default acceleration limits (torso, arm, head) are the commanded ones
-    torso, arm, head = retarget_dance.build_parser().get_default("acceleration")
-    by_part = {"torso": torso, "arm": arm, "head": head}
-    retarget = {name: by_part[next(part for part in by_part if part in name)] for name in names}
+    # the retargeter's default acceleration limits are the commanded ones: its (torso, arm, head) group values, each
+    # joint at most its commanded limit (arm_3)
+    defaults = retarget_dance.build_parser().parse_args(["--keypoints", "k", "--output", "o"])
+    retarget = retarget_dance.joint_acceleration_limits(defaults)
+    assert tuple(retarget) == tuple(retarget_dance.JOINT_NAMES) and set(retarget) == set(names)
     assert retarget == expected["acceleration_limit"]
 
 
@@ -344,11 +345,16 @@ def test_shipped_v15_contract_has_the_task_command_limits():
     contract = json.loads(V15_CONTRACT.read_text())["control"]
     names = _dance_joint_names()
     joints = RBY1MDanceEnvCfg().actions.joints
+    # v15 was trained and exported with 80 rad/s^2 on every arm joint; arm_3 is commanded 60 since 2026-12-09
+    v15_arm_3 = {"right_arm_3": 80.0, "left_arm_3": 80.0}
     expected = {
         "velocity_limit": _per_joint(joints.velocity_limit, names),
         "urdf_velocity_limit": _per_joint(dance_env_cfg.URDF_VELOCITY_LIMIT, names),
-        "acceleration_limit": _per_joint(joints.acceleration_limit, names),
+        "acceleration_limit": {**_per_joint(joints.acceleration_limit, names), **v15_arm_3},
     }
+    assert {name: _per_joint(joints.acceleration_limit, names)[name] for name in v15_arm_3} == dict.fromkeys(
+        v15_arm_3, 60.0
+    )
     # the contract lists the joints in articulation order, its values as the float32 tensors held them
     for key, values in expected.items():
         assert dict(zip(contract["joint_names"], contract[key], strict=True)) == pytest.approx(values, abs=1e-6), key
@@ -357,6 +363,8 @@ def test_shipped_v15_contract_has_the_task_command_limits():
     for key in (set(control) & set(contract)) - {"joint_names", "se2"}:
         if isinstance(control[key], list):
             today = dict(zip(control["joint_names"], control[key], strict=True))
+            if key == "acceleration_limit":
+                today.update(v15_arm_3)
             assert dict(zip(contract["joint_names"], contract[key], strict=True)) == pytest.approx(today, abs=1e-6), key
         else:
             assert contract[key] == pytest.approx(control[key]), key

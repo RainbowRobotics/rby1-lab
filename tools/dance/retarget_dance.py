@@ -86,6 +86,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -109,6 +110,7 @@ from collision_model import build_collision_model, links_without_capsule  # noqa
 from motion_io import (  # noqa: E402
     CLEARANCE_TOLERANCE,
     COM_TARGET_X,
+    COMMAND_ACCELERATION_LIMIT,
     DANCE_STANCE,
     DEFAULT_URDF,
     GRAVITY,
@@ -125,6 +127,7 @@ from motion_io import (  # noqa: E402
     drive_torque,
     fixed_part_inertial,
     joint_range_margins,
+    joint_value,
     limit_base_path,
     load_model,
     torque_limit,
@@ -140,6 +143,44 @@ SIDES = {"right": "Right", "left": "Left"}
 CAMERA_FACING_YAW = 0.5 * np.pi
 """Heading of a dancer who faces the camera, in the keypoint frame (rby1_dance_gemx/export_keypoints.py: x' = x_gem,
 y' = -z_gem; the static GEM-X camera looks along +z_gem, so facing it is +y')."""
+
+
+def parse_joint_overrides(entries: list[str]) -> dict[str, float]:
+    """``PATTERN=VALUE`` entries as an ordered pattern -> value dict (later entries win)."""
+    overrides: dict[str, float] = {}
+    for entry in entries:
+        pattern, sep, value = entry.rpartition("=")
+        if not sep or not pattern:
+            raise SystemExit(f"error: expected PATTERN=VALUE, got '{entry}'")
+        try:
+            number = float(value)
+        except ValueError:
+            raise SystemExit(f"error: '{value}' in '{entry}' is not a number") from None
+        if not number > 0.0:
+            raise SystemExit(f"error: acceleration limits must be positive, got '{entry}'")
+        overrides.pop(pattern, None)  # a repeated pattern moves to the end, so it wins over earlier ones
+        overrides[pattern] = number
+    return overrides
+
+
+def joint_acceleration_limits(args: argparse.Namespace) -> dict[str, float]:
+    """Acceleration limit of every dance joint [rad/s^2], in :data:`JOINT_NAMES` order.
+
+    The group values of ``--acceleration`` (torso, arm, head), each no higher than what the robot is commanded with for
+    that joint (:data:`motion_io.COMMAND_ACCELERATION_LIMIT`: arm_3 is below the other arm joints), then the
+    ``--joint-acceleration`` entries, which set their joints exactly.
+    """
+    torso, arm, head = args.acceleration
+    limits = {}
+    for name in JOINT_NAMES:
+        group = torso if name.startswith("torso") else arm if "arm" in name else head
+        limits[name] = min(group, joint_value(COMMAND_ACCELERATION_LIMIT, name))
+    for pattern, value in parse_joint_overrides(args.joint_acceleration).items():
+        matched = [name for name in JOINT_NAMES if re.fullmatch(pattern, name)]
+        if not matched:
+            raise SystemExit(f"error: --joint-acceleration '{pattern}' matches no joint of {JOINT_NAMES}")
+        limits.update(dict.fromkeys(matched, value))
+    return limits
 
 
 def anatomical_frame(up: np.ndarray, left: np.ndarray) -> np.ndarray:
@@ -745,6 +786,17 @@ def build_parser() -> argparse.ArgumentParser:
         " position limit may exceed them (motion_limit_conflict_steps, warned).",
     )
     parser.add_argument(
+        "--joint-acceleration",
+        action="append",
+        default=[],
+        metavar="PATTERN=VALUE",
+        help="Acceleration limit [rad/s^2] of the joints whose name fully matches the regular expression PATTERN"
+        " (e.g. '.*_arm_3=55'); sets them exactly, later entries over earlier ones. Repeatable. Without an entry a"
+        " joint takes its --acceleration group value, at most what the robot is commanded with"
+        " (rby1_drive_data.ACCELERATION_LIMIT: 60 for arm_3 under the arms' 80; '.*_arm_3=80' restores the value"
+        " up to crisp_v6).",
+    )
+    parser.add_argument(
         "--torque-limit",
         action=argparse.BooleanOptionalAction,
         default=False,
@@ -1313,14 +1365,8 @@ def solve(
     for name in ("head_0", "head_1"):
         model.velocityLimit[model.joints[model.getJointId(name)].idx_v] = args.head_velocity
     acceleration = np.zeros(model.nv)
-    for i, name in zip(ids, JOINT_NAMES, strict=False):
-        acceleration[model.joints[i].idx_v] = (
-            args.acceleration[0]
-            if name.startswith("torso")
-            else args.acceleration[1]
-            if "arm" in name
-            else args.acceleration[2]
-        )
+    for i, value in zip(ids, joint_acceleration_limits(args).values(), strict=True):
+        acceleration[model.joints[i].idx_v] = value
     braking = np.zeros(model.nv)
     for i, name in zip(ids, JOINT_NAMES, strict=False):
         braking[model.joints[i].idx_v] = (
@@ -1702,6 +1748,8 @@ def motion_metadata(args: argparse.Namespace, reference: SimpleNamespace, diagno
             "peak_base_yaw_acceleration_rad_s2": round(float(np.abs(np.gradient(base_yaw_rate, dt)).max()), 3),
         },
         "retarget_revision": RETARGET_REVISION,
+        # the limits the IK kept: --acceleration under the commanded per-joint limits, then --joint-acceleration
+        "joint_acceleration_limit": joint_acceleration_limits(args),
         # what the arm segments were taken in (--arm-frame; a file without it was made with 'heading')
         "arm_frame": args.arm_frame,
         # every frame, the robot's arms at frame k against hers at frame k, not against a target

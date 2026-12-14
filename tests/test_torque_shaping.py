@@ -443,6 +443,9 @@ def test_crisp_v6_arguments_are_shaped_to_the_margin(tmp_path):
         "0",
         "--arm-frame",
         "heading",
+        # crisp_v6's and G2's arm_3 limit; the default keeps to the 60 it is commanded since 2026-12-09
+        "--joint-acceleration",
+        ".*_arm_3=80",
     ]
     run = golden_retarget.run_retarget(argv, tmp_path / "shaped.npz")
     with np.load(golden_retarget.GOLDEN_DIR / "G2.npz", allow_pickle=False) as data:

@@ -80,11 +80,18 @@ def test_playback_bundle_loads(motion, tmp_path, capsys):
 
 
 def test_default_control_block_is_the_crisp_v6_playback_block():
-    """The block every playback bundle has carried since 2026-11-19; a change must be meant (and remade bundles
-    compared)."""
+    """The block every playback bundle has carried since 2026-11-19, but for arm_3's acceleration limit (60 since
+    2026-12-09, 80 before); a change must be meant (and remade bundles compared)."""
     if not CRISP_V6_PLAYBACK.is_dir():
         pytest.skip(f"no {CRISP_V6_PLAYBACK}")
-    assert tool.control_block() == contract_of(CRISP_V6_PLAYBACK)["control"]
+    shipped = contract_of(CRISP_V6_PLAYBACK)["control"]
+    assert tool.control_block((20.0, 80.0, 80.0)) == shipped
+    block = tool.control_block()
+    changed = {name: limit for name, limit in zip(block["joint_names"], block["acceleration_limit"], strict=True)}
+    before = dict(zip(shipped["joint_names"], shipped["acceleration_limit"], strict=True))
+    assert {name for name in changed if changed[name] != before[name]} == {"right_arm_3", "left_arm_3"}
+    assert changed["right_arm_3"] == changed["left_arm_3"] == 60.0
+    assert {**block, "acceleration_limit": None} == {**shipped, "acceleration_limit": None}
 
 
 def newest_dance_policy_bundle() -> Path | None:
@@ -133,7 +140,10 @@ def test_crisp_v6_playback_bundle_can_be_remade(tmp_path, capsys):
         pytest.skip(f"no {CRISP_V6_PLAYBACK}")
     output = tmp_path / CRISP_V6_PLAYBACK.name
     shutil.copytree(CRISP_V6_PLAYBACK, output)
-    code, out, _ = make(capsys, "--motion", output / "motion.npz", "--output", output, "--overwrite")
+    # crisp_v6 was retargeted and bundled with 80 rad/s^2 on every arm joint; the default sends arm_3 60 since
+    code, out, _ = make(
+        capsys, "--motion", output / "motion.npz", "--output", output, "--overwrite", "--acceleration", "20", "80", "80"
+    )
     assert code == 0
     original, remade = contract_of(CRISP_V6_PLAYBACK), contract_of(output)
     assert remade.pop("created") and original.pop("created")
@@ -429,21 +439,48 @@ def test_control_from_another_robot_model_is_refused(dance_files, motion, tmp_pa
 
 
 @pytest.mark.parametrize(
-    "retargeted, warned",
-    [("(20.0, 40.0, 40.0)", True), ("[20.0, 80.0, 80.0]", False), ([20.0, 80.0, 80.0], False), ("garbled", False)],
-    ids=["older tuple", "crisp_v6 list", "json list", "unreadable"],
+    "metadata, warning",
+    [
+        ({"args": {"acceleration": "(20.0, 40.0, 40.0)"}}, "(20.0, 40.0, 40.0)"),
+        # the arms of crisp_v6: arm_3 at 80, where the bundle sends 60 today
+        ({"args": {"acceleration": "[20.0, 80.0, 80.0]"}}, "(20.0, 80.0, 80.0)"),
+        ({"args": {"acceleration": [20.0, 80.0, 80.0], "joint_acceleration": "['.*_arm_3=60']"}}, None),
+        (
+            {"args": {"acceleration": [20.0, 80.0, 80.0], "joint_acceleration": [".*_arm_3=55"]}},
+            "(20.0, 55.0-80.0, 80.0)",
+        ),
+        ({"args": {"acceleration": [20.0, 80.0, 80.0], "joint_acceleration": "['(=60']"}}, None),
+        ({"args": {"acceleration": "garbled"}}, None),
+    ],
+    ids=["older tuple", "crisp_v6 list", "crisp_v7 override", "another override", "unreadable override", "unreadable"],
 )
-def test_acceleration_mismatch_is_reported(retargeted, warned, dance_files, tmp_path, capsys):
-    arrays = dance_files.motion_arrays(metadata={"args": {"acceleration": retargeted}})
+def test_acceleration_mismatch_is_reported(metadata, warning, dance_files, tmp_path, capsys):
+    arrays = dance_files.motion_arrays(metadata=metadata)
     motion = dance_files.write_motion(tmp_path / "motion.npz", arrays)
     code, out, _ = make(capsys, "--motion", motion, "--output", tmp_path / "dance")
     assert code == 0
-    warning = (
-        "warning: the motion was retargeted with acceleration limits (torso, arm, head) (20.0, 40.0, 40.0) rad/s^2;"
-        " the bundle sends (20.0, 80.0, 80.0)"
+    expected = (
+        f"warning: the motion was retargeted with acceleration limits (torso, arm, head) {warning} rad/s^2;"
+        " the bundle sends (20.0, 60.0-80.0, 80.0)"
     )
-    assert (warning in out.splitlines()) == warned
-    assert ("retargeted with" in out) == warned
+    assert (expected in out.splitlines()) == (warning is not None)
+    assert ("retargeted with" in out) == (warning is not None)
+
+
+def test_per_joint_metadata_of_the_retargeter_is_compared_joint_by_joint(dance_files, tmp_path, capsys):
+    """A motion that stores ``joint_acceleration_limit`` is compared with it, whatever its ``args`` say."""
+    limits = {
+        name: 60.0 if name.endswith("arm_3") else 20.0 if name.startswith("torso") else 80.0
+        for name in tool.JOINT_NAMES
+    }
+    metadata = {"args": {"acceleration": "[20.0, 80.0, 80.0]"}, "joint_acceleration_limit": limits}
+    motion = dance_files.write_motion(tmp_path / "motion.npz", dance_files.motion_arrays(metadata=metadata))
+    code, out, _ = make(capsys, "--motion", motion, "--output", tmp_path / "dance")
+    assert code == 0 and "retargeted with" not in out
+    limits["head_0"] = 40.0
+    motion = dance_files.write_motion(tmp_path / "other.npz", dance_files.motion_arrays(metadata=metadata))
+    code, out, _ = make(capsys, "--motion", motion, "--output", tmp_path / "other")
+    assert code == 0 and "(20.0, 60.0-80.0, 40.0-80.0) rad/s^2; the bundle sends (20.0, 60.0-80.0, 80.0)" in out
 
 
 @pytest.mark.parametrize("metadata", [[20.0, 40.0, 40.0], "(20.0, 40.0, 40.0)", 3], ids=["list", "text", "number"])
@@ -463,11 +500,12 @@ def test_frame_to_frame_acceleration_is_checked(dance_files, tmp_path, capsys):
     velocity[11:40:2] = 1.0
     arrays["dof_velocities"][:, column] = velocity
     arrays["dof_positions"][:, column] = -1.0 + np.concatenate(([0.0], np.cumsum(velocity[:-1]) * 0.01))
-    assert np.abs(np.gradient(velocity, 0.01)).max() < 80.0
+    assert np.abs(np.gradient(velocity, 0.01)).max() < 60.0
     motion = dance_files.write_motion(tmp_path / "chatter.npz", arrays)
     code, out, _ = make(capsys, "--motion", motion, "--output", tmp_path / "dance")
     assert code == 0
-    assert "warning: the motion's joint acceleration is 1.25 x the bundle's acceleration_limit at right_arm_3" in out
+    # arm_3 is commanded 60 rad/s^2
+    assert "warning: the motion's joint acceleration is 1.67 x the bundle's acceleration_limit at right_arm_3" in out
 
 
 def test_existing_fixture_still_works(dance_bundle, tmp_path, capsys):

@@ -93,6 +93,9 @@ ACCELERATION_LIMIT = {r"torso_.*": 20.0, r".*_arm_.*": 80.0, r"head_.*": 80.0}
 ACCELERATION_GROUPS = ("torso", "arm", "head")
 """Names of the :data:`ACCELERATION_LIMIT` groups, in its order: the order of ``--acceleration`` and of the
 retargeter's ``--acceleration``."""
+JOINT_ACCELERATION_LIMIT = {r".*_arm_3": 60.0}
+"""Joints the training environment commands below their group's limit [rad/s^2] (since 2026-12-09; the retargeter's
+default keeps to it too). ``--acceleration`` sets whole groups and leaves these out."""
 
 MOTION_FILE = "motion.npz"
 LIMIT_TOLERANCE = 1e-3
@@ -127,8 +130,12 @@ def acceleration_table(acceleration: Sequence[float]) -> dict[str, float]:
 
 
 def control_block(acceleration: Sequence[float] | None = None) -> dict:
-    """Control settings of the dance task; ``acceleration`` (torso, arm, head) [rad/s^2] overrides the default."""
-    table = ACCELERATION_LIMIT if acceleration is None else acceleration_table(acceleration)
+    """Control settings of the dance task; ``acceleration`` (torso, arm, head) [rad/s^2] overrides the default,
+    every joint of a group then taking the group's value."""
+    # the per-joint entries first: joint_value takes the first pattern that matches
+    table = (
+        {**JOINT_ACCELERATION_LIMIT, **ACCELERATION_LIMIT} if acceleration is None else acceleration_table(acceleration)
+    )
     return {
         "rate": 100.0,
         "decision_rate": 10.0,
@@ -359,14 +366,52 @@ def retargeted_acceleration(metadata: object) -> tuple[float, ...] | None:
     return tuple(float(item) for item in value)
 
 
+def retargeted_joint_acceleration(metadata: object, names: Sequence[str]) -> list[float | None] | None:
+    """Acceleration limit [rad/s^2] each of ``names`` was retargeted with (None for a joint of no group), from the
+    motion's metadata; None if it does not say.
+
+    ``joint_acceleration_limit`` (per joint, since 2026-12-14) where the motion has it. Else the group values
+    (:func:`retargeted_acceleration`) with the ``PATTERN=VALUE`` entries of ``args.joint_acceleration`` over them, as
+    the retargeter applied them (crisp_v7 and crisp_v8; text like ``"['.*_arm_3=60']"``).
+    """
+    groups = retargeted_acceleration(metadata)
+    if groups is None:
+        return None
+    stored = metadata.get("joint_acceleration_limit")
+    if isinstance(stored, dict) and all(isinstance(stored.get(name), (int, float)) for name in names):
+        return [float(stored[name]) for name in names]
+    limits = [None if (group := acceleration_group(name)) is None else groups[group] for name in names]
+    entries = metadata["args"].get("joint_acceleration")
+    if isinstance(entries, str):
+        try:
+            entries = ast.literal_eval(entries)
+        except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+            return None
+    for entry in entries if isinstance(entries, (list, tuple)) else ():
+        pattern, _, value = str(entry).rpartition("=")
+        try:
+            matched = [i for i, name in enumerate(names) if re.fullmatch(pattern, name)]
+            number = float(value)
+        except (re.error, ValueError):
+            return None
+        for i in matched:
+            limits[i] = number
+    return limits
+
+
+def grouped_acceleration(names: Sequence[str], limits: Sequence[float | None]) -> list[list[float]]:
+    """The distinct per-joint limits [rad/s^2] in each of :data:`ACCELERATION_GROUPS`."""
+    grouped: list[set[float]] = [set() for _ in ACCELERATION_GROUPS]
+    for name, limit in zip(names, limits, strict=True):
+        group = acceleration_group(name)
+        if group is not None and limit is not None:
+            grouped[group].add(limit)
+    return [sorted(values) for values in grouped]
+
+
 def sent_acceleration(contract: DanceContract) -> list[list[float]]:
     """The distinct acceleration limits [rad/s^2] the bundle sends in each of :data:`ACCELERATION_GROUPS`."""
-    sent: list[set[float]] = [set() for _ in ACCELERATION_GROUPS]
-    for name, limit in zip(contract.joint_names, contract.acceleration_limit.tolist(), strict=True):
-        group = acceleration_group(name)
-        if group is not None:
-            sent[group].add(limit)
-    return [sorted(values) for values in sent]
+    return grouped_acceleration(contract.joint_names, contract.acceleration_limit.tolist())
 
 
 def format_groups(groups: Sequence[Sequence[float]]) -> str:
@@ -384,16 +429,17 @@ def format_groups(groups: Sequence[Sequence[float]]) -> str:
 def acceleration_mismatch(contract: DanceContract) -> str | None:
     """A warning when the bundle sends other acceleration limits than the motion was retargeted with: the robot's
     trajectory generator then shapes the reference differently from what the retargeting checked."""
-    retargeted = retargeted_acceleration(contract.motion.metadata)
+    names = contract.joint_names
+    retargeted = retargeted_joint_acceleration(contract.motion.metadata, names)
     if retargeted is None:
         return None
-    sent = sent_acceleration(contract)
-    tolerance = [1e-6 * max(1.0, abs(value)) for value in retargeted]
-    if all(abs(limit - retargeted[group]) <= tolerance[group] for group, limits in enumerate(sent) for limit in limits):
+    pairs = zip(retargeted, contract.acceleration_limit.tolist(), strict=True)
+    if all(made is None or abs(sent - made) <= 1e-6 * max(1.0, abs(made)) for made, sent in pairs):
         return None
     return (
         f"warning: the motion was retargeted with acceleration limits ({', '.join(ACCELERATION_GROUPS)})"
-        f" {format_groups([[value] for value in retargeted])} rad/s^2; the bundle sends {format_groups(sent)}"
+        f" {format_groups(grouped_acceleration(names, retargeted))} rad/s^2;"
+        f" the bundle sends {format_groups(sent_acceleration(contract))}"
     )
 
 

@@ -75,10 +75,13 @@ LEGACY_ARGUMENTS = (
     "--arm-frame",
     "heading",
     "--no-torque-shaping",
+    "--joint-acceleration",
+    ".*_arm_3=80",
 )
 """Switches that restore the defaults the goldens were made with, where a later package changed them (retarget-6:
 the joint range margin, 0.05 rad on every joint; retarget-2: the arm segments in the dancer's heading frame, the
-default up to crisp_v6; torque shaping: the IK's motion as it is) or the owner may change them (retarget-5:
+default up to crisp_v6; torque shaping: the IK's motion as it is; 2026-12-09: arm_3 at the arms' 80 rad/s^2, where the
+commanded limit is 60 since) or the owner may change them (retarget-5:
 --com-wheels, off until the owner decides). The torque limit inside the IK, on by default until the shaping stage
 came, is set by each golden: G2 runs without it."""
 

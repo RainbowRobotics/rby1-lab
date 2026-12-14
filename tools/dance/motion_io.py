@@ -511,6 +511,10 @@ DRIVE_FRICTION = {
 """Coulomb [N*m] and viscous [N*m*s/rad] friction of the drives (``rby1_lab.assets.rby1_drive_data``)."""
 
 
+COMMAND_ACCELERATION_LIMIT = rby1_drive_data.ACCELERATION_LIMIT
+"""Acceleration limit the robot is commanded with, by joint pattern [rad/s^2] (``rby1_lab.assets.rby1_drive_data``)."""
+
+
 def joint_value(table: dict, name: str):
     """The value of a joint in a table keyed by name patterns (first pattern that matches).
 

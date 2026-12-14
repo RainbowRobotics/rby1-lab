@@ -44,11 +44,21 @@ SYNTHETIC_RUNS = {
     "R0": ({}, [*GOLDENS["G3"][1], "--strict"]),
     # R0 holding the whole robot's center of mass, the wheels included
     "C0": ({}, [*GOLDENS["G3"][1], "--com-wheels"]),
-    # its pinned frames are a9b48d1's: the arms in the heading frame and the torque limit in the IK, unshaped, as then
-    # (the base's lag moves them 2e-3 rad)
+    # its pinned frames are a9b48d1's: the arms in the heading frame, the torque limit in the IK, unshaped, and arm_3
+    # at the arms' 80 rad/s^2, as then (the base's lag moves them 2e-3 rad)
     "F": (
         {"turn_deg": 60.0},
-        ["--base-yaw", "follow", "--strict", "--arm-frame", "heading", "--torque-limit", "--no-torque-shaping"],
+        [
+            "--base-yaw",
+            "follow",
+            "--strict",
+            "--arm-frame",
+            "heading",
+            "--torque-limit",
+            "--no-torque-shaping",
+            "--joint-acceleration",
+            ".*_arm_3=80",
+        ],
     ),
     # R0's dancer turned 30 degrees away from the camera, the base fixed: torso_5 takes up her heading. R30 takes the
     # arms in her heading frame (G3's arguments), A0 and A30 relative to her chest (the later --arm-frame wins)
@@ -208,6 +218,8 @@ def test_parser_defaults_are_unchanged():
         "velocity_scale": 1.0,
         "height_gain": 0.6,
         "acceleration": (20.0, 80.0, 80.0),
+        # no entry: the group values above, at most the commanded per-joint limits (arm_3 60)
+        "joint_acceleration": [],
         # the torque limit inside the IK is opt-in since the shaping stage after it holds the margin (2026-12-01)
         "torque_limit": False,
         "torque_shaping": True,
@@ -1048,7 +1060,17 @@ def test_tight_acceleration_limits_drop_the_barrier_and_warn(tmp_path):
     missing = golden_retarget.missing_inputs(GOLDEN_DIR, ["G1"])
     if missing:
         pytest.skip(f"golden inputs missing (see {GOLDEN_DIR / 'README.txt'}): {', '.join(missing)}")
-    argv = [*golden_retarget.golden_arguments("G1"), "--acceleration", "5", "10", "10", "--strict"]
+    # the goldens' arguments set arm_3 exactly (80); the later entry brings it down with the other arm joints
+    argv = [
+        *golden_retarget.golden_arguments("G1"),
+        "--acceleration",
+        "5",
+        "10",
+        "10",
+        "--joint-acceleration",
+        ".*_arm_3=10",
+        "--strict",
+    ]
     run = run_retarget(argv, tmp_path / "motion.npz")
     metadata = run.metadata
     # the torque limit holds in all of them: the barrier is given up alone (solve_step tag 'barrier')

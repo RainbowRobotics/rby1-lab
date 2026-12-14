@@ -1189,11 +1189,14 @@ def test_crisp_v6_report_is_the_three_known_joints():
     if not path.exists():
         pytest.skip(f"{path.name} is not in this checkout")
     # retargeted 0.05 rad inside the ranges, where the task's 95 % band is narrower (REVIEW.md:551); its rates keep to
-    # the commanded limits but for float32 storage (20.0033 and 80.0014 rad/s^2 against 20 and 80)
+    # the limits it was made with but for float32 storage (20.0033 and 80.0014 rad/s^2 against 20 and 80); arm_3 is
+    # commanded 60 since 2026-12-09, which this motion of before goes beyond
     assert _task_report(path) == [
         "right_arm_1: 0.029 rad outside the range targets are clipped to, for 0.77 s",
         "right_arm_3: 0.016 rad outside the range targets are clipped to, for 0.33 s",
+        "right_arm_3: acceleration 80.00 rad/s^2, 1.33 times the commanded 60 rad/s^2",
         "left_arm_1: 0.019 rad outside the range targets are clipped to, for 0.46 s",
+        "left_arm_3: acceleration 80.00 rad/s^2, 1.33 times the commanded 60 rad/s^2",
     ]
 
 

@@ -210,9 +210,14 @@ VELOCITY_LIMIT = {
 """Velocity limit sent with every joint command [rad/s]: the URDF limits for the arms, which the reference uses up to
 them (``retarget_dance.py --velocity-scale 1``), and 0.9 times them for torso and head."""
 
-ACCELERATION_LIMIT = {"torso_.*": 20.0, ".*_arm_.*": 80.0, "head_.*": 80.0}
+ACCELERATION_LIMIT = {"torso_.*": 20.0, ".*_arm_[0-2]": 80.0, ".*_arm_3": 60.0, ".*_arm_[4-6]": 80.0, "head_.*": 80.0}
 """Acceleration limit sent with every joint command [rad/s^2], the limits the reference was retargeted with: 4 times
 the URDF's 5 for the torso and 8 times its 10 for the arms; the URDF gives none for the head, which uses the arm value.
+Patterns must not overlap (the action term resolves each joint to exactly one). arm_3 is 60 (crisp_v7, 2026-12-09):
+the highest per-joint limit at which the robot controller's generated reference of the retargeted motion keeps every
+arm joint within 0.85 of both the gear's momentary rating and the drive's current-limit torque in the model, for
+both arm frames (heading and chest; study of 2026-12-09); the 1.60 records show the real peaks 1.0-2.2 times the
+model's.
 The arms of the reference follow the dancer sharply (``retarget_dance.py --arm-task-gain``) and need 80 to stay clear
 of the body. The torque this asks for is not within the drives: the shipped crisp_v6 needs 1.20 (left_arm_0) and 1.07
 (right_arm_3) times the current-limit torque (``motion_io.check_motion`` with the measured-mass URDF), and in the 1x

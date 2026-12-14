@@ -101,7 +101,7 @@ GEM-X 환경은 `~/rb5090/rby1_dance_gemx/`에 따로 있습니다(설치 기록
 | 경고·판정 실패를 종료 코드 1로 | `retarget_dance.py --strict` | `끔` | |
 | 간격 경고와 D0 기준의 허용오차 [m] | `motion_io.CLEARANCE_TOLERANCE` | `0.002` | |
 | D0 기준의 하한 [m] | `check_motion_clearance.MIN_REFERENCE_CLEARANCE` | `0.038` | 기준 0.04 고정 (2026-12-01 전) |
-| 학습·재생 번들의 명령 가속 한계 [rad/s²] | `dance_env_cfg.ACCELERATION_LIMIT` | `torso_.* 20, .*_arm_.* 80, head_.* 80` | 팔·머리 40 (2026-11-12 전) |
+| 학습·재생 번들의 명령 가속 한계 [rad/s²] | `dance_env_cfg.ACCELERATION_LIMIT` | `torso_.* 20, .*_arm_[0-2] 80, .*_arm_3 60, .*_arm_[4-6] 80, head_.* 80` | 팔·머리 40 (2026-11-12 전), arm_3 80 (2026-12-09 전, v15·crisp_v6) |
 | 캡슐 패널티 문턱 [m] | `dance_env_cfg.SELF_COLLISION_THRESHOLD` | `0.04` | 0.03 (2026-11-03) |
 | 캡슐 거리 종료 [m] | `dance_env_cfg.SELF_COLLISION_TERMINATION` | `0.02` | 1 cm 겹침 (2026-11-03) |
 | 기본 학습 모션 | `dance_env_cfg.MOTION_FILE` | `test_groove_stance.npz` | |
@@ -1227,6 +1227,9 @@ rby1-sdk dev 1ac54c7의 측정 질량 URDF를 자산·도구에 반영했다. �
 - Python 진입점 `dancer_reference(args)`, `solve(args, reference)`.
 - **재현:** crisp_v6 방식은 `--arm-frame heading --no-torque-shaping --no-torque-limit --range-margin-fraction 0`이다(crisp_v6 자체는 이전
   URDF로 만들어 비트 단위로는 나오지 않음). 2026-11-28 기본값 방식은 `--no-torque-limit` 대신 `--torque-limit`이다.
+  > → 정정 (2026-12-09): 이 옵션만으로는 crisp_v6가 재현되지 않는다. crisp_v6는 가슴 roll을 기본값과 다르게 줬다
+  (`--chest-roll-source pelvis --chest-roll-gain -2.0 --chest-roll-cost 5 --hip-roll-cost 20`, 메타데이터 `args`). 빠뜨리면 토르소가
+  최대 35° 달라지고 기준 경로 ZMP가 나빠진다(crisp_v7 첫 판, 2026-12-08).
 
 **평가·내보내기:**
 

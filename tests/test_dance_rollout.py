@@ -1339,9 +1339,10 @@ def test_recorded_runs_parse_and_name_an_existing_motion():
 
 @pytest.mark.unit
 @pytest.mark.skipif(not V15_CHECKPOINT.is_file(), reason="the v15 run is not on this computer")
-def test_v15_needs_no_allowance_and_brings_its_motion(capsys):
-    # the plan's promise: the deployed policy exports and evaluates without --allow-config-mismatch; a deliberate
-    # change of a control setting that breaks it must say so here
+def test_v15_needs_one_allowance_and_brings_its_motion(capsys):
+    # the deployed policy exported and evaluated without --allow-config-mismatch until 2026-12-09; since arm_3 is
+    # commanded 60 rad/s^2 (v15 was trained with 80) it needs that one key. Another deliberate change of a control
+    # setting that breaks it must say so here
     from isaaclab_rl.rsl_rl import check_rsl_rl_version, handle_deprecated_rsl_rl_cfg
 
     from isaaclab_tasks.utils import resolve_task_config
@@ -1351,8 +1352,12 @@ def test_v15_needs_no_allowance_and_brings_its_motion(capsys):
     # the scripts' configuration: play mode, whose changes the check must not count as training differences
     env_cfg, agent_cfg = resolve_task_config(TASK, "rsl_rl_cfg_entry_point", play_mode=True, overrides=[])
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
-    training = require_training_config(V15_CHECKPOINT, env_cfg, agent_cfg)
-    assert training["config_differences"] == []
+    with pytest.raises(RuntimeError, match="--allow-config-mismatch actions.joints.acceleration_limit"):
+        require_training_config(V15_CHECKPOINT, env_cfg, agent_cfg)
+    env_cfg, agent_cfg = resolve_task_config(TASK, "rsl_rl_cfg_entry_point", play_mode=True, overrides=[])
+    agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
+    training = require_training_config(V15_CHECKPOINT, env_cfg, agent_cfg, allow="actions.joints.acceleration_limit")
+    assert [d["key"] for d in training["config_differences"]] == ["actions.joints.acceleration_limit"]
     # v15 drew its 1 cm odometry noise through drift_std; the task's noise model has it now (reported, not refused)
     # and v15 observed the instantaneous base velocity, which its run did not name (reported, not refused)
     assert [d["key"] for d in training["observation_differences"]] == [
