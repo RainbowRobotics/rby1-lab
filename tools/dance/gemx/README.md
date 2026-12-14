@@ -48,7 +48,7 @@ WARP_CACHE_PATH=.warp_cache .venv/bin/python export_keypoints.py \
     --input outputs/<clip>/motion.pt --output keypoints/<clip>.npz [--song-time 초] [--end-time 초]
 
 # 3. 리타게팅 (저장소 루트에서, 랩 환경으로)
-cd ../../.. && uv run python tools/dance/retarget_dance.py \
+cd ../../.. && uv run --extra isaacsim python tools/dance/retarget_dance.py \
     --keypoints tools/dance/gemx/keypoints/<clip>.npz --output src/rby1_lab/assets/data/motions/<clip>.npz
 ```
 

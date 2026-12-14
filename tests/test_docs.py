@@ -25,6 +25,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEPLOY_DIR = PROJECT_ROOT / "deploy"
 RUNBOOK = DEPLOY_DIR / "RUNBOOK.md"
 PIPELINE = PROJECT_ROOT / "docs" / "dance_pipeline.md"
+HISTORY = PROJECT_ROOT / "docs" / "history" / "dance_log.md"
+"""The dated record of the dance work, moved out of the pipeline document on 2026-12-14."""
 
 DANCE_SECTION = "## 댄스 "
 STOP_CODE_HEADING = "### 댄스 정지 코드"
@@ -51,6 +53,7 @@ OPTION_SOURCES = (
     DEPLOY_DIR / "tools" / "check_motion_clearance.py",
     DEPLOY_DIR / "tools" / "analyze_dance_run.py",
     DEPLOY_DIR / "tools" / "make_playback_bundle.py",
+    DEPLOY_DIR / "tools" / "fake_rehearsal.py",
     PROJECT_ROOT / "tools" / "dance" / "retarget_dance.py",
 )
 """Programs whose options the dance section may name (the retargeter for the motion's ``--min-distance``)."""
@@ -269,7 +272,8 @@ def test_documented_torque_table_matches_the_code():
         assert text in section_text, f"the torque section must say {text}"
 
 
-# -- docs/dance_pipeline.md: one present-state section, pinned to the code; the history below it is append-only
+# -- docs/dance_pipeline.md: one present-state section, pinned to the code; the history (docs/history/dance_log.md) is
+# append-only
 
 PRESENT_HEADING = "## 현재 상태"
 HISTORY_HEADING = "## 개발 기록"
@@ -278,14 +282,16 @@ POINTER = re.compile(r"> → 현재 상태 '([^']+)'")
 """A line of the history that points a stale statement to the present-state subsection it names."""
 
 TOOLS_DANCE = PROJECT_ROOT / "tools" / "dance"
-SHIPPED_MOTION = PROJECT_ROOT / "src" / "rby1_lab" / "assets" / "data" / "motions" / "upload_63-77_crisp_v6.npz"
-"""The reference motion of the deployed v15 and crisp_v6_playback bundles."""
+MOTIONS = PROJECT_ROOT / "src" / "rby1_lab" / "assets" / "data" / "motions"
+SHIPPED_MOTIONS = (MOTIONS / "upload_63-77_crisp_v6.npz", MOTIONS / "upload_63-77_crisp_v8_heading.npz")
+"""The reference motions of the bundles in the repository: v15 and crisp_v6_playback, v17 and crisp_v8_playback."""
 
 VALUE_TABLE = ("<!-- dance-values:begin -->", "<!-- dance-values:end -->")
-FEASIBILITY_BLOCK = (
-    f"<!-- feasibility:{SHIPPED_MOTION.stem}:begin -->",
-    f"<!-- feasibility:{SHIPPED_MOTION.stem}:end -->",
-)
+
+
+def feasibility_markers(motion: Path) -> tuple[str, str]:
+    return f"<!-- feasibility:{motion.stem}:begin -->", f"<!-- feasibility:{motion.stem}:end -->"
+
 
 REQUIRED_VALUE_ROWS = {
     "retarget_dance.py --acceleration",
@@ -322,13 +328,15 @@ def test_present_state_is_one_section_before_the_history():
     headings = [line for line in text.splitlines() if line.startswith("## ")]
     present = [i for i, line in enumerate(headings) if line.startswith(PRESENT_HEADING)]
     history = [i for i, line in enumerate(headings) if line.startswith(HISTORY_HEADING)]
-    changes = [i for i, line in enumerate(headings) if line.startswith(CHANGE_RECORD_HEADING)]
     assert len(present) == 1 and len(history) == 1, "one '현재 상태' and one '개발 기록' heading"
-    # the present state ends where the history starts, and the change record is one of the dated entries
-    assert history[0] == present[0] + 1
-    assert len(changes) == 1 and changes[0] > history[0]
+    # the present state ends at the history section, the last one: it holds the rules and the link, no dated entry
+    assert history[0] == present[0] + 1 and history[0] == len(headings) - 1
+    assert f"({HISTORY.relative_to(PIPELINE.parent).as_posix()})" in section(text, HISTORY_HEADING)
+    # the dated entries are in the history file, the change record among them
+    dated = [line for line in HISTORY.read_text(encoding="utf-8").splitlines() if line.startswith("## ")]
+    assert len(dated) > 10 and len([line for line in dated if line.startswith(CHANGE_RECORD_HEADING)]) == 1
     present_text = section(text, PRESENT_HEADING)
-    for begin, _ in (TORQUE_TABLE, VALUE_TABLE, FEASIBILITY_BLOCK):
+    for begin, _ in (TORQUE_TABLE, VALUE_TABLE, *map(feasibility_markers, SHIPPED_MOTIONS)):
         assert begin in present_text, f"{begin} belongs in the present state"
 
 
@@ -336,8 +344,9 @@ def test_history_pointers_name_subsections_of_the_present_state():
     text = PIPELINE.read_text(encoding="utf-8")
     present_text = section(text, PRESENT_HEADING)
     subsections = [line.removeprefix("### ") for line in present_text.splitlines() if line.startswith("### ")]
-    assert not any(POINTER.match(line) for line in present_text.splitlines()), "pointers belong in the history"
-    pointers = [match.group(1) for line in text.splitlines() if (match := POINTER.match(line))]
+    assert not any(POINTER.match(line) for line in text.splitlines()), "pointers belong in the history file"
+    history = HISTORY.read_text(encoding="utf-8")
+    pointers = [match.group(1) for line in history.splitlines() if (match := POINTER.match(line))]
     assert len(pointers) >= 5
     for name in pointers:
         assert any(title.startswith(name) for title in subsections), f"pointer '{name}': no '현재 상태' subsection"
@@ -359,11 +368,11 @@ STALE_STATEMENTS = (
 
 
 def test_stale_history_statements_keep_their_pointer():
-    lines = PIPELINE.read_text(encoding="utf-8").splitlines()
-    history_start = next(i for i, line in enumerate(lines) if line.startswith(HISTORY_HEADING))
+    pipeline = PIPELINE.read_text(encoding="utf-8")
+    lines = HISTORY.read_text(encoding="utf-8").splitlines()
     for statement in STALE_STATEMENTS:
         found = [i for i, line in enumerate(lines) if statement in line]
-        assert len(found) == 1 and found[0] > history_start, f"'{statement}' must occur once, in the history"
+        assert len(found) == 1 and statement not in pipeline, f"'{statement}' must occur once, in the history"
         # the pointer follows in the same dated section: the first quote or heading after the statement
         following = next((line for line in lines[found[0] + 1 :] if line.startswith((">", "## "))), "")
         assert following.startswith("> →"), f"no '> →' pointer after '{statement}' in its section"
@@ -485,9 +494,10 @@ def feasibility_block(path: Path) -> str:
     return "\n".join(("| 항목 | 값 |", "|---|---|", *(f"| {name} | {value} |" for name, value in rows)))
 
 
-def test_documented_feasibility_of_the_shipped_motion(monkeypatch):
-    # crisp_v6 is read, never written: a change of the motion tables or the URDF changes this block on purpose
+@pytest.mark.parametrize("motion", SHIPPED_MOTIONS, ids=lambda path: path.stem)
+def test_documented_feasibility_of_the_shipped_motions(motion, monkeypatch):
+    # the motions are read, never written: a change of the motion tables or the URDF changes these blocks on purpose
     monkeypatch.syspath_prepend(str(TOOLS_DANCE))
-    expected = feasibility_block(SHIPPED_MOTION)
-    documented = marked_block(PIPELINE.read_text(encoding="utf-8"), FEASIBILITY_BLOCK)
-    assert documented == expected, f"the check of {SHIPPED_MOTION.name} changed; paste between the markers:\n{expected}"
+    expected = feasibility_block(motion)
+    documented = marked_block(PIPELINE.read_text(encoding="utf-8"), feasibility_markers(motion))
+    assert documented == expected, f"the check of {motion.name} changed; paste between the markers:\n{expected}"

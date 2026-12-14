@@ -10,7 +10,8 @@ works without a display. ``imageio`` writes the mp4 with an ffmpeg binary on the
 
 .. code-block:: bash
 
-    MUJOCO_GL=egl uv run python tools/dance/render_motion.py src/rby1_lab/assets/data/motions/<name>.npz out.mp4
+    MUJOCO_GL=egl uv run --extra isaacsim python tools/dance/render_motion.py \
+        src/rby1_lab/assets/data/motions/<name>.npz out.mp4
 """
 
 from __future__ import annotations

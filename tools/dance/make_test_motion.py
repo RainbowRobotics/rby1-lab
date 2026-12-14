@@ -16,7 +16,7 @@ built on them. Write new test motions elsewhere:
 
 .. code-block:: bash
 
-    uv run python tools/dance/make_test_motion.py --output /tmp/test_groove.npz
+    uv run --extra isaacsim python tools/dance/make_test_motion.py --output /tmp/test_groove.npz
 """
 
 from __future__ import annotations

@@ -59,7 +59,7 @@ The motion is written whatever its checks find; the checks and the retargeter's 
 
 .. code-block:: bash
 
-    uv run python tools/dance/retarget_dance.py --keypoints tools/dance/gemx/keypoints/<clip>.npz \
+    uv run --extra isaacsim python tools/dance/retarget_dance.py --keypoints tools/dance/gemx/keypoints/<clip>.npz \
         --output src/rby1_lab/assets/data/motions/<clip>.npz
 
 From Python, the stages of :func:`main` (which adds the printed report, the warnings and the exit status); the options
