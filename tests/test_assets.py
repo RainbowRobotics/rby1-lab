@@ -78,8 +78,6 @@ ACTUATED_FINGERS = {"gripper_finger_r1": (-0.05, 0.0), "gripper_finger_r2": (0.0
 ACTUATED_COLLIDER_BODIES = {"ee_right", "ee_finger_r1", "ee_finger_r2", "link_right_arm_6"}
 """Bodies that get box colliders in the actuated-gripper assets."""
 UPPER_BODY_PREFIXES = ("torso_", "left_arm_", "right_arm_", "head_")
-# The vendor Model A USD stops these joints at 0 deg; the URDF allows 1 deg past it.
-KNOWN_LIMIT_DIFFERENCES = {"left_arm_1", "right_arm_1", "left_arm_3", "right_arm_3"}
 
 
 def _build_script():
@@ -367,9 +365,8 @@ def test_joint_limits_match_urdf(model):
             continue
         joint = UsdPhysics.RevoluteJoint(prim)
         lower, upper = joint.GetLowerLimitAttr().Get(), joint.GetUpperLimitAttr().Get()
-        tolerance = 1.01 if key.startswith("a") and name in KNOWN_LIMIT_DIFFERENCES else 0.06
-        assert lower == pytest.approx(math.degrees(urdf_limits[name][0]), abs=tolerance), name
-        assert upper == pytest.approx(math.degrees(urdf_limits[name][1]), abs=tolerance), name
+        assert lower == pytest.approx(math.degrees(urdf_limits[name][0]), abs=0.06), name
+        assert upper == pytest.approx(math.degrees(urdf_limits[name][1]), abs=0.06), name
         checked += 1
     assert checked == spec.get("num_upper_body_revolute", 22)
 
@@ -849,14 +846,37 @@ def test_kept_joint_is_not_widened():
 
 
 @pytest.mark.unit
-def test_keep_list_is_the_known_vendor_difference():
-    """Only Model A keeps vendor ranges, those of the joints its shipped asset stops short of the URDF.
-
-    Guards the keep list in the default run: without it a rebuild would widen them 1 deg past 0 deg.
-    """
+def test_no_model_keeps_a_vendor_range():
+    """Every shipped range is the reference URDF's: no model keeps a narrower vendor range."""
     build = _build_script()
-    assert set(build.MODELS["a"].keep_vendor_limits) == KNOWN_LIMIT_DIFFERENCES
-    assert build.MODELS["m"].keep_vendor_limits == ()
+    assert all(spec.keep_vendor_limits == () for spec in build.MODELS.values())
+
+
+@pytest.mark.unit
+def test_shipped_core_ranges_narrow_nothing():
+    """The core (v0.12.0) is built with the reference URDF's rby1-sdk release, so no range is narrower."""
+    document = json.loads((RBY1_DIR / "urdf" / "core_joint_limits.json").read_text())
+    assert document["limits"] == {"rby1_a_v1.2.urdf": {}, "rby1_m_v1.2.urdf": {}}
+
+
+@pytest.mark.unit
+def test_joint_speed_limits_match_urdf(model):
+    """Upper-body and wheel speed limits of the robot assets equal the reference URDF values."""
+    _, spec, stage, urdf = model
+    _, _, UsdPhysics = _usd_modules()
+    speeds = {
+        joint.get("name"): math.degrees(float(joint.find("limit").get("velocity")))
+        for joint in urdf.findall("joint")
+        if joint.get("type") in ("revolute", "continuous") and joint.find("limit") is not None
+    }
+    checked = 0
+    for prim in stage.Traverse():
+        attribute = prim.GetAttribute("physxJoint:maxJointVelocity")
+        if prim.IsA(UsdPhysics.RevoluteJoint) and prim.GetName() in speeds and attribute.HasAuthoredValue():
+            assert attribute.Get() == pytest.approx(speeds[prim.GetName()], rel=1e-3), prim.GetName()
+            checked += 1
+    # the wheels are counted too where they are revolute joints of the asset
+    assert checked >= spec.get("num_upper_body_revolute", 22)
 
 
 @pytest.mark.unit

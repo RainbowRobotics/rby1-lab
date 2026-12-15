@@ -28,15 +28,17 @@ def _joint_range(model: pin.Model, name: str) -> tuple[float, float]:
 
 @pytest.mark.unit
 @pytest.mark.parametrize("robot_model", ["a", "m"])
-def test_workspace_loaders_keep_to_the_core_ranges(robot_model):
+def test_workspace_loaders_keep_to_the_core_ranges(robot_model, older_core_urdf_dir, monkeypatch):
     from xml.etree import ElementTree
 
+    import build_reach_sequence
     from build_reach_bank import load_urdf
     from build_reach_sequence import kinematic_model
 
     from rby1_lab.assets.core_joint_limits import core_joint_limits
 
-    urdf = URDF_DIR / f"rby1_{robot_model}_v1.2.urdf"
+    monkeypatch.setattr(build_reach_sequence, "URDF_DIR", older_core_urdf_dir)
+    urdf = older_core_urdf_dir / f"rby1_{robot_model}_v1.2.urdf"
     core = core_joint_limits(urdf)
     wide_upper = {
         joint.get("name"): float(joint.find("limit").get("upper"))
@@ -45,7 +47,7 @@ def test_workspace_loaders_keep_to_the_core_ranges(robot_model):
     }
     bank_model, _ = load_urdf(urdf)
     sequence_model = kinematic_model(robot_model)
-    assert core, "the reference URDF is wider than the core somewhere"
+    assert core, "the reference URDF is wider than the older core somewhere"
     for name, (lower, upper) in core.items():
         assert wide_upper[name] > upper
         assert _joint_range(bank_model, name) == pytest.approx((lower, upper))
@@ -190,20 +192,22 @@ def test_shipped_reach_bank_needs_no_regeneration_for_the_core_ranges():
 
 
 @pytest.mark.unit
-def test_sequence_skips_bank_poses_outside_the_core_ranges():
+def test_sequence_skips_bank_poses_outside_the_core_ranges(older_core_urdf_dir, monkeypatch):
+    import build_reach_sequence
     from build_reach_bank import ARM_JOINT_NAMES, RIGHT_ARM_WORK_POSE
     from build_reach_sequence import kinematic_model, within_joint_ranges
 
+    monkeypatch.setattr(build_reach_sequence, "URDF_DIR", older_core_urdf_dir)
     model = kinematic_model("m")
     beyond_core = list(RIGHT_ARM_WORK_POSE)
-    # inside the reference URDF's +-170 deg, outside the core's +-155 deg
+    # inside the reference URDF's +-170 deg, outside the older core's +-155 deg
     beyond_core[6] = 2.8
     allowed = within_joint_ranges(model, ARM_JOINT_NAMES, np.array([RIGHT_ARM_WORK_POSE, beyond_core]))
     assert allowed.tolist() == [True, False]
 
 
 @pytest.mark.unit
-def test_sequence_refuses_a_bank_with_no_pose_inside_the_core_ranges(tmp_path, monkeypatch):
+def test_sequence_refuses_a_bank_with_no_pose_inside_the_core_ranges(tmp_path, monkeypatch, older_core_urdf_dir):
     import build_reach_sequence
     from build_reach_bank import ARM_JOINT_NAMES, RIGHT_ARM_WORK_POSE
 
@@ -219,6 +223,7 @@ def test_sequence_refuses_a_bank_with_no_pose_inside_the_core_ranges(tmp_path, m
         metadata=json.dumps({"joint_names": list(ARM_JOINT_NAMES)}),
     )
     monkeypatch.setattr(build_reach_sequence, "BANK_DIR", tmp_path)
+    monkeypatch.setattr(build_reach_sequence, "URDF_DIR", older_core_urdf_dir)
     monkeypatch.setattr(sys, "argv", ["build_reach_sequence.py", "--count", "1", "--output", str(tmp_path / "s.npz")])
     with pytest.raises(RuntimeError, match="inside the core's ranges"):
         build_reach_sequence.main()

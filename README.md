@@ -206,7 +206,7 @@ uv run --extra isaacsim python tools/assets/build_rby1_usd.py --check   # 쓰지
 | Model M 휠 충돌 그룹 | `PhysicsCollisionGroup` 4개 (환경 복제 불가) | 같은 휠의 롤러 쌍에 `FilteredPairsAPI` 적용 |
 | 잔여물 | `/Render`, 미참조 프로토타입, 절대경로 메타데이터 | 제거 |
 | 링크 질량·무게중심·관성 | 이전 값 (기준 URDF 대비 Model M 10.2 kg 가벼움, Model A 2.5 kg 무거움) | 기준 URDF 값으로 기록. Model M 휠은 USD의 허브·롤러 분할 유지 |
-| 관절 범위 | 일부가 로봇 코어보다 넓음 (`torso_2` −150..90°, Model A 머리) | 로봇이 허용하는 범위로 설정: 기준 URDF의 범위, 코어(rby1-sdk 300a585)가 더 좁은 관절은 코어의 범위. 벤더 파일이 더 넓으면 좁히고 더 좁으면 넓힘. Model A의 `left_arm_1`, `right_arm_1`, `left_arm_3`, `right_arm_3`은 더 좁은 벤더 범위 유지. 기준 URDF보다 좁은 코어 범위는 `urdf/core_joint_limits.json`에 기록 |
+| 관절 범위 | 일부가 로봇 코어보다 넓음 (`torso_2` −150..90°, Model A 머리) | 로봇이 허용하는 범위로 설정: 기준 URDF의 범위, 코어가 더 좁은 관절은 코어의 범위. 벤더 파일이 더 넓으면 좁히고 더 좁으면 넓힘. 코어(`v0.12.0`, rby1-sdk `v0.10.2`)가 기준 URDF와 같은 범위를 쓰므로 지금은 좁혀지는 관절이 없음(`urdf/core_joint_limits.json`이 비어 있음). `v0.12.0` 이전 코어의 로봇은 `torso_5` ±135°, `left_arm_6`·`right_arm_6` ±155°, `head_0`·`head_1` ±90°까지만 허용 |
 
 ### 그리퍼
 

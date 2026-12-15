@@ -10,7 +10,7 @@ change the script and rebuild instead.
 - Reference URDF files under `urdf/` are unmodified copies from https://github.com/RainbowRobotics/rby1-sdk
   (Apache-2.0) at commit `1ac54c70b6f87668281770295dccab9ad3063614`. Mesh files are not included. The USD bodies carry their
   masses, centers of mass and inertias.
-- `urdf/core_joint_limits.json` lists the joint ranges the robot's core (rby1-sdk `300a585c297d1bdf8554312c3a1659610a9823f5`)
+- `urdf/core_joint_limits.json` lists the joint ranges the robot's core (rby1-sdk `dc2b2c35cfc41f9dc0a2793540e94ec25566e8a1`)
   enforces where they are narrower than the reference URDF's; the USD joints use them as well.
 - `rby1_<model>_gripper.usd` and `rby1_<model>_planar.usd` reference the robot and gripper files
   next to them; keep the directory layout intact when copying the assets.
@@ -18,20 +18,22 @@ change the script and rebuild instead.
 ## `rby1_a.usd` (Model A v1.2)
 
 - Source: `assets/model_v_1_2_a.usd`, sha256 `44596dc52c0f897b11ff27aa0f162d9168239c82e5891e16b67c13a80af00962`
-- Output sha256: `fbb2db0c40b02e4b70e8cd1a36a64e0a79de1a2132cd8c6b6d70940c12b71553`
+- Output sha256: `fca7ad8a6b642d4789b3f2eeb24a6bda095928ccc398b24fa0a9aac9a57f5fca`
 - Patches:
   - Set `physics:axis = X` on 2 joints: left_arm_0, right_arm_0.
   - Moved the articulation root to `/RBY1_A_v1_2/base`.
   - Baked non-uniform scale into the height of 2 capsule/cylinder colliders.
   - Took mass, center of mass and inertia of 26 bodies from the reference URDF (total mass -2.512 kg): base, link_head_0, link_head_1, link_head_2, link_left_arm_0, link_left_arm_1, link_left_arm_2, link_left_arm_3, link_left_arm_4, link_left_arm_5, link_left_arm_6, link_right_arm_0, link_right_arm_1, link_right_arm_2, link_right_arm_3, link_right_arm_4, link_right_arm_5, link_right_arm_6, link_torso_0, link_torso_1, link_torso_2, link_torso_3, link_torso_4, link_torso_5, wheel_l, wheel_r.
-  - Narrowed 3 joint ranges to what the robot's core allows: torso_2 [-140.0, 80.0] deg, head_0 [-90.0, 90.0] deg, head_1 [-90.0, 90.0] deg.
+  - Narrowed 1 joint ranges to what the robot's core allows: torso_2 [-140.0, 80.0] deg.
+  - Widened 9 joint ranges the vendor file had narrower than the robot allows: torso_5 [-170.0, 170.0] deg, head_0 [-170.0, 170.0] deg, head_1 [-120.0, 120.0] deg, left_arm_1 [-1.0, 180.0] deg, left_arm_3 [-150.0, 1.0] deg, left_arm_6 [-170.0, 170.0] deg, right_arm_1 [-180.0, 1.0] deg, right_arm_3 [-150.0, 1.0] deg, right_arm_6 [-170.0, 170.0] deg.
+  - Set 4 joint speed limits to the reference URDF's: left_arm_6 120.0 deg/s, left_wheel 900.0 deg/s, right_arm_6 120.0 deg/s, right_wheel 900.0 deg/s.
   - Removed 1 `/Render` prim and 58 unreferenced `Flattened_Prototype_*` prims.
   - Replaced the layer documentation and custom layer data with provenance metadata.
 
 ## `rby1_m.usd` (Model M v1.2)
 
 - Source: `assets/model_v_1_2_m.usd`, sha256 `ab0890c4b0bbe0086c331fe1f8da79c9f3c31dea54b7f0c2c95c756bd65b2b85`
-- Output sha256: `f6c5e54a0dafa4f72fb2c0758ba02fe2946877edcba99ba6856a5e103f36e829`
+- Output sha256: `f55b2b7bec29a4a8c588e4a995dda7c6aa2b9f05896ffd5c92aa7521049b690c`
 - Patches:
   - Set `physics:axis = X` on 2 joints: left_arm_0, right_arm_0.
   - Moved the articulation root to `/RBY1_M_v1_2/base`.
@@ -40,6 +42,7 @@ change the script and rebuild instead.
   - Baked non-uniform scale into the height of 2 capsule/cylinder colliders.
   - Took mass, center of mass and inertia of 24 bodies from the reference URDF (total mass +10.217 kg): base, link_head_0, link_head_1, link_head_2, link_left_arm_0, link_left_arm_1, link_left_arm_2, link_left_arm_3, link_left_arm_4, link_left_arm_5, link_left_arm_6, link_right_arm_0, link_right_arm_1, link_right_arm_2, link_right_arm_3, link_right_arm_4, link_right_arm_5, link_right_arm_6, link_torso_0, link_torso_1, link_torso_2, link_torso_3, link_torso_4, link_torso_5.
   - Narrowed 1 joint ranges to what the robot's core allows: torso_2 [-140.0, 80.0] deg.
+  - Widened 5 joint ranges the vendor file had narrower than the robot allows: torso_5 [-170.0, 170.0] deg, head_0 [-170.0, 170.0] deg, head_1 [-120.0, 120.0] deg, left_arm_6 [-170.0, 170.0] deg, right_arm_6 [-170.0, 170.0] deg.
   - Removed 1 `/Render` prim and 210 unreferenced `Flattened_Prototype_*` prims.
   - Replaced the layer documentation and custom layer data with provenance metadata.
 
