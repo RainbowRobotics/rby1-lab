@@ -174,7 +174,7 @@ metadata rewritten; every array of all four goldens unchanged; G1, G2 and G3_key
 * What the default does with the crisp_v6 arguments (G1 and G2 arguments without the legacy switch, scratch runs,
   exit code 0, ~11 s each): with 0.05 rad alone right_arm_1 left the 95 % range by up to 0.0290 rad (1.73-1.91 s,
   6.49-6.56 s, 6.64-7.13 s; 0.77 s in all), left_arm_1 by 0.0194 (6.68-7.13 s, 0.46 s) and right_arm_3 by 0.0159
-  (5.85-6.17 s, 0.33 s), the numbers REVIEW.md:551 measured on the shipped crisp_v6. With the default no joint is
+  (5.85-6.17 s, 0.33 s), the numbers the 2026-11-29 review got on the shipped crisp_v6. With the default no joint is
   outside it (float64 output; the float32 file rounds by up to 1.1e-7 rad); right_arm_1 and left_arm_1 ride its edge
   for 0.55 s and 0.38 s. Base pose bit for bit equal. Largest joint changes (G1; G2 the same to 1e-4): right_arm_2
   0.114 rad (6.94 s, it makes up for the cut right_arm_1), left_arm_2 0.051, right_arm_1 0.029, right_arm_3 0.029,

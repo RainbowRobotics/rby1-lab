@@ -155,6 +155,8 @@ markers = [
 
 [tool.codespell]
 skip = "*.usd,*.usda,*.usdc,*.json,*.onnx,*.pt,*.mp4,*.data,uv.lock,logs"
+# statics: the static-torque arrays of the dance tools; lod: the level-of-detail argument of the GEM-X body model
+ignore-words-list = "statics,lod"
 
 [[tool.uv.index]]
 url = "https://pypi.nvidia.com"
@@ -169,4 +171,3 @@ explicit = true
 name = "pytorch-cu130"
 url = "https://download.pytorch.org/whl/cu130"
 explicit = true
-

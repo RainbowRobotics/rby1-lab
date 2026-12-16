@@ -411,8 +411,8 @@ def test_runtime_analysis_uses_the_drive_current_limits():
     strict=True,
     raises=AssertionError,
     reason=(
-        "REVIEW.md:268: the default training motion test_groove_stance.npz has torso_2 at 23.6 rad/s^2 against the"
-        " commanded 20; regenerating it changes the training default (owner decision), then remove this marker"
+        "review of 2026-11-29: the default training motion test_groove_stance.npz has torso_2 at 23.6 rad/s^2 against"
+        " the commanded 20; regenerating it changes the training default (owner decision), then remove this marker"
     ),
 )
 def test_default_training_motion_keeps_to_the_commanded_acceleration():

@@ -20,8 +20,11 @@ repos:
       - id: check-merge-conflict
       - id: check-toml
       - id: check-yaml
+      # the URDF copies must stay byte for byte the files of rby1-sdk (build_rby1_usd.py --check compares their hash)
       - id: end-of-file-fixer
+        exclude: ^src/rby1_lab/assets/data/robots/rby1/urdf/.*\.urdf$
       - id: trailing-whitespace
+        exclude: ^src/rby1_lab/assets/data/robots/rby1/urdf/.*\.urdf$
   - repo: https://github.com/codespell-project/codespell
     rev: v2.4.1
     hooks:
