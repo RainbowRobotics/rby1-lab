@@ -617,6 +617,9 @@ cd deploy && RBY1_REACH_BUNDLE_MODE=impedance uv run pytest    # 임피던스 Re
 검사 대상 Reach 번들은 `bundles/`에서 계약의 `created`가 가장 늦은 것입니다(`RBY1_REACH_BUNDLE`로 지정 가능). 임피던스 모드에서는
 위치 제어기 전용 테스트 7개가 건너뛰어집니다.
 
+GitHub Actions(`.github/workflows/ci.yml`)가 푸시마다 pre-commit 검사와 위 런타임 테스트 두 가지를 Python 3.10과 3.12에서
+실행합니다. Isaac Lab이 필요한 랩 테스트는 거기서 돌지 않으므로 개발 PC에서 실행합니다.
+
 ## 미결 사항
 
 코드와 학습된 정책이 서로 묶여 있어 이번 정리에서 값을 바꾸지 않은 것들입니다. 각 항목은 소유자 결정이 필요합니다.
