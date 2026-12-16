@@ -22,9 +22,10 @@ Patches applied (see :func:`build_model`):
 6. The mass, center of mass and inertia of every body that the reference URDF describes are
    taken from the URDF (:func:`apply_urdf_inertials`); the vendor files carry an older set.
 7. Joint ranges are set to what the robot allows, the reference URDF range within the core's
-   (:func:`apply_core_joint_limits`); Model A keeps the narrower vendor ranges of left_arm_1, right_arm_1,
-   left_arm_3 and right_arm_3 (``keep_vendor_limits``). The core's narrower ranges are also written to
+   (:func:`apply_core_joint_limits`). The core's narrower ranges are also written to
    ``urdf/core_joint_limits.json`` for the tools that load the URDF.
+8. Joint speed limits are set to the reference URDF's (:func:`apply_urdf_velocity_limits`); the vendor Model A file
+   has 360 deg/s on left_arm_6 and right_arm_6 and 1000 deg/s on the wheels.
 
 The vendor RB gripper files are cleaned the same way (see :func:`build_gripper`) and composed
 with each robot into ``rby1_<model>_gripper.usd`` (see :func:`compose_robot_with_grippers`).
@@ -95,10 +96,11 @@ URDF_REPO = "RainbowRobotics/rby1-sdk"
 URDF_COMMIT = "1ac54c70b6f87668281770295dccab9ad3063614"
 """Pinned rby1-sdk commit the reference URDF files are copied from (dev, measured link masses, 2026-11-27)."""
 
-CORE_URDF_COMMIT = "300a585c297d1bdf8554312c3a1659610a9823f5"
-"""rby1-sdk commit the robot's core is built with (v0.10.1). Its URDF ranges are what the robot enforces; where
-they are narrower than the reference URDF's, the assets and tools use them until the core moves to a newer
-rby1-sdk (the reference URDF widens torso_5, arm_6 and the head without a matching core release)."""
+CORE_URDF_COMMIT = "dc2b2c35cfc41f9dc0a2793540e94ec25566e8a1"
+"""rby1-sdk commit the robot's core is built with (v0.10.2, pinned by core v0.12.0). Its URDF ranges are what the
+robot enforces; where they are narrower than the reference URDF's, the assets and tools use them. At this commit the
+two URDFs are the same file, so nothing is narrowed; a robot on a core before v0.12.0 still enforces the narrower
+torso_5, arm_6 and head ranges of rby1-sdk 300a585."""
 
 CORE_LIMITS_FILE = "urdf/core_joint_limits.json"
 """Joint ranges of the robot's core that are narrower than the reference URDF copies, relative to the output
@@ -158,11 +160,9 @@ MODELS = {
         urdf_source="models/rby1a/urdf/model_v1.2.urdf",
         urdf_sha256="de986c29f5614b5ace6cf8da4463afa5de793d588ec206e2cb728c960e46722c",
         urdf_output="urdf/rby1_a_v1.2.urdf",
-        core_urdf_sha256="3e0df2e108a26b2c9170bd2f55f577fe8de5d744814b3a492b57a88fc86ba967",
+        core_urdf_sha256="de986c29f5614b5ace6cf8da4463afa5de793d588ec206e2cb728c960e46722c",
         wheel_links=("wheel_r", "wheel_l"),
         wheel_joints=(r"(left|right)_wheel",),
-        # the vendor file stops them at 0 deg where the URDF allows 1 deg more
-        keep_vendor_limits=("left_arm_1", "right_arm_1", "left_arm_3", "right_arm_3"),
     ),
     "m": ModelSpec(
         key="m",
@@ -172,7 +172,7 @@ MODELS = {
         urdf_source="models/rby1m/urdf/model_v1.2.urdf",
         urdf_sha256="96323144f5bf93681249a959227531d199719c5b021cbacdac666dd6405ac848",
         urdf_output="urdf/rby1_m_v1.2.urdf",
-        core_urdf_sha256="2948b03f9e521532f567c77841a0c82f5fa473dc8f5878693db011becbf962d7",
+        core_urdf_sha256="96323144f5bf93681249a959227531d199719c5b021cbacdac666dd6405ac848",
         wheels=("wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"),
         wheel_links=("wheel_fl_link", "wheel_fr_link", "wheel_rl_link", "wheel_rr_link"),
         wheel_joints=(r"wheel_[fr][lr]", r"wheel_[fr][lr]_roller_[0-9]+_joint"),
@@ -660,6 +660,38 @@ def apply_core_joint_limits(
     return narrowed, widened
 
 
+def apply_urdf_velocity_limits(stage: Usd.Stage, urdf: ElementTree.Element) -> list[str]:
+    """Set ``physxJoint:maxJointVelocity`` of the revolute joints to the reference URDF's speed limit.
+
+    Isaac Lab actuator configs override the attribute; it is set so that the asset alone, opened without them, has
+    the robot's limits. Joints the URDF gives no speed for and values within 0.1 % are left as authored.
+
+    Args:
+        stage: Stage to edit.
+        urdf: Parsed reference URDF.
+
+    Returns:
+        ``"<joint> <speed> deg/s"`` for each joint that was changed.
+    """
+    speeds = {
+        joint.get("name"): math.degrees(float(joint.find("limit").get("velocity")))
+        for joint in urdf.findall("joint")
+        if joint.get("type") in ("revolute", "continuous")
+        and joint.find("limit") is not None
+        and joint.find("limit").get("velocity")
+    }
+    changed = []
+    for prim in stage.Traverse():
+        attribute = prim.GetAttribute("physxJoint:maxJointVelocity")
+        speed = speeds.get(prim.GetName())
+        if speed is None or not prim.IsA(UsdPhysics.RevoluteJoint) or not attribute.HasAuthoredValue():
+            continue
+        if not math.isclose(attribute.Get(), speed, rel_tol=1e-3):
+            attribute.Set(speed)
+            changed.append(f"{prim.GetName()} {speed:.1f} deg/s")
+    return sorted(changed)
+
+
 def write_core_joint_limits(limits: dict[str, dict[str, tuple[float, float]]], output_dir: Path) -> Path:
     """Write the core's narrower ranges of each reference URDF copy (keyed by its file name) as JSON."""
     output = output_dir / CORE_LIMITS_FILE
@@ -1082,6 +1114,11 @@ def build_model(
             f"Widened {len(widened)} joint ranges the vendor file had narrower than the robot allows:"
             f" {', '.join(widened)}."
         )
+
+    speeds = apply_urdf_velocity_limits(stage, urdf_root)
+    # only when it happens, as above
+    if speeds:
+        report.patches.append(f"Set {len(speeds)} joint speed limits to the reference URDF's: {', '.join(speeds)}.")
 
     removed = prune_leftovers(stage)
     report.patches.append(

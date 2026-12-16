@@ -206,7 +206,7 @@ uv run --extra isaacsim python tools/assets/build_rby1_usd.py --check   # 쓰지
 | Model M 휠 충돌 그룹 | `PhysicsCollisionGroup` 4개 (환경 복제 불가) | 같은 휠의 롤러 쌍에 `FilteredPairsAPI` 적용 |
 | 잔여물 | `/Render`, 미참조 프로토타입, 절대경로 메타데이터 | 제거 |
 | 링크 질량·무게중심·관성 | 이전 값 (기준 URDF 대비 Model M 10.2 kg 가벼움, Model A 2.5 kg 무거움) | 기준 URDF 값으로 기록. Model M 휠은 USD의 허브·롤러 분할 유지 |
-| 관절 범위 | 일부가 로봇 코어보다 넓음 (`torso_2` −150..90°, Model A 머리) | 로봇이 허용하는 범위로 설정: 기준 URDF의 범위, 코어(rby1-sdk 300a585)가 더 좁은 관절은 코어의 범위. 벤더 파일이 더 넓으면 좁히고 더 좁으면 넓힘. Model A의 `left_arm_1`, `right_arm_1`, `left_arm_3`, `right_arm_3`은 더 좁은 벤더 범위 유지. 기준 URDF보다 좁은 코어 범위는 `urdf/core_joint_limits.json`에 기록 |
+| 관절 범위 | 일부가 로봇 코어보다 넓음 (`torso_2` −150..90°, Model A 머리) | 로봇이 허용하는 범위로 설정: 기준 URDF의 범위, 코어가 더 좁은 관절은 코어의 범위. 벤더 파일이 더 넓으면 좁히고 더 좁으면 넓힘. 코어(`v0.12.0`, rby1-sdk `v0.10.2`)가 기준 URDF와 같은 범위를 쓰므로 지금은 좁혀지는 관절이 없음(`urdf/core_joint_limits.json`이 비어 있음). `v0.12.0` 이전 코어의 로봇은 `torso_5` ±135°, `left_arm_6`·`right_arm_6` ±155°, `head_0`·`head_1` ±90°까지만 허용 |
 
 ### 그리퍼
 
@@ -626,7 +626,7 @@ cd deploy && RBY1_REACH_BUNDLE_MODE=impedance uv run pytest    # 임피던스 Re
 | Reach·기어 조립의 구동기 값(effort, armature, 임피던스) | 측정 질량 URDF(2026-11-27) 전의 질량과 이전 arm_6 토크 상수 단위로 정한 값 | 지금 번들과 체크포인트가 이 값으로 학습됨. 바꾸면 재학습·재평가 | [docs/urdf_update_plan.md](docs/urdf_update_plan.md), [docs/dance_pipeline.md](docs/dance_pipeline.md) '남은 소유자 결정' 3 |
 | 로봇 설정의 팔 토크 한계 (arm_0–2 136.5, arm_3 78, arm_6 44 N·m) | 스텝 응답에서 잰 드라이버 포화값. 감속기 순간 정격(110/54/31 N·m)보다 높음 | 시뮬레이션이 실기 감속기가 허용하는 것보다 큰 토크를 냄 | `src/rby1_lab/assets/robots/rby1.py` 설명문, '남은 소유자 결정' 2 |
 | 로봇 설정의 몸통·손목·머리 토크 한계 (torso_0–2 841, torso_3–5 369, arm_4–5 70, 머리 70 N·m) | 벤더 USD 값 유지. rby1-sdk `v0.10.2` URDF의 effort(647 / 232.3 / 31 / 31 N·m, 감속기 순간 정격과 펌웨어 전류 한계 토크 중 작은 값)보다 높음. 댄스 설정(`DANCE_EFFORT_LIMIT`)은 펌웨어 전류 한계 기준이라 arm_0–2 133, arm_3 79 N·m로 URDF의 110 / 54보다 높음 | 시뮬레이션의 토크 클립이 URDF effort와 다름. 어느 값을 따를지(URDF effort 또는 펌웨어 전류 한계 토크) 결정 필요. 바꾸면 재학습·재평가 | `src/rby1_lab/assets/robots/rby1.py`, `src/rby1_lab/assets/rby1_drive_data.py` |
-| 관절 범위의 기준 코어 | USD와 도구가 예전 코어(rby1-sdk `300a585`)에 맞춰 `torso_5` ±135°, `left_arm_6`·`right_arm_6` ±155°, `head_0`·`head_1` ±90°로 좁혀져 있음. 코어 `v0.12.0`(rby1-sdk `v0.10.2`)은 ±170°, ±170°, ±170°·±120° | 새 코어의 로봇이 허용하는 범위를 시뮬레이션과 리타게팅이 쓰지 못함 | 브랜치 `feature/urdf-v0.10.2-ranges`(USD·골든 갱신, main 병합 전), `tools/assets/build_rby1_usd.py`의 `CORE_URDF_COMMIT` |
+| 로봇의 코어 버전 | USD와 도구가 코어 `v0.12.0`(rby1-sdk `v0.10.2`)의 범위를 씀: `torso_5`·`left_arm_6`·`right_arm_6`·`head_0` ±170°, `head_1` ±120°. 각 로봇의 코어 버전은 확인하지 않았음 | `v0.12.0` 이전 코어의 로봇은 `torso_5` ±135°, `left_arm_6`·`right_arm_6` ±155°, `head_0`·`head_1` ±90°를 넘는 목표를 거부함. 넓어진 범위를 쓰는 새 모션은 대상 로봇의 코어 버전 확인 필요 | `tools/assets/build_rby1_usd.py`의 `CORE_URDF_COMMIT`, [docs/dance_pipeline.md](docs/dance_pipeline.md) '남은 한계' 8 |
 | `link_left_arm_5`·`link_right_arm_5` 충돌 캡슐 | USD의 캡슐 길이 66 mm(벤더 USD의 축 방향 0.3배 스케일을 높이에 반영한 값). URDF는 221 mm | PhysX 접촉에서 손목 링크가 로봇 제어기의 충돌 모델보다 짧음. 댄스 자체 충돌과 포즈 뱅크는 URDF 캡슐을 쓰므로 해당 없음 | '로봇 에셋' 표의 '손목 충돌 캡슐', `tools/assets/build_rby1_usd.py` |
 | 도달 가능 포즈 뱅크 `reach_bank_m_right.npz` | 이전 URDF 사본으로 생성(`urdf_sha256`이 지금 URDF와 다름) | 관절 범위가 바뀐 곳에서 뱅크와 지금 모델이 어긋날 수 있음. 다시 만들면 재학습 | `tools/workspace/build_reach_bank.py` |
 | 기어 조립의 파지 기준 | `relative_anchor="measured"` 사용 중, 결정 미완 | 삽입 성공률과 실기 이식 | [docs/gear_assembly_implementation.md](docs/gear_assembly_implementation.md) |

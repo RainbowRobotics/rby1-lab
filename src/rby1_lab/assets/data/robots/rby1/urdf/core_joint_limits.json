@@ -1,51 +1,9 @@
 {
  "description": "Joint ranges [rad] the robot's core enforces where they are narrower than the reference URDF next to this file. Use them with the URDF until the core moves to the reference URDF's rby1-sdk commit.",
- "core_urdf": "https://github.com/RainbowRobotics/rby1-sdk/tree/300a585c297d1bdf8554312c3a1659610a9823f5",
+ "core_urdf": "https://github.com/RainbowRobotics/rby1-sdk/tree/dc2b2c35cfc41f9dc0a2793540e94ec25566e8a1",
  "reference_urdf": "https://github.com/RainbowRobotics/rby1-sdk/tree/1ac54c70b6f87668281770295dccab9ad3063614",
  "limits": {
-  "rby1_a_v1.2.urdf": {
-   "head_0": [
-    -1.57,
-    1.57
-   ],
-   "head_1": [
-    -1.57,
-    1.57
-   ],
-   "left_arm_6": [
-    -2.70526034,
-    2.70526034
-   ],
-   "right_arm_6": [
-    -2.70526034,
-    2.70526034
-   ],
-   "torso_5": [
-    -2.35619449,
-    2.35619449
-   ]
-  },
-  "rby1_m_v1.2.urdf": {
-   "head_0": [
-    -1.57,
-    1.57
-   ],
-   "head_1": [
-    -1.57,
-    1.57
-   ],
-   "left_arm_6": [
-    -2.70526034,
-    2.70526034
-   ],
-   "right_arm_6": [
-    -2.70526034,
-    2.70526034
-   ],
-   "torso_5": [
-    -2.35619449,
-    2.35619449
-   ]
-  }
+  "rby1_a_v1.2.urdf": {},
+  "rby1_m_v1.2.urdf": {}
  }
 }

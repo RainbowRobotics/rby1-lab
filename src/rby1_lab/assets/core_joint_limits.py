@@ -39,7 +39,9 @@ def core_joint_limits(urdf: str | Path) -> dict[str, tuple[float, float]]:
     A URDF that :data:`CORE_LIMITS_FILE` does not list warns once (:func:`core_limits_listed`). The dict is cached
     per URDF file and shared by every caller: copy it before a change.
     """
-    return _listed_core_joint_limits(Path(urdf).resolve()) or {}
+    listed = _listed_core_joint_limits(Path(urdf).resolve())
+    # the cached dict itself also when it is empty: callers compare by identity
+    return {} if listed is None else listed
 
 
 def core_limits_listed(urdf: str | Path) -> bool:

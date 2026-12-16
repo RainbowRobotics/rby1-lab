@@ -301,19 +301,20 @@ def test_hand_direction_from_the_forearm_joint_frame_survives_a_straight_arm(tmp
 
 
 @pytest.mark.unit
-def test_models_keep_to_the_ranges_the_robot_core_enforces():
+def test_models_keep_to_the_ranges_the_robot_core_enforces(older_core_urdf_dir):
     from xml.etree import ElementTree
 
     from motion_io import DEFAULT_URDF, core_joint_limits, load_model
 
-    core = core_joint_limits()
+    older_core_urdf = older_core_urdf_dir / DEFAULT_URDF.name
+    core = core_joint_limits(older_core_urdf)
     urdf = {
         joint.get("name"): (float(joint.find("limit").get("lower")), float(joint.find("limit").get("upper")))
         for joint in ElementTree.parse(DEFAULT_URDF).getroot().findall("joint")
         if joint.get("type") == "revolute"
     }
-    model = load_model()
-    assert core, "the reference URDF is wider than the core somewhere"
+    model = load_model(older_core_urdf)
+    assert core, "the reference URDF is wider than the older core somewhere"
     for name, (lower, upper) in core.items():
         assert urdf[name][0] < lower and upper < urdf[name][1], name
         index = model.joints[model.getJointId(name)].idx_q

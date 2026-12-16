@@ -285,3 +285,13 @@ it replaced. G1 and G4: arrays moved by the torque limit's base-acceleration ind
     verdict keeps failed torque_ratings and warning torque_margin (no runtime_range with the default range margin).
   Offline numerics only (no Isaac Sim, no robot). The look, the arm_3 current and the gripper-to-chest distance under
   the robot's arm_3 lag are unverified until training and a robot run.
+
+2026-12-15, joint ranges of core v0.12.0: G1-G4 rewritten, metadata only; G3_keypoints.npz unchanged.
+* Reason: urdf/core_joint_limits.json now follows the core built with rby1-sdk v0.10.2 (core v0.12.0), which has the
+  reference URDF's ranges, so motion_io no longer narrows torso_5 (+-135 -> +-170 deg), left_arm_6 and right_arm_6
+  (+-155 -> +-170 deg), head_0 (+-90 -> +-170 deg) and head_1 (+-90 -> +-120 deg).
+* What moved: metadata feasibility.min_limit_margin_rad of those five joints in each golden (e.g. G1 torso_5
+  1.3275 -> 1.9384 rad). Every array is bit for bit the one before ('check' before the rewrite listed these 20
+  entries and nothing else).
+* Written with: PYTHONDONTWRITEBYTECODE=1 .venv/bin/python tests/golden_retarget.py write; 'check' exit 0 after it.
+  Offline numerics only (no Isaac Sim, no robot).
