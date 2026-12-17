@@ -1,0 +1,76 @@
+# Copyright (c) 2026, kemjensak.
+# All rights reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+# What a GitHub-hosted runner can check: lint, and the robot-side runtime in deploy/, which needs only NumPy and
+# rby1-sdk. The lab tests need Isaac Lab next to the checkout and run on a development PC (README, '테스트').
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+# a newer push to the same branch makes the run of the older one pointless
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: pre-commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # the hooks read sources and LFS pointers only: no LFS download
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+      - run: uvx pre-commit run --all-files --show-diff-on-failure
+
+  runtime:
+    name: runtime tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.10 is the oldest Python the robot's user PC may have (deploy/RUNBOOK.md), 3.12 the one of the lab
+        python: ["3.10", "3.12"]
+    defaults:
+      run:
+        working-directory: deploy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The tests compare against the exported bundles and motions, which are LFS files; without them they are
+      # skipped, not failed. The objects are cached so that a run does not download them again (LFS bandwidth quota).
+      - name: List the LFS objects of this commit
+        working-directory: .
+        run: git lfs ls-files --long | cut -d ' ' -f 1 | sort > .lfs-objects
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .git/lfs
+          key: lfs-${{ hashFiles('.lfs-objects') }}
+          restore-keys: lfs-
+      - name: Check out the LFS files
+        working-directory: .
+        run: git lfs pull
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+          working-directory: deploy
+      - run: uv sync --locked
+      - name: Position-control Reach bundle and dance
+        run: uv run pytest
+      - name: Impedance Reach bundle
+        env:
+          RBY1_REACH_BUNDLE_MODE: impedance
+        run: uv run pytest
