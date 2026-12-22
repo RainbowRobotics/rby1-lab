@@ -80,12 +80,11 @@
 | 종료 | 스트림 취소 전에 위치 명령 1회로 팔을 그 자리에 고정 |
 
 현재 임피던스 번들: `bundles/impedance_finetune_wrist_limits_model_1298`(release 정책을 임피던스 환경에서 300 iteration 미세조정, 2026-10-15;
-시뮬 위치 0.61 cm, 자세 2.32°). 벤더 코어 경유로 hold·replay ×1.0·20목표 시퀀스를 마쳤습니다(평가서 7g/7h).
+시뮬 위치 0.61 cm, 자세 2.32°). 벤더 코어 경유로 hold·replay ×1.0·20목표 시퀀스를 마쳤습니다.
 저장소에 있는 임피던스 번들은 이것 하나입니다.
 
 - **release 정책**: 이전 번들 `2026-10-13_12-43-57_release_model_999`, `2026-10-13_12-43-57_release_torso_frame_model_999`의 정책입니다
   (커밋 `2766e52`에 있음).
-- **평가서**: `~/rb5090/rby1_sysid/robot/runs/sysid/EVALUATION_2026-10-14.md`입니다(내부 기록, 저장소에 없음).
 - **검증 범위**: 시뮬레이션 검증입니다. "벤더 코어 경유"는 벤더 시뮬레이터의 코어에 이 런타임을 붙인 리허설입니다. 실기에서 이 번들을
   실행한 기록은 저장소에서 확인하지 못했습니다.
 - **명령하는 점**: 이 번들은 손목 `link_right_arm_6` 원점을 명령합니다(계약 버전 3). `targets/`의 시퀀스 파일은 핑거 끝 기준이라
@@ -102,7 +101,7 @@
 >   `torque_right_arm_6`을 먼저 확인하고 배율을 올립니다. 읽기 전용 출력의 `robot software`로 코어 커밋을 알 수 있는지는 확인하지 못했습니다.
 >   로봇 관리자에게 코어 버전을 확인합니다.
 > - `left_arm_6`도 코어의 토크 상수는 같습니다. 이 번들은 오른팔만 임피던스로 명령합니다.
-> - 런타임이 받는 상한(`ARM_TORQUE_LIMITS`)의 arm_6 값 44와 시뮬레이션의 `right_arm_6` 식별값(위 표의 마찰 4 N·m 포함)은 예전 단위입니다
+> - 런타임이 받는 상한(`ARM_TORQUE_LIMITS`)의 arm_6 값 44와 시뮬레이션의 `right_arm_6` 값(위 표의 마찰 4 N·m 포함)은 예전 단위입니다
 >   (실제는 ×0.4946).
 >
 > 근거: `tools/workspace/gravity_caps.py` 상단 docstring, `deploy/rby1_reach_runtime/contract.py`의 `ARM_TORQUE_LIMITS`,
@@ -124,10 +123,9 @@ uv run python tools/analyze_run.py --bundle $B --run runs/<기록>   # 매 실�
   중력 처짐 방향인지(`tools/analyze_run.py`의 `final error`).
 - 3.3 궤적 재생: `--replay-scale 0.25`부터. `analyze_run.py`의 "generated reference against the controller model" rms 0.002 rad 이하
   (최적 지연 0~12 ms), 추종 오차 p99.9가 시뮬의 2배 이하. **right_arm_6** 속도·토크(`torque_right_arm_6`)가 10 Hz로 커지면
-  속도 감시(1 rad/s)가 멈추기 전이라도 다음 배율로 가지 않습니다(벤더 시뮬은 손목 토크 지연 14~16 ms에서 이 발진을 냄; 실기 right_arm_6 임피던스
-  스텝은 안정했음). 벤더 시뮬 기록을 분석할 때는 시뮬 로그의 `rtf`를 `--time-scale`로 줍니다.
+  속도 감시(1 rad/s)가 멈추기 전이라도 다음 배율로 가지 않습니다(벤더 시뮬은 손목 토크 지연 14~16 ms에서 이 발진을 냄). 벤더 시뮬 기록을 분석할 때는 시뮬 로그의 `rtf`를 `--time-scale`로 줍니다.
 - 3.4 정책 적용: 목표별 오차가 시뮬 p95 + 0.3 cm / + 1.5° 이하, `impedance_tracking`·`torque_saturation` 정지 없음.
-- 로봇 소프트웨어가 바뀌면(읽기 전용 출력의 robot software) 실현 강성 비율이 달라질 수 있습니다. rby1_sysid(식별 도구, 이 저장소에 없음)로 arm_1·arm_3 임피던스
+- 로봇 소프트웨어가 바뀌면(읽기 전용 출력의 robot software) 실효 강성 비율이 달라질 수 있습니다. 식별 도구(이 저장소에 없음)로 arm_1·arm_3 임피던스
   스텝(약 2분)을 다시 재서 학습값과 10% 이내인지 확인합니다.
 
 ### 안전 장치

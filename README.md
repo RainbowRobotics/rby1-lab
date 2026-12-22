@@ -234,9 +234,9 @@ URDF와 대조합니다. 이 결합 USD의 그리퍼에는 충돌체가 없고(U
 **알아둘 점**
 
 - rby1-sim-isaac에는 라이선스 파일이 없습니다. 이 저장소를 외부에 공개하기 전에 USD 재배포 가능 여부를 확인하세요.
-- 관절 토크·속도 한계는 USD가 아니라 `rby1.py`에 있습니다(근거는 파일 상단 docstring). 팔의 토크 한계는 로봇의 스텝 응답에서
-  잰 드라이버 포화값(arm_0–2, arm_3, arm_6)이고, 포화가 드러나지 않은 관절은 벤더 Model M USD의 값입니다. 기준 URDF의 effort는
-  감속기 순간 정격이라 시뮬레이션 한계로 쓰지 않습니다. 속도 한계는 기준 URDF의 값과 같습니다(머리는 반올림 차이).
+- 관절 토크·속도 한계는 USD가 아니라 `rby1.py`에 있습니다(근거는 파일 상단 docstring). 토크 한계는 공개된 RB-Y1
+  시뮬레이터(rby1-sim-isaac 4bb8828)의 v1.2 USD 드라이브 한계와 같고, arm_6만 코어의 옛 토크 상수 단위로 적혀 있습니다.
+  기준 URDF의 effort는 감속기 순간 정격이라 시뮬레이션 한계로 쓰지 않습니다. 속도 한계는 기준 URDF의 값과 같습니다(머리는 반올림 차이).
   댄스 설정은 구동기 전류 한계에서 제어기의 중력 보상 몫을 뺀 토크 한계를 따로 씁니다(`src/rby1_lab/assets/rby1_drive_data.py`,
   [docs/dance_pipeline.md](docs/dance_pipeline.md)의 "토크 한계 두 가지").
 - 링크 `link_torso_3`, 머리 3개, `link_*_arm_6`에는 충돌체가 없고, 자체 충돌은 꺼져 있습니다.
@@ -254,11 +254,10 @@ USD에는 자리표시 드라이브 게인만 있고 모터 모델이 없어서,
 - **감쇠**: 벤더 값은 감쇠비가 0.1~0.5라서 위치 스텝에 25~70% 오버슈트합니다. 준비 자세 기준 임계 감쇠가 되도록 다시 계산했고, 벤더 값은 주석으로 남겼습니다.
 - **자세**: 기본은 준비 자세(손이 골반 앞)이고, `RBY1_ARM_WORK_JOINT_POS`는 손이 가슴 앞에 오는 작업 자세입니다.
 
-> 위 항목은 벤더 값에서 시작한 처음 설정입니다. 그 뒤 `rby1.py`의 팔 값은 Model A 실기 식별(2026-10-13/15)로 바뀌었습니다.
-> `HIGH_PD` 강성은 로봇에서 식별한 위치 서보 게인(arm_0–5는 벤더 값의 약 2배), 기본 강성은 로봇이 위 명령 강성에 대해 실제로
-> 내는 강성입니다. 팔의 회전자 관성과 마찰은 식별값(쿨롱 마찰은 식별값과 벤더 값의 평균)이고, 감쇠는 기록한 스텝 응답에
-> 시뮬레이션 재현을 맞춘 값입니다. 근거와 지금 값은 `rby1.py` 상단 docstring에 있고, 댄스가 따로 쓰는 값은
-> `src/rby1_lab/assets/rby1_drive_data.py`에 있습니다.
+> 위 항목은 벤더 값에서 시작한 처음 설정입니다. 지금 `rby1.py`의 토르소·팔 값(`HIGH_PD` 강성, 회전자 관성, 마찰, 토크 한계)은
+> 공개된 rby1-sim-isaac 4bb8828의 값과 같습니다(arm_6은 옛 단위). 기본 강성은 위 명령 강성에 대한 로봇 제어기의 실효 강성이고, 감쇠는
+> Isaac Lab에서 맞춘 값입니다. 이 둘은 시뮬레이터에도 URDF에도 없습니다(`HIGH_PD`의 arm_4–5 감쇠 11.2만 시뮬레이터와 같음).
+> 값의 출처는 `rby1.py` 상단 docstring에 있고, 댄스가 따로 쓰는 값은 `src/rby1_lab/assets/rby1_drive_data.py`에 있습니다.
 
 설정을 바꾼 뒤에는 동적 검증을 다시 돌리세요.
 
@@ -536,13 +535,13 @@ RBY1_REACH_BUNDLE_MODE=impedance uv run pytest   # 임피던스 번들(impedance
 ### 임피던스 제어 경로 (`Rby1Lab-Deploy-Reach-RBY1-M-Impedance`)
 
 실기의 관절 임피던스 제어기(`JointImpedanceControlCommand`)로 배포하기 위한 태스크입니다. 위치 배포 태스크와 관측·보상·명령은 같고,
-제어기 모델만 다릅니다. 근거 자료는 `~/rb5090/rby1_sysid/robot/runs/sysid/EVALUATION_2026-10-14.md`(식별. 내부 기록, 저장소에 없음)입니다.
+제어기 모델만 다릅니다.
 
-- 오른팔: `rby1_impedance_arm_actuators("right")`. 명령 강성 900/500/500/1000에 대해 로봇이 실제로 내는 강성(약 1.2~1.4배: 팔꿈치 1.18~1.26, 어깨 피치 1.36~1.44, 손목 1.20, 롤 1.03)을 쓰고,
-  감쇠·마찰은 실기 임피던스 스텝 14개를 재생해 맞췄습니다(오른팔 오버슈트 1%p 이내, 상승 5~17% 빠름). 토르소·왼팔은 위치 서보.
+- 오른팔: `rby1_impedance_arm_actuators("right")`. 명령 강성 900/500/500/1000에 대한 로봇 제어기의 실효 강성을 쓰고,
+  감쇠·마찰은 임피던스 스텝 응답이 재현되도록 맞췄습니다. 토르소·왼팔은 위치 서보.
 - 참조 생성기: 로봇 제어기의 `TrapezoidalMotionGenerator`를 그대로 옮긴 `mdp/reference_generator.py`(관절 동기화 포함). 100 Hz로 보내는
   명령마다 4~14 ms 지연 뒤 재계획합니다. 위치모드와 달리 저역 필터가 없고, 생성된 속도를 속도 목표로 보내 D가 `D(v_ref - v)`로 작용합니다.
-  다관절 실기 기록과 0.04° RMS로 일치합니다(관절별 근사식은 0.20°).
+  로봇이 보고하는 참조를 잘 따라갑니다(관절별 근사식은 그렇지 않음).
 - 중력: 로봇 중력은 끄고(제어기가 보상), 모델 오차 `-δ·g(q)`(δ ~ U(0, 0.15))와 마찰 대역만큼의 상수 토크(±쿨롱)를 에피소드마다 더합니다.
 - 토크 한계: 70/70/70/40/15/15/20 N·m. 손목은 URDF 값(10/8)이 드라이버 포화가 아니고, 롤은 마찰만 4 N·m라 8에서 포화되어 올렸습니다.
   시뮬 effort는 한계에서 뱅크 최대 중력을 뺀 값입니다. 평가(`evaluate_reach.py`)는 관절별 |참조 − q|와 |토크|/한계 p99.9를 함께 출력합니다.
@@ -551,12 +550,12 @@ RBY1_REACH_BUNDLE_MODE=impedance uv run pytest   # 임피던스 번들(impedance
 - 런타임: 명령하는 팔만 임피던스 명령, 토르소·다른 팔은 위치 명령. 임피던스 모드에서는 상태의 `target_position`이 측정 위치이므로 명령
   피드백의 `set_position`을 참조로 기록·감시합니다(스트림 첫 피드백의 초기화 안 된 참조는 무시). 추종 오차 0.03 rad, 토크 한계 5스텝 포화에서
   멈추고, 멈출 때 위치 명령으로 팔을 고정합니다. 벤더 코어 경유 리허설에서 코어 참조가 학습 생성기와 0.0003 rad 이내로 일치했습니다
-  (평가서 7g; 벤더 시뮬은 `RBY1_SERVO_PROFILE=no_delay`로 돌려야 손목 롤이 발진하지 않음).
+  (벤더 시뮬은 `RBY1_SERVO_PROFILE=no_delay`로 돌려야 손목 롤이 발진하지 않음).
 - 번들: `deploy/bundles/impedance_finetune_wrist_limits_model_1298`(계약 버전 3, 명령 점은 손목 `link_right_arm_6` 원점, 2026-10-15).
   저장소의 유일한 임피던스 번들이고 시뮬레이션 검증만 했습니다. `deploy/targets/`의 핑거 끝 시퀀스와는 쓸 수 없습니다. `right_arm_6` 토크 한계
   20은 코어 `4cea75c` 전후로 뜻이 다릅니다([RUNBOOK](deploy/RUNBOOK.md#임피던스-번들-controlmode--impedance-계약-schema-3)).
 - 기존 위치모드 정책을 이 환경에서 평가해도 위치 0.63 cm, 자세 2.45°로 거의 같습니다(정책이 목표만 보고 관절 목표를 내는 구조라 도착 자세가
-  제어기에 무관). 남은 차이는 과도 응답과 정지 오차(0.1~0.3°)입니다.
+  제어기에 무관). 남은 차이는 과도 응답과 정지 오차입니다.
 
 ```bash
 uv run --extra isaacsim isaaclab train --rl_library rsl_rl --task Rby1Lab-Deploy-Reach-RBY1-M-Impedance
@@ -627,7 +626,7 @@ GitHub Actions(`.github/workflows/ci.yml`)가 푸시마다 pre-commit 검사와 
 | 항목 | 지금 상태 | 영향 | 근거 |
 |---|---|---|---|
 | Reach·기어 조립의 구동기 값(effort, armature, 임피던스) | 측정 질량 URDF(2026-11-27) 전의 질량과 이전 arm_6 토크 상수 단위로 정한 값 | 지금 번들과 체크포인트가 이 값으로 학습됨. 바꾸면 재학습·재평가 | [docs/urdf_update_plan.md](docs/urdf_update_plan.md), [docs/dance_pipeline.md](docs/dance_pipeline.md) '남은 소유자 결정' 3 |
-| 로봇 설정의 팔 토크 한계 (arm_0–2 136.5, arm_3 78, arm_6 44 N·m) | 스텝 응답에서 잰 드라이버 포화값. 감속기 순간 정격(110/54/31 N·m)보다 높음 | 시뮬레이션이 실기 감속기가 허용하는 것보다 큰 토크를 냄 | `src/rby1_lab/assets/robots/rby1.py` 설명문, '남은 소유자 결정' 2 |
+| 로봇 설정의 팔 토크 한계 (arm_0–2 136.5, arm_3 78, arm_6 44 N·m) | 공개된 rby1-sim-isaac 4bb8828의 USD 드라이브 한계와 같음(arm_6은 옛 단위, 실제 21.8 N·m). 감속기 순간 정격(110/54/31 N·m)보다 높음 | 시뮬레이션이 실기 감속기가 허용하는 것보다 큰 토크를 냄 | `src/rby1_lab/assets/robots/rby1.py` 설명문, '남은 소유자 결정' 2 |
 | 로봇 설정의 몸통·손목·머리 토크 한계 (torso_0–2 841, torso_3–5 369, arm_4–5 70, 머리 70 N·m) | 벤더 USD 값 유지. rby1-sdk `v0.10.2` URDF의 effort(647 / 232.3 / 31 / 31 N·m, 감속기 순간 정격과 펌웨어 전류 한계 토크 중 작은 값)보다 높음. 댄스 설정(`DANCE_EFFORT_LIMIT`)은 펌웨어 전류 한계 기준이라 arm_0–2 133, arm_3 79 N·m로 URDF의 110 / 54보다 높음 | 시뮬레이션의 토크 클립이 URDF effort와 다름. 어느 값을 따를지(URDF effort 또는 펌웨어 전류 한계 토크) 결정 필요. 바꾸면 재학습·재평가 | `src/rby1_lab/assets/robots/rby1.py`, `src/rby1_lab/assets/rby1_drive_data.py` |
 | 로봇의 코어 버전 | USD와 도구가 코어 `v0.12.0`(rby1-sdk `v0.10.2`)의 범위를 씀: `torso_5`·`left_arm_6`·`right_arm_6`·`head_0` ±170°, `head_1` ±120°. 각 로봇의 코어 버전은 확인하지 않았음 | `v0.12.0` 이전 코어의 로봇은 `torso_5` ±135°, `left_arm_6`·`right_arm_6` ±155°, `head_0`·`head_1` ±90°를 넘는 목표를 거부함. 넓어진 범위를 쓰는 새 모션은 대상 로봇의 코어 버전 확인 필요 | `tools/assets/build_rby1_usd.py`의 `CORE_URDF_COMMIT`, [docs/dance_pipeline.md](docs/dance_pipeline.md) '남은 한계' 8 |
 | `link_left_arm_5`·`link_right_arm_5` 충돌 캡슐 | USD의 캡슐 길이 66 mm(벤더 USD의 축 방향 0.3배 스케일을 높이에 반영한 값). URDF는 221 mm | PhysX 접촉에서 손목 링크가 로봇 제어기의 충돌 모델보다 짧음. 댄스 자체 충돌과 포즈 뱅크는 URDF 캡슐을 쓰므로 해당 없음 | '로봇 에셋' 표의 '손목 충돌 캡슐', `tools/assets/build_rby1_usd.py` |
@@ -637,7 +636,7 @@ GitHub Actions(`.github/workflows/ci.yml`)가 푸시마다 pre-commit 검사와 
 | 댄스의 다음 기준 모션과 v18 | 시작 도입 구간, ZMP 성형 기본 전환, arm_3 속도 여유, 실측 피크 계수 | 1배속을 기본 속도 정지선에서 완주하려면 필요할 것으로 봄 | [docs/dance_pipeline.md](docs/dance_pipeline.md) '알려진 문제' 9–11, '남은 소유자 결정' 1 |
 | 기본 학습 모션 `test_groove_stance.npz` | torso_2가 명령 가속 한계를 넘음(23.6 > 20 rad/s²) | 학습 시작 때 경고. xfail 테스트 1건 | `tests/test_dance_constants.py` |
 
-문서가 인용하는 `logs/`, `deploy/runs/`, `~/rb5090/...` 경로는 개발 PC의 내부 기록이며 저장소에 없습니다.
+문서가 인용하는 `logs/`, `deploy/runs/`, `~/` 아래 경로는 개발 PC의 내부 기록이며 저장소에 없습니다.
 
 ## 후속 과제
 
