@@ -229,10 +229,9 @@ class RBY1MDeployReachEnvCfg(RBY1MReachEnvCfg):
         self.curriculum.joint_vel.params["num_steps"] = 3000
 
         # domain randomization
-        # ranges follow the identification on the robot (rby1_sysid, 2026-10-15): Coulomb friction scatters
-        # +-10 % between the joints of one robot and about +-30 % between motors of one type (vendor
-        # per-motor data); the servo stiffness was identified within +-5 % on both arms, while the
-        # simulator's damping is a fit to the step overshoot and the real servo has none, so it stays wide
+        # Coulomb friction scatters between the joints and, more, between motors of one type; the servo stiffness is
+        # well known, while the simulator's damping is a fit to the step overshoot and the real servo has almost none,
+        # so its range stays wide
         self.events.randomize_arm_friction = EventTerm(
             func=mdp.randomize_joint_parameters,
             mode="reset",
@@ -270,12 +269,12 @@ class RBY1MDeployReachEnvCfg(RBY1MReachEnvCfg):
 IMPEDANCE_COMMAND_STIFFNESS = (900.0, 900.0, 900.0, 500.0, 500.0, 500.0, 1000.0)
 """Joint stiffness the runtime sends with every impedance command [N*m/rad].
 
-The robot realizes 1.3-1.45x this stiffness (1.06x on the wrist roll), as the published controller
-law does too; the simulated drive uses the realized values (``rby1_impedance_arm_actuators``).
+The controller's effective stiffness is higher; the simulated drive uses the effective values
+(``rby1_impedance_arm_actuators``).
 """
 
 IMPEDANCE_DAMPING_RATIO = 1.0
-"""Damping ratio the runtime sends with every impedance command [-]. The only value identified."""
+"""Damping ratio the runtime sends with every impedance command [-]. The simulated law was fitted at this value only."""
 
 IMPEDANCE_TORQUE_LIMIT = (70.0, 70.0, 70.0, 40.0, 15.0, 15.0, 20.0)
 """Torque limit the runtime sends with every impedance command [N*m].
@@ -283,25 +282,21 @@ IMPEDANCE_TORQUE_LIMIT = (70.0, 70.0, 70.0, 40.0, 15.0, 15.0, 20.0)
 Shoulder and elbow keep the URDF effort limits (70, 40) of the rby1-sdk release the robots are assumed to run
 (300a585, not read from the robots); the measured-mass URDF of this repository (rby1-sdk dev 1ac54c7, since
 2026-11-27) rates these gears at 110 and 54 N*m momentary. The URDF wrist limits (10, 8) are not the
-drives' saturation and are too low for the impedance law. In the old core units of the arm_6 torque constant, which
-report twice the real torque (``rby1.py``), the roll drive delivered at least 44 N*m on steps (21.8 N*m real; its
-4 A current limit gives 33.1 N*m), the roll's Coulomb friction alone is 4 N*m, and a replay of the trained
-trajectory through the vendor controller held the roll at 8 N*m (2026-10-15). 15 and 20 N*m leave room for the motion.
+drives' saturation and are too low for the impedance law: in the old core units of the arm_6 torque constant, which
+report twice the real torque (``rby1.py``), the simulated roll's Coulomb friction alone is 4 N*m, and a replay of the
+trained trajectory through the vendor simulator's controller held the roll at 8 N*m (2026-10-15). 15 and 20 N*m leave
+room for the motion.
 """
 
 IMPEDANCE_COMMAND_DELAY_RANGE = (0.004, 0.014)
-"""Range of the delay between sending a command and the controller acting on it [s].
-
-Identified 9-10 ms from command to torque in impedance mode and 12 ms from command to generated
-reference in position mode (2026-10-15).
-"""
+"""Range of the delay between sending a command and the controller acting on it [s], this project's own estimate."""
 
 IMPEDANCE_BIAS_TORQUE = (3.33, 3.33, 3.33, 2.18, 1.63, 1.63, 4.03)
-"""Bound of the per-episode constant torque on the impedance arm [N*m]: the joints' identified Coulomb
-friction, so the steady-state errors spread over the robot's friction band (0.15-0.3 deg)."""
+"""Bound of the per-episode constant torque on the impedance arm [N*m]: the joints' Coulomb friction (``rby1.py``,
+arm_6 in the old units), so the steady-state errors spread over the friction band."""
 
 GRAVITY_ERROR_SCALE_RANGE = (0.0, 0.15)
-"""Range of the gravity-model error [-]: the robot's static torques are 8-13 % above its model's."""
+"""Range of the gravity-model error [-]: the robot's static torques can be above its model's."""
 
 
 @configclass
@@ -344,8 +339,8 @@ class RBY1MDeployImpedanceReachEnvCfg(RBY1MDeployReachEnvCfg):
             command_torque_limit=IMPEDANCE_TORQUE_LIMIT,
         )
 
-        # the drive gains are the controller's law (stiffness within the 1.27-1.45 scatter of the
-        # realized ratio); friction and damping are the uncertain plant
+        # the drive gains are the controller's law, whose effective stiffness is well known; friction and damping
+        # are the uncertain plant
         self.events.randomize_arm_friction.params["friction_distribution_params"] = (0.6, 1.6)
         self.events.randomize_arm_gains.params["stiffness_distribution_params"] = (0.93, 1.07)
         self.events.randomize_arm_gains.params["damping_distribution_params"] = (0.6, 1.4)

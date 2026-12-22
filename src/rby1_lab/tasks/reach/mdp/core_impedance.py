@@ -51,19 +51,17 @@ INTEGRAL_HOLD_TIME = 0.2
 ARM_TORQUE_DELAY = (0.0045, 0.0045, 0.0045, 0.012, 0.007, 0.007, 0.006)
 """Delay between the core's torque and the drive per arm joint [s].
 
-Fitted with this law at 1/240 s physics against the robot's impedance steps (rby1_sysid replay_isaac --law core):
+Fitted with this law at 1/240 s physics so that the overshoot of an impedance step matches the robot's:
 
-* shoulder 4.5 ms: overshoot of joints 0-2 10.7 / 10.0 / 29 % against the robot's 7.8-10.4 / 10.6-11.0 / 29.9-30.5 % at
-  the stiffness 900 (2026-10-22), and 8.8-12.9 % against 10.3-14.1 % on joint 0 at the 3 Hz stiffness 791 (2026-10-23);
-* elbow 12 ms: 9.7-10.1 % on the robot at the 3 Hz stiffness 196 with the integral term (error_max 0.035), between the
-  10 ms (7.6-8.0 %) and 14 ms (11.0-11.3 %) replays; at the stiffness 500 the 10 ms of the vendor simulator gave 15 %
-  against 12.9-16.9 %. Without the integral the robot's elbow sticks 11.6 mrad short of the target (K e = Coulomb
-  friction), which PhysX joint friction does not reproduce (its static friction acts only at zero velocity);
-* wrist 7 ms: 25-27 % against 19.8-35.6 % at the stiffness 500 (wrist 6 / 8 / 10 ms gave 21 / 31 / 41 %);
-* roll 6 ms (vendor simulator, 3 ticks): 30 % against 24.9-29.8 % at the stiffness 1000.
+* arm_0-2 4.5 ms, at the stiffness 900 and at the 3 Hz stiffness of the gear task;
+* arm_3 12 ms, at the 3 Hz stiffness with the integral term; the 10 ms of the vendor simulator also fits at the
+  stiffness 500. Without the integral the robot's elbow sticks short of the target (K e = Coulomb friction), which
+  PhysX joint friction does not reproduce (its static friction acts only at zero velocity);
+* arm_4-5 7 ms, at the stiffness 500;
+* arm_6 6 ms, the vendor simulator's 3 ticks.
 
 The damping uses the mass matrix with the rotor inertia (PhysX's): with the link inertias alone, as the core's model,
-joint 0 overshoots 30-37 % against the robot's 10-14 % at the 3 Hz stiffness (2026-10-23).
+arm_0 overshoots far more than the robot does.
 """
 
 

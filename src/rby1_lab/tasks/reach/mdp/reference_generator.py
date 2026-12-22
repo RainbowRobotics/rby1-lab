@@ -18,9 +18,8 @@ command arrives, from the position and velocity it generated last:
   found by bisection; the residual difference, and every triangular profile a lower velocity cannot
   lengthen, is removed by stretching that joint's time axis.
 
-Compared with the robot's reported reference over a recorded 7-joint reach run, this model is
-within 0.03 deg RMS, against 0.2 deg for a per-joint time-optimal law (rby1_sysid
-``tools/check_impedance_generator.py``, 2026-10-15). The NumPy port with the same behavior is
+This model follows the reference the robot reports closely; a per-joint time-optimal law, without the
+synchronization, does not. The NumPy port with the same behavior is
 ``deploy/rby1_reach_runtime/reference_model.py:TrapezoidalMotionGenerator``.
 
 The runtime streams a command every ``1 / stream_rate`` seconds; the action terms place those commands on the physics

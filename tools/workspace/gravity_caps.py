@@ -24,11 +24,10 @@ as the robot core's 300a585). Pass that URDF with ``--urdf`` to see the derivati
 copy ``tools/assets/build_rby1_usd.py`` caches under
 ``~/.cache/rby1_lab/vendor/<vendor commit>/core_urdf/<core commit>/models/rby1m/urdf/model_v1.2.urdf``.
 
-Units of right_arm_6: the arm_6 values identified on the robot for Reach and Gear (measured driver output >= 44,
-armature 0.304, friction 4.03/3.14, impedance law ``"6"``) were identified with the core's old arm_6 torque constant
-(0.0837 N*m/A, twice the real 0.0414). Multiply them by 0.4946 for real units (rby1-sysid
-``fix/arm6-torque-constant`` 4aeb0a3, ``docs/reports/ARM6_TORQUE_CONSTANT_2026-11-27.md``). The effort limit 20
-both tasks configure is the commanded impedance torque limit, not an identified value: it is real torque on a core
+Units of right_arm_6: the arm_6 values of Reach and Gear (drive limit 44, armature 0.304, friction 4.03/3.14,
+impedance law ``"6"``) are in the units of the core's old arm_6 torque constant (0.0837 N*m/A, twice the real 0.0414).
+Multiply them by 0.4946 for real units (``rby1_lab/assets/robots/rby1.py``, module docstring). The effort limit 20
+both tasks configure is the commanded impedance torque limit, not one of these: it is real torque on a core
 from 4cea75c on. An older core converts commanded arm_6 torque with the old constant, so there it probably allows
 about 0.4946 x 20 N*m; that is inferred, not measured. The gravity torques here are in real units.
 
@@ -70,7 +69,7 @@ DEFAULT_POSES = ASSET_DIR / "workspace" / "reach_bank_m_right.npz"
 """Pose file of the Reach task: the reach bank the deployment runtime also uses."""
 
 ARM6_REAL_TORQUE_SCALE = 0.0414 / 0.0837
-"""Real arm_6 torque per unit of the core's old arm_6 torque [-] (rby1-sysid fix/arm6-torque-constant)."""
+"""Real arm_6 torque per unit of the core's old arm_6 torque [-] (ratio of the torque constants, module docstring)."""
 
 
 def load_poses(path: Path) -> tuple[str, list[str], np.ndarray, dict[str, float]]:
@@ -175,9 +174,9 @@ def report(task: str, urdf_path: Path | None, poses_path: Path, payload_mass: fl
     notes = [
         "The constants were derived on the URDF masses before 2026-11-27 (rby1-sdk 610870a = core 300a585).",
         "right_arm_6: the configured 20 is the commanded impedance torque limit, real torque on a core from 4cea75c"
-        f" on and about {ARM6_REAL_TORQUE_SCALE:.4f} x 20 on an older core (inferred). The arm_6 values identified"
-        " on the robot (driver output, armature, friction, impedance law '6') are in the old arm_6 torque units;"
-        f" multiply by {ARM6_REAL_TORQUE_SCALE:.4f} for real units (rby1-sysid fix/arm6-torque-constant)."
+        f" on and about {ARM6_REAL_TORQUE_SCALE:.4f} x 20 on an older core (inferred). The other arm_6"
+        " values (drive limit, armature, friction, impedance law '6') are in the old arm_6 torque units;"
+        f" multiply by {ARM6_REAL_TORQUE_SCALE:.4f} for real units (rby1_lab/assets/robots/rby1.py)."
         " Gravity torques are in real units.",
     ]
     if task == "gear":

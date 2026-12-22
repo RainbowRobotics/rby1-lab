@@ -339,7 +339,7 @@ class JointTorqueLimit(Limit):
     ``feasibility``) is what counts.
 
     Whichever is lower binds; on arm_3 and torso_3-5 that is the drive. The margin is what the controller keeps to
-    correct errors: a drive held at its current limit falls behind and then overshoots (robot 1.60, 2026-11-24). The
+    correct errors: a drive held at its current limit falls behind and then overshoots, as robots have shown. The
     gear ratings come from ``urdf``, the drive tables are Model M v1.2's (``motion_io.DRIVE_*``) for any URDF.
 
     Off by default since 2026-12-01 (``--torque-limit``): the torque shaping stage after the IK (:mod:`torque_shaping`)

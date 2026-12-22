@@ -103,9 +103,9 @@ MAX_TARGET_LEAD = 0.5
 """Largest distance between a streamed target and the measured position [rad]; dance motions lead by more than reach."""
 
 COMMAND_DELAY_RANGE = (0.0, 0.019)
-"""Delay between sending a command and the controller acting on it [s]. Identified 4-14 ms (2026-10-15); a real
-Model A dance run fits 5-10 ms (2026-11-04). Widened so the policy does not lean on one delay (the
-stream model needs it under two stream periods)."""
+"""Delay between sending a command and the controller acting on it [s]. Wider than the Reach task's estimate
+(``IMPEDANCE_COMMAND_DELAY_RANGE``) so the policy does not lean on one delay (the stream model needs it under two
+stream periods)."""
 
 JOINT_ACTION_SCALE = 0.25
 """Correction of a joint target for a unit action [rad]."""
@@ -285,9 +285,8 @@ class EventsCfg:
         mode="reset",
         params={
             "asset_cfg": SceneEntityCfg("robot", joint_names=JOINT_NAMES),
-            # the real joints follow the controller's reference with about 1.5 times the stiffness of the
-            # identified actuators (peak reference error 0.026 rad per unit speed on Model A, 2026-11-04, against
-            # 0.039 here at 1x and 0.018 at 2x): randomize across both so the policy does not lean on one lag
+            # the real joints follow the controller's reference more stiffly than these actuators do at 1x and less
+            # than at 2x: randomize across both so the policy does not lean on one lag
             "stiffness_distribution_params": (1.0, 2.5),
             "damping_distribution_params": (0.7, 1.3),
             "operation": "scale",

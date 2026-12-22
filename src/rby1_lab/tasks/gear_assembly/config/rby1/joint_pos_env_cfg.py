@@ -74,11 +74,11 @@ EE_BODY_NAME = "link_right_arm_6"
 """Wrist link the grasp pose and the terminations refer to. The RB gripper hangs 0.1261 m below it."""
 
 PHYSICS_DT = 1.0 / 120.0
-"""Physics step [s], as the example. Replaying the robot's 5 deg impedance steps (rby1_sysid
-``impedance_validation.sh dt120``) at 1/120 s lowers the overshoot by 1-2.6 %p against the 2 ms replay (the implicit
-drive's numerical damping) and moves the rise time 4-9 ms towards the robot, within the damping randomization; the
-action term's response to one action and its drift stay within a few percent of 1/240 s. It runs 1.6 times faster
-than 1/240 s with the gear solver iterations below (2026-10-20)."""
+"""Physics step [s], as the example.
+
+Simulating 5 deg impedance steps at 1/120 s lowers the overshoot by 1-2.6 %p against a 2 ms step (the implicit
+drive's numerical damping), within the damping randomization; the action term's response to one action and its drift
+stay within a few percent of 1/240 s. It runs 1.6 times faster than that with the gear solver iterations below."""
 
 DECIMATION = 4
 """Physics steps per policy step: 30 Hz, as the example and Isaac ROS's goal pose publisher."""
@@ -95,7 +95,7 @@ REFERENCE_ACCELERATION_LIMIT = 20.0
 REFERENCE_MINIMUM_TIME = 0.01
 """Minimum time sent with every joint impedance command [s].
 
-These are the generator settings the robot ran in the impedance identification (rby1_sysid, 2026-10-15). Through
+These are the generator settings the impedance model was fitted with (2026-10-15). Through
 the 100 Hz stream and a 10 ms delay they follow one 0.025 rad action to 90 % in 71 ms and a 0.75 rad/s staircase
 with 55 ms lag; the reach task's 0.5 / 2.0 / 0.1 would take 195 ms and lag 371 ms.
 """
@@ -113,10 +113,10 @@ copy>), so these limits are probably too high by a similar amount. They are kept
 see the limits they were trained with. Re-deriving them takes a gear_workspace.py cells file (``--torso zero``; none
 is shipped) and ``gravity_caps.py --task gear --poses <cells> --payload_mass 0.047``.
 
-right_arm_6: 20 is the commanded impedance torque limit, not an identified value. It is real torque on a core from
-4cea75c on; an older core converts arm_6 torque with the old torque constant, so there it probably allows about
-0.4946 x 20 N*m (inferred). The identified arm_6 values (driver output, armature, friction, impedance law ``"6"``)
-are in the old units (x0.4946 for real units, rby1-sysid fix/arm6-torque-constant)."""
+right_arm_6: 20 is the commanded impedance torque limit. It is real torque on a core from 4cea75c on; an older core
+converts arm_6 torque with the old torque constant, so there it probably allows about 0.4946 x 20 N*m (inferred).
+The other arm_6 values (drive limit, armature, friction, impedance law ``"6"``) are in the old units (x0.4946 for real
+units, see :mod:`rby1_lab.assets.robots.rby1`)."""
 
 ARM_WORK_POSE = (-0.287, -1.062, 0.538, -1.764, -1.056, 1.456, 1.309)
 """Right arm posture holding the gripper straight down 5 cm above a seated gear at the centre of the placements,
@@ -312,14 +312,14 @@ class RBY1GearAssemblyEventCfg:
         mode="reset",
         params={"force_range": (20.0, 40.0), "asset_cfg": SceneEntityCfg("robot", joint_names=FINGER_JOINT_NAMES)},
     )
-    # the right arm's plant, as the reach impedance task (rby1_sysid identification, 2026-10-15)
+    # the right arm's plant, as the reach impedance task
     randomize_arm_friction = EventTerm(
         func=mdp.randomize_joint_parameters,
         mode="reset",
         params={
             "asset_cfg": SceneEntityCfg("robot", joint_names=ARM_JOINT_NAMES),
-            # x0.6-2.4 (up to the identified friction under the halved impedance-law values) stalled learning
-            # (2026-10-21 ablation); the identified friction is modelled by the core-law variant instead
+            # x0.6-2.4 (up to the full motor friction under the halved impedance-law values) stalled learning
+            # (2026-10-21 ablation); the full friction is modelled by the core-law variant instead
             "friction_distribution_params": (0.6, 1.6),
             "operation": "scale",
         },
@@ -475,18 +475,18 @@ class RBY1AGearAssemblyEnvCfg(GearAssemblyEnvCfg):
 CORE_LAW_PHYSICS_DT = 1.0 / 240.0
 """Physics step of the core-law variant [s]: at 1/120 s the 2-10 ms torque delays and the 10 ms velocity window
 fall within one step and the elbow, wrist and roll overshoot 5-14 %p more than at the controller's 2 ms; at
-1/240 s they stay within 3 %p of it (rby1_sysid impedance_validation core240, 2026-10-21)."""
+1/240 s they stay within 3 %p of it (simulated impedance steps, 2026-10-21)."""
 
 
 CORE_LAW_STIFFNESS = (791.29, 728.35, 426.67, 196.19, 187.29, 206.65, 433.51)
 """Commanded joint stiffness of the core-law variant [N*m/rad]: K = M (2 pi f_n)^2 on the link plus rotor inertia of the
-right arm in the ready posture (rby1_sysid stiffness_table.json), f_n 3 Hz for the shoulder and the elbow (the impedance
-stability sweeps of 2026-10-20) and 6 Hz for the wrist and the roll.
+right arm in the ready posture, f_n 3 Hz for the shoulder and the elbow (chosen for stability, 2026-10-20) and 6 Hz for
+the wrist and the roll.
 
-At 3 Hz the wrist (47, 52) and the roll (108) cannot leave their Coulomb friction (1.63, 4.03 N*m) under the measured-
-anchor action: one action of 0.025 rad commands at most 1.2-2.7 N*m, the integral adds at most 1 N*m, and 8-13 % of an
-action was realized after 15 policy steps; at 6 Hz 41-47 % is (2026-10-23). The robot's wrist and roll stability at
-6 Hz is still to be measured. The earlier 900/900/900/500/500/500/1000 rang the roll at about 10 Hz."""
+At 3 Hz the wrist (47, 52) and the roll (108) cannot leave their Coulomb friction (1.63, 4.03 N*m, ``rby1.py``) under
+the measured-anchor action: one action of 0.025 rad commands at most 1.2-2.7 N*m, the integral adds at most 1 N*m, and
+8-13 % of an action was realized after 15 policy steps; at 6 Hz 41-47 % is (2026-10-23). The robot's wrist and roll
+stability at 6 Hz is still to be measured. The earlier 900/900/900/500/500/500/1000 rang the simulated roll at 10 Hz."""
 
 CORE_LAW_INTEGRAL = {
     "gain": 2.0,
@@ -494,8 +494,8 @@ CORE_LAW_INTEGRAL = {
     "deadband": 1.7e-4,
     "error_max": 0.035,
 }
-"""Integral term of the core-law variant: the ``feature/impedance-integral`` core parameters of the last robot sweeps
-(2026-10-20; gain [1/s], limit [N*m], deadband and error_max [rad])."""
+"""Integral term of the core-law variant (gain [1/s], limit [N*m], deadband and error_max [rad]): the parameters of a
+core with the ``feature/impedance-integral`` law (2026-10-20)."""
 
 
 @configclass
@@ -504,7 +504,7 @@ class RBY1AGearAssemblyCoreLawEnvCfg(RBY1AGearAssemblyEnvCfg):
 
     The right arm's torque is the RB-Y1 core's law (commanded stiffness, damping from the mass matrix on the
     core's 10 ms velocity estimate, torque limit, torque delay; :class:`~rby1_lab.tasks.reach.mdp.CoreImpedanceLaw`)
-    applied as joint effort, with the identified friction and armature of the arm motors. The plant randomization
+    applied as joint effort, with the friction and armature of the arm motors. The plant randomization
     scales the law's stiffness and damping instead of the drive gains.
     """
 

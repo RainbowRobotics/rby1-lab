@@ -124,10 +124,9 @@ def joint_velocity_limit_penalty(env: ManagerBasedRLEnv, action_name: str, ratio
     With ``ratio`` 1 the term is zero on the arms while their simulated speed clamp (the dance actuators'
     ``joint_velocity_limit``, the URDF limit) equals their command limit: the solver never lets a joint pass it.
     It acts on the torso and the head, whose command limits are about 0.9 times their clamps. On the robot,
-    right_arm_3 and left_arm_3 overshoot the URDF limit at their current limit (1.2 to 1.4 times in the 1x runs on
-    robot 1.60, 2026-11-24)
-    and the runtime stops at 1.15 times (``DanceSafetyConfig.joint_speed_factor``); the simulation does not
-    reproduce that overshoot, so neither this term nor the simulated speeds predict that stop.
+    right_arm_3 and left_arm_3 can overshoot the URDF limit at their current limit, and the runtime stops at 1.15
+    times the URDF limit (``DanceSafetyConfig.joint_speed_factor``); the simulation does not reproduce that
+    overshoot, so neither this term nor the simulated speeds predict that stop.
     """
     term = env.action_manager.get_term(action_name)
     excess = torch.clamp(term.measured_joint_vel.abs() - ratio * term.velocity_limit, min=0.0)

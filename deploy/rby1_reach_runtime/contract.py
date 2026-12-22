@@ -33,11 +33,12 @@ CONTROLLER_MODES = ("position", "impedance")
 """Robot controllers a bundle can be trained for."""
 
 ARM_TORQUE_LIMITS = (136.5, 136.5, 136.5, 78.0, 44.0, 44.0, 44.0)
-"""Largest impedance torque limits a bundle may ask for per arm joint 0..6 [N*m]: the drive saturation measured on the
-robot on 2026-10-14 (arm_0-2 136.5, arm_3 78, arm_6 at least 44, arm_4-5 taken as arm_6).
+"""Largest impedance torque limits a bundle may ask for per arm joint 0..6 [N*m]: the drive torque limits of the
+public RB-Y1 simulator's v1.2 USD files (rby1-sim-isaac 4bb8828: arm_0-2 136.52, arm_3 78, arm_6 21.76), with
+arm_4-5 taken as arm_6.
 
-The arm_6 reading is in the unit of rby1 cores before dev 4cea75c (2026-11-30), which report arm_6 torque 2.02 times
-too high: at least 21.8 N*m in today's unit (x0.4946). These are not gear ratings. The URDF effort of the rby1-sdk
+The arm_6 value is in the unit of rby1 cores before dev 4cea75c (2026-11-30), which report arm_6 torque 2.02 times too
+high: 44 is 21.76 N*m in today's unit (x0.4946). These are not gear ratings. The URDF effort of the rby1-sdk
 release the robots are assumed to run (300a585; not read from the robots) is 70/40/10/8 (arm_0-2/arm_3/arm_4-5/arm_6).
 The measured-mass URDF of this repository (rby1-sdk dev 1ac54c7, since 2026-11-27) gives the gears' momentary ratings
 110/54/31, below these values on every arm joint (1.24, 1.44 and 1.42 times), and the drives deliver

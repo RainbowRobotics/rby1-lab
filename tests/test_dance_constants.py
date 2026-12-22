@@ -66,7 +66,7 @@ ARM6_TORQUE_CONSTANT = 0.0414
 """Corrected core torque constant of the arm_6 drive [N*m/A] (core dev 4cea75c)."""
 
 ARM6_OLD_TORQUE_CONSTANT = 0.0837
-"""arm_6 torque constant of the cores before it [N*m/A], the units of the Model A identification."""
+"""arm_6 torque constant of the cores before it [N*m/A], the old core units of ``rby1.py``."""
 
 ARM6_GEAR_RATIO = 200.0
 """Gear ratio of the arm_6 roll drive."""
@@ -170,21 +170,21 @@ def test_dance_actuators_are_the_drive_tables():
 def test_arm6_drive_data_is_in_the_corrected_torque_constant_units():
     from rby1_lab.assets.robots import RBY1_M_PLANAR_CFG
 
-    # user decision 2026-12-01: the Model A identification, which the general profile keeps in the old core units,
-    # scaled to the corrected torque constant; the servo gains turn position error into current, so they scale too
-    identified = RBY1_M_PLANAR_CFG.actuators["arm_wrist_roll"]
+    # user decision 2026-12-01: the values of the general profile, which keeps the old core units of rby1.py, scaled
+    # to the corrected torque constant; the servo gains turn position error into current, so they scale too
+    general = RBY1_M_PLANAR_CFG.actuators["arm_wrist_roll"]
     scale = ARM6_TORQUE_CONSTANT / ARM6_OLD_TORQUE_CONSTANT
     group = "arm_wrist_roll"
-    assert rby1_drive_data.ROTOR_INERTIA[group] == pytest.approx(identified.armature * scale, abs=5e-3)
-    assert rby1_drive_data.COULOMB_FRICTION[group] == pytest.approx(identified.friction * scale, abs=5e-3)
-    assert rby1_drive_data.VISCOUS_FRICTION[group] == pytest.approx(identified.viscous_friction * scale, abs=5e-3)
-    assert rby1_drive_data.SERVO_STIFFNESS[group] == pytest.approx(identified.stiffness * scale, rel=5e-4)
-    assert rby1_drive_data.SERVO_DAMPING[group] == pytest.approx(identified.damping * scale, rel=5e-4)
+    assert rby1_drive_data.ROTOR_INERTIA[group] == pytest.approx(general.armature * scale, abs=5e-3)
+    assert rby1_drive_data.COULOMB_FRICTION[group] == pytest.approx(general.friction * scale, abs=5e-3)
+    assert rby1_drive_data.VISCOUS_FRICTION[group] == pytest.approx(general.viscous_friction * scale, abs=5e-3)
+    assert rby1_drive_data.SERVO_STIFFNESS[group] == pytest.approx(general.stiffness * scale, rel=5e-4)
+    assert rby1_drive_data.SERVO_DAMPING[group] == pytest.approx(general.damping * scale, rel=5e-4)
     peak = rby1_drive_data.CURRENT_LIMIT_A[group] * ARM6_TORQUE_CONSTANT * ARM6_GEAR_RATIO
     assert rby1_drive_data.DRIVE_PEAK_TORQUE[group] == pytest.approx(peak, abs=0.05)
     assert rby1_drive_data.DANCE_EFFORT_LIMIT[group] == rby1_drive_data.DRIVE_PEAK_TORQUE[group]
-    # the damping ratio of the identification is kept: damping, stiffness and rotor inertia scale alike
-    ratio = identified.damping / (identified.stiffness * identified.armature) ** 0.5
+    # the damping ratio of the general profile is kept: damping, stiffness and rotor inertia scale alike
+    ratio = general.damping / (general.stiffness * general.armature) ** 0.5
     real = rby1_drive_data.SERVO_DAMPING[group]
     real /= (rby1_drive_data.SERVO_STIFFNESS[group] * rby1_drive_data.ROTOR_INERTIA[group]) ** 0.5
     assert real == pytest.approx(ratio, rel=5e-3)

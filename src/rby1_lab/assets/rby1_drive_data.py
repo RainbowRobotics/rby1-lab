@@ -18,10 +18,13 @@ This module uses the standard library only: ``rby1_lab.assets.robots`` imports I
 it. The deployment runtime (``deploy/``) is installed on the robot's UPC on its own and keeps its own literals;
 ``tests/test_dance_constants.py`` ties them to these tables.
 
-arm_6 values are in the units of the corrected core torque constant, 0.0414 N*m/A (core dev 4cea75c, 2026-11-30).
-Cores before it report arm_6 torque 2.02 times too large (0.0837 N*m/A), so the values identified from their
-records were multiplied by 0.0414 / 0.0837 = 0.4946 (rby1-sysid ``fix/arm6-torque-constant`` 4aeb0a3,
-``docs/reports/ARM6_TORQUE_CONSTANT_2026-11-27.md``; user decision 2026-12-01).
+"simulator" below is the public joint data of the RB-Y1 simulator (rby1-sim-isaac 4bb8828: ``src/motor_profiles.py``
+and ``_MOTOR_PD_GAINS`` of ``src/rby1_task.py``), "vendor profile" its earlier ``src/motor_profiles.py`` (2417a2b). A
+value without one of these sources is this project's own.
+
+arm_6 values are in the units of the corrected core torque constant, 0.0414 N*m/A (core dev 4cea75c, 2026-11-30),
+as the simulator's. Cores before it report arm_6 torque 2.02 times too large (0.0837 N*m/A); the arm_6 values of
+``rby1.py`` are in those units, 1 / 0.4946 times the real ones (user decision 2026-12-01).
 """
 
 import re
@@ -54,14 +57,12 @@ ROTOR_INERTIA = {
 }
 """Rotor inertia seen at the joint, the dance simulation's armature [kg*m^2] (arm_wrist_roll: see the module note).
 
-* torso_lower, torso_upper, arm_elbow: fit to the 1x dance records of robot 1.60 (Model M, 2026-11-24), measured
-  torque against inverse dynamics of the measured motion with the measured-mass URDF, saturated samples left out.
-  torso_0-2 fit 9.8-13.6 (the 1.40 identification gave 12.3, the vendor profile 8.8); arm_3 fit 0.48-0.52 against
-  0.24 from coast-downs. With 0.24 the simulated elbow follows the dance's 79 rad/s^2 reversals; the real one runs
-  into its current limit there and lags 0.1 rad.
-* arm_shoulder, arm_wrist: coast-downs on Model A (2026-10-13/15, rby1_sysid ``EVALUATION_2026-10-14.md``).
-* arm_wrist_roll: the coast-downs' 0.304 (old core units) times 0.4946.
-* head: the vendor simulator's profile (``rby1-sim-isaac``); not identified.
+* torso_lower, torso_upper, arm_elbow: this project's own, fitted to the dance on a robot with the measured-mass URDF;
+  larger than the simulator's 8.8327, 2.12243 and 0.242567. With the simulator's value the simulated elbow
+  follows the dance's 79 rad/s^2 reversals; the real one runs into its current limit there and lags.
+* arm_shoulder, arm_wrist: simulator.
+* arm_wrist_roll: simulator (0.150234), rounded.
+* head: the vendor profile.
 """
 
 COULOMB_FRICTION = {
@@ -75,10 +76,9 @@ COULOMB_FRICTION = {
 }
 """Coulomb friction of the drives [N*m].
 
-* torso_lower: dance-record fit 17-21, the size of the static hysteresis measured on robot 1.40 (10-20).
-* torso_upper and the arm groups: mean of the Model A ramp identification and the vendor profile (6.692 / 9.25639,
-  3.348 / 3.31953, 2.513 / 1.84784, 1.650 / 1.61256).
-* arm_wrist_roll: 4.03 (old core units) times 0.4946.
+* torso_lower: this project's own, fitted to the dance on a robot (simulator 9.11269).
+* torso_upper, arm_shoulder, arm_elbow, arm_wrist: simulator.
+* arm_wrist_roll: simulator (1.99358), rounded.
 * head: the vendor profile.
 """
 
@@ -93,10 +93,10 @@ VISCOUS_FRICTION = {
 }
 """Viscous friction of the drives [N*m*s/rad].
 
-* torso_lower, torso_upper: poorly determined by the dance records (11-61 and 18-30), set between the fit and the
-  vendor profile.
-* arm groups: Model A ramps (the vendor's are 1.7-5 times higher).
-* arm_wrist_roll: 3.14 (old core units) times 0.4946.
+* torso_lower, torso_upper: this project's own, below the simulator's 89.1002 and 34.6797; uncertain, the dance's
+  motions determine them poorly.
+* arm_shoulder, arm_elbow, arm_wrist: simulator.
+* arm_wrist_roll: simulator (1.55096), rounded.
 * head: the vendor profile.
 """
 
@@ -148,7 +148,7 @@ GRAVITY_SHARE = {
     "arm_wrist": 2.0,
 }
 """Gravity torque that the robot's controller spends from the drive's current where the 1x dances drew the most
-torque [N*m]: torso_1, torso_4, arm_0, arm_3 (with the measured 1.35 times the model) and arm_5.
+torque [N*m]: torso_1, torso_4, arm_0, arm_3 (with a margin over the model) and arm_5.
 
 One representative joint per group is a simplification: other joints of a group carry more in some poses (torso_3
 up to 56 N*m in crisp_v6). arm_wrist_roll and head have no share: their dance effort limit is the drive peak."""
@@ -166,22 +166,22 @@ DANCE_EFFORT_LIMIT = {
 
 The dance simulates no gravity because the robot's controller compensates it, and that compensation takes its share
 of the same current: the limit is :data:`DRIVE_PEAK_TORQUE` less :data:`GRAVITY_SHARE`, within 1 % (697 - 145 = 552
--> 550). The robot reached its limit on torso_4, arm_0 and arm_3 (robot 1.60, 2026-11-24). Switching gravity on in a
-simulation with these limits subtracts it twice."""
+-> 550). Switching gravity on in a simulation with these limits subtracts it twice."""
 
 SERVO_STIFFNESS = {"arm_wrist_roll": 6866.3}
 """Position-servo stiffness of the dance actuators where the ``HIGH_PD`` gain of ``rby1.py`` is in other units
 [N*m/rad]; the other groups keep the gains of ``rby1.py``.
 
-arm_wrist_roll: the Model A identification's 13882.5 (old core units) times 0.4946 (see the module note). The servo
-turns position error into current, so a gain identified from the reported torque scales with the torque constant."""
+arm_wrist_roll: the ``HIGH_PD`` gain 13882.5 (old core units) times 0.4946 (see the module note), the simulator's
+6866.6 up to rounding. The servo turns position error into current, so a gain derived from the reported torque scales
+with the torque constant."""
 
 SERVO_DAMPING = {"arm_wrist_roll": 7.52}
 """Position-servo damping of the dance actuators where the ``HIGH_PD`` value of ``rby1.py`` is in other units
 [N*m*s/rad].
 
-arm_wrist_roll: 15.2 (old core units) times 0.4946. It was matched to the measured step overshoot, a ratio that the
-torque unit does not change, so it scales with the stiffness and the rotor inertia."""
+arm_wrist_roll: 15.2 (old core units) times 0.4946. It was matched to a step overshoot, a ratio that the torque unit
+does not change, so it scales with the stiffness and the rotor inertia."""
 
 
 def drive_group(joint_name: str) -> str:
@@ -216,9 +216,8 @@ the URDF's 5 for the torso and 8 times its 10 for the arms; the URDF gives none 
 Patterns must not overlap (the action term resolves each joint to exactly one). arm_3 is 60 (crisp_v7, 2026-12-09):
 the highest per-joint limit at which the robot controller's generated reference of the retargeted motion keeps every
 arm joint within 0.85 of both the gear's momentary rating and the drive's current-limit torque in the model, for
-both arm frames (heading and chest; study of 2026-12-09); the 1.60 records show the real peaks 1.0-2.2 times the
-model's.
+both arm frames (heading and chest; study of 2026-12-09); the real peaks can be higher than the model's.
 The arms of the reference follow the dancer sharply (``retarget_dance.py --arm-task-gain``) and need 80 to stay clear
 of the body. The torque this asks for is not within the drives: the shipped crisp_v6 needs 1.20 (left_arm_0) and 1.07
-(right_arm_3) times the current-limit torque (``motion_io.check_motion`` with the measured-mass URDF), and in the 1x
-runs on robot 1.60 (2026-11-24) left_arm_3 and right_arm_3 ran into their 9 A current limit."""
+(right_arm_3) times the current-limit torque (``motion_io.check_motion`` with the measured-mass URDF), and at 1x speed
+left_arm_3 and right_arm_3 ran into their current limit on a robot."""
