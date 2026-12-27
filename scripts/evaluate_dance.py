@@ -97,7 +97,6 @@ from isaaclab_rl.rsl_rl import (  # noqa: E402
 from isaaclab_tasks.utils import resolve_task_config  # noqa: E402
 
 import rby1_lab.tasks  # noqa: F401, E402
-from rby1_lab.tasks.dance.mdp.capsules import DEFAULT_URDF  # noqa: E402
 from rby1_lab.tasks.dance.mdp.noise_cfg import odometry_position_noise_std  # noqa: E402
 from rby1_lab.tasks.dance.mdp.rewards import capsule_distances, capsule_pair_names  # noqa: E402
 from rby1_lab.tasks.dance.mdp.support_reaction import support_edge_distances, support_zmp_windows  # noqa: E402
@@ -113,6 +112,7 @@ from rby1_lab.tasks.dance.rollout import (  # noqa: E402
     link_torque_report,
     prepare_rollout_cfg,
     require_training_config,
+    task_robot_model,
     torque_failure,
     tracking_errors,
 )
@@ -138,13 +138,15 @@ def main() -> None:
     if args_cli.device is not None:
         env_cfg.sim.device = args_cli.device
     seed = prepare_rollout_cfg(env_cfg, agent_cfg, whole_motion=True)
+    # the hardware version of the task's robot: its URDF is the one of the capsules and of the torque tool
+    robot_model = task_robot_model(env_cfg)
     rewards = env_cfg.rewards
     tipping = rewards.tipping_margin.params
     collision_threshold = rewards.self_collision.params["threshold"]
 
     with launch_simulation(env_cfg, args_cli):
         # USD once Kit runs, which brings its own pxr; before the rollout, so that a failure costs no evaluation
-        assets = asset_record(env_cfg, DEFAULT_URDF)
+        assets = asset_record(env_cfg, robot_model.urdf)
         env = RslRlVecEnvWrapper(gym.make(args_cli.task, cfg=env_cfg), clip_actions=agent_cfg.clip_actions)
         base_env = env.unwrapped
         device = base_env.device
@@ -180,7 +182,7 @@ def main() -> None:
             observation_drift_std=odometry_position_noise_std(env_cfg.observations.policy),
             training=training,
             assets=assets,
-            torque_urdf=DEFAULT_URDF,
+            torque_urdf=robot_model.urdf,
             torque_smoothing=TORQUE_SMOOTHING,
         )
         metrics = DanceMetrics(

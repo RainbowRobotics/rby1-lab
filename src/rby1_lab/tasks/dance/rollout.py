@@ -42,7 +42,7 @@ import numpy as np
 import torch
 import yaml
 
-from rby1_lab.assets import RBY1_LAB_ASSETS_DIR
+from rby1_lab.assets import RBY1_LAB_ASSETS_DIR, rby1_models
 
 EFFORT_SATURATION = 0.99
 """Fraction of a joint's simulated effort limit from which :class:`PhysicsExtremes` counts the drive as saturated."""
@@ -1309,6 +1309,24 @@ def usd_layer_hashes(usd_path: str | Path) -> dict[str, str]:
         if not layer.anonymous and layer.realPath:
             layers[project_path(layer.realPath)] = file_sha256(layer.realPath)
     return dict(sorted(layers.items()))
+
+
+def task_robot_model(env_cfg: Any) -> rby1_models.RobotModel:
+    """The hardware version of the task's robot: the registry entry its motion command names.
+
+    The evaluation and the export take the URDF of the capsules, of the torque tool and of the ``assets`` block from
+    it, and the export the version the runtime compares with the robot's. A configuration from before the command
+    named a model is Model M v1.2's.
+
+    Raises:
+        ValueError: The command names a model the registry does not have.
+    """
+    key = getattr(env_cfg.commands.motion, "robot_model", rby1_models.DEFAULT_MODEL.key)
+    if key not in rby1_models.MODELS:
+        raise ValueError(
+            f"Unknown robot model '{key}' in commands.motion.robot_model; known: {sorted(rby1_models.MODELS)}."
+        )
+    return rby1_models.MODELS[key]
 
 
 def asset_record(env_cfg: Any, urdf: str | Path) -> dict[str, Any]:

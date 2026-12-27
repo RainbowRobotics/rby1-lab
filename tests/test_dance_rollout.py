@@ -1722,3 +1722,41 @@ def test_modules_imported_before_the_simulator_starts_leave_scipy_unloaded():
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert result.stdout.strip() == "[]", result.stdout
+
+
+@pytest.mark.unit
+def test_task_robot_model_is_the_model_of_the_motion_command():
+    from rby1_lab.assets import rby1_models
+    from rby1_lab.tasks.dance.config.rby1.dance_env_cfg import RBY1MV13DanceEnvCfg
+
+    env_cfg, _ = _dance_cfgs()
+    assert rollout.task_robot_model(env_cfg) is rby1_models.M_V12
+    assert rollout.task_robot_model(RBY1MV13DanceEnvCfg()) is rby1_models.M_V13
+    # a configuration from before the command named a model is v1.2's
+    legacy = SimpleNamespace(commands=SimpleNamespace(motion=SimpleNamespace()))
+    assert rollout.task_robot_model(legacy) is rby1_models.M_V12
+    env_cfg.commands.motion.robot_model = "m_v9"
+    with pytest.raises(ValueError, match="m_v9"):
+        rollout.task_robot_model(env_cfg)
+
+
+@pytest.mark.unit
+def test_evaluate_of_the_v13_task_uses_the_v13_urdf(run_script, tmp_path, monkeypatch):
+    import isaaclab_tasks.utils as task_utils
+    from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry
+
+    from rby1_lab.assets import rby1_models
+
+    task = "Rby1Lab-Dance-RBY1-M-v1.3"
+    cfgs = lambda *args, **kwargs: tuple(  # noqa: E731
+        load_cfg_from_registry(task, entry) for entry in ("env_cfg_entry_point", "rsl_rl_cfg_entry_point")
+    )
+    monkeypatch.setattr(task_utils, "resolve_task_config", cfgs)
+    argv = ("--task", task, "--policy", "zero", "--num_envs", "1", "--output", str(tmp_path))
+    env = run_script("evaluate_dance", *argv)
+    report = json.loads((tmp_path / "report.json").read_text())
+    urdf = rby1_models.M_V13.urdf
+    assert env.torque_tool["urdf"] == urdf
+    assert report["torque_tool"]["urdf"] == report["assets"]["urdf"] == project_path(urdf)
+    assert report["assets"]["urdf_sha256"] == file_sha256(urdf)
+    assert Path(report["assets"]["usd"]).name == rby1_models.M_V13.planar_usd_file

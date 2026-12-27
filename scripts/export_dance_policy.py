@@ -36,6 +36,8 @@ KEY,KEY`` (or ``all``) exports anyway. Differences of the simulation (drives, US
 observation parameters are printed and kept in the contract's ``training`` block, which also holds the checkpoint's
 and the configuration files' sha256; the ``assets`` block holds those of the robot's USD layers, its
 URDF and their provenance notes. ``checkpoint`` and ``motion.source`` are paths relative to the project.
+``robot.model_version`` is the hardware version of the task's robot (``v1.2``, or ``v1.3`` for
+``Rby1Lab-Dance-RBY1-M-v1.3``); the runtime refuses a robot that reports another one.
 A checkpoint copied out of its run (no ``params/env.yaml`` next to it) needs a named motion and
 ``--allow-config-mismatch run_config``: the task's default, the synthetic ``test_groove_stance.npz``, would
 otherwise be bundled.
@@ -100,7 +102,6 @@ from rby1_lab.policy_export import (  # noqa: E402
     require_runtime_rates,
     write_onnx,
 )
-from rby1_lab.tasks.dance.mdp.capsules import DEFAULT_URDF  # noqa: E402
 from rby1_lab.tasks.dance.rollout import (  # noqa: E402
     asset_record,
     before_each_physics_step,
@@ -109,6 +110,7 @@ from rby1_lab.tasks.dance.rollout import (  # noqa: E402
     prepare_rollout_cfg,
     project_path,
     require_training_config,
+    task_robot_model,
 )
 from rby1_lab.tasks.reach.mdp.reference_generator import stream_tick  # noqa: E402
 
@@ -498,6 +500,8 @@ def main() -> None:
     require_runtime_rates(env_cfg.sim.dt * env_cfg.decimation, jcfg.stream_rate, bcfg.stream_rate)
     env_cfg.scene.num_envs = 1
     prepare_rollout_cfg(env_cfg, agent_cfg, whole_motion=False)
+    # the hardware version the bundle is for: the runtime refuses a robot of another one
+    robot_model = task_robot_model(env_cfg)
     # the task's odometry noise goes with the corruption; this keeps an override of drift_std, which applies
     # whatever the corruption says, out of the trace the runtime is checked against
     env_cfg.observations.policy.base_pose_error.params["drift_std"] = 0.0
@@ -512,7 +516,7 @@ def main() -> None:
 
     with launch_simulation(env_cfg, args_cli):
         # USD once Kit runs, which brings its own pxr; before the trace, so that a failure costs no rollout
-        assets = asset_record(env_cfg, DEFAULT_URDF)
+        assets = asset_record(env_cfg, robot_model.urdf)
         env = RslRlVecEnvWrapper(gym.make(args_cli.task, cfg=env_cfg), clip_actions=agent_cfg.clip_actions)
         runner = create_rsl_rl_runner(env, agent_cfg)
         runner.load(str(checkpoint))
@@ -598,7 +602,7 @@ def main() -> None:
             "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "task": args_cli.task,
             "checkpoint": project_path(checkpoint),
-            "robot": {"model": "m"},
+            "robot": {"model": "m", "model_version": robot_model.version},
             "motion": {"file": "motion.npz", "source": project_path(command.motion.path)},
             "control": {
                 "rate": float(jcfg.stream_rate),
