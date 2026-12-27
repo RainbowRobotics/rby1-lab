@@ -46,6 +46,22 @@ change the script and rebuild instead.
   - Removed 1 `/Render` prim and 210 unreferenced `Flattened_Prototype_*` prims.
   - Replaced the layer documentation and custom layer data with provenance metadata.
 
+## `rby1_m_v1.3.usd` (Model M v1.3)
+
+- Source: `assets/model_v_1_3_m.usd`, sha256 `226f5966da4123e73ea5d5a5f4b317e280427a5ea7bdd513100d2cbbc247f9c9`
+- Vendor commit of this file: `4bb8828370bf3be8ef714099dd6f1acecaef0c21`
+- Output sha256: `256e3294aeebbf8c25a509522f3cf0656b34aaa7984dec82f883c0e2f5011576`
+- Patches:
+  - Set `physics:axis = X` on 0 joints: .
+  - Moved the articulation root to `/RBY1_M_v1_3/base`.
+  - Renamed 68 wheel hub/roller prims to unique names (`<wheel>_hub`, `<wheel>_roller_NN`).
+  - Removed 4 `PhysicsCollisionGroup` prims and filtered 112 same-wheel roller pairs instead.
+  - Baked non-uniform scale into the height of 0 capsule/cylinder colliders.
+  - Took mass, center of mass and inertia of 23 bodies from the reference URDF (total mass +0.000 kg): base, ee_left, ee_right, link_head_0, link_head_1, link_left_arm_0, link_left_arm_2, link_left_arm_3, link_left_arm_4, link_left_arm_5, link_left_arm_6, link_right_arm_0, link_right_arm_2, link_right_arm_3, link_right_arm_4, link_right_arm_5, link_right_arm_6, link_torso_0, link_torso_1, link_torso_2, link_torso_3, link_torso_4, link_torso_5.
+  - Narrowed 0 joint ranges to what the robot's core allows: none.
+  - Removed 1 `/Render` prim and 0 unreferenced `Flattened_Prototype_*` prims.
+  - Replaced the layer documentation and custom layer data with provenance metadata.
+
 ## `gripper/rb_gripper_left.usd` (RB gripper (left))
 
 - Source: `assets/gripper/rb_gripper/rb_gripper_left.usd`, sha256 `cf244f81ba5d3609e7477698a22933aa9d9d6d226c0d0bc7c7755162f58479c6`
@@ -127,7 +143,17 @@ change the script and rebuild instead.
   - Locked 36 wheel and roller joints at zero with fixed joints of the same bodies and frames, and disabled 196 colliders below `wheel_fl_link`, `wheel_fr_link`, `wheel_rl_link`, `wheel_rr_link`.
   - Added the bodies `base_root`, `base_dummy_x`, `base_dummy_y` (1.0 kg each) at the pose of `base`, joined by the chain base_root -> `base_x` (prismatic X) -> `base_y` (prismatic Y) -> `base_yaw` (revolute Z) -> `base` with velocity drives {'prismatic': {'stiffness': 0.0, 'damping': 10000.0, 'max_force': 3000.0}, 'revolute': {'stiffness': 0.0, 'damping': 10000.0, 'max_force': 1500.0}}, and moved the articulation root to `/RBY1_M_v1_2/base_root`.
 
+## `rby1_m_v1.3_planar.usd` (Model M v1.3 with its built-in grippers on a planar base)
+
+- Composed from: rby1_m_v1.3.usd
+- Output sha256: `2e0e48d32bbd3112a98534c6a64ea614af22f0f0e4080f40e8981094540176dd`
+- Patches:
+  - Locked 36 wheel and roller joints at zero with fixed joints of the same bodies and frames, and disabled 196 colliders below `wheel_fl_link`, `wheel_fr_link`, `wheel_rl_link`, `wheel_rr_link`.
+  - Locked the built-in gripper's finger joints `gripper_finger_l1`, `gripper_finger_l2`, `gripper_finger_r1`, `gripper_finger_r2` at the closed position with fixed joints of the same bodies and frames.
+  - Added the bodies `base_root`, `base_dummy_x`, `base_dummy_y` (1.0 kg each) at the pose of `base`, joined by the chain base_root -> `base_x` (prismatic X) -> `base_y` (prismatic Y) -> `base_yaw` (revolute Z) -> `base` with velocity drives {'prismatic': {'stiffness': 0.0, 'damping': 10000.0, 'max_force': 3000.0}, 'revolute': {'stiffness': 0.0, 'damping': 10000.0, 'max_force': 1500.0}}, and moved the articulation root to `/RBY1_M_v1_3/base_root`.
+
 ## Reference URDF files
 
 - `urdf/rby1_a_v1.2.urdf` from `models/rby1a/urdf/model_v1.2.urdf`, sha256 `de986c29f5614b5ace6cf8da4463afa5de793d588ec206e2cb728c960e46722c`
 - `urdf/rby1_m_v1.2.urdf` from `models/rby1m/urdf/model_v1.2.urdf`, sha256 `96323144f5bf93681249a959227531d199719c5b021cbacdac666dd6405ac848`
+- `urdf/rby1_m_v1.3.urdf` from `models/rby1m/urdf/model_v1.3.urdf`, sha256 `dd86e3548ef4e2e2c57d86f67a3189b69bcef01ce8aa0eab275f9058e4954636`

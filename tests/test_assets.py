@@ -64,6 +64,22 @@ MODELS = {
         "num_joints": 68,
         "root": "base_root",
     },
+    # Model M v1.3 carries its gripper in the robot file: the bodies and joints of a v1.2 robot with RB grippers
+    "m_v1.3": {
+        "usd": "rby1_m_v1.3.usd",
+        "urdf": "urdf/rby1_m_v1.3.urdf",
+        "num_bodies": 66,
+        "num_joints": 65,
+        "builtin_gripper": True,
+    },
+    "m_v1.3_planar": {
+        "usd": "rby1_m_v1.3_planar.usd",
+        "urdf": "urdf/rby1_m_v1.3.urdf",
+        "num_bodies": 69,
+        "num_joints": 68,
+        "root": "base_root",
+        "builtin_gripper": True,
+    },
 }
 PLANAR_JOINTS = {"base_x": ("prismatic", "X"), "base_y": ("prismatic", "Y"), "base_yaw": ("revolute", "Z")}
 """Planar base joints of the ``*_planar`` assets: kind and axis in the base frame."""
@@ -374,22 +390,32 @@ def test_joint_limits_match_urdf(model):
 @pytest.mark.unit
 def test_gripper_assets_add_the_urdf_gripper_links(model):
     """Assets with grippers contain every URDF gripper link, fixed to the robot."""
-    key, _, stage, urdf = model
+    key, spec, stage, urdf = model
     _, _, UsdPhysics = _usd_modules()
     gripper_links = {link.get("name") for link in urdf.findall("link") if link.get("name").startswith("ee_")}
     bodies = {prim.GetName() for prim in stage.Traverse() if prim.HasAPI(UsdPhysics.RigidBodyAPI)}
-    if "_gripper" not in key and "_planar" not in key:
+    builtin = spec.get("builtin_gripper", False)
+    if "_gripper" not in key and "_planar" not in key and not builtin:
         assert not gripper_links & bodies
         return
     assert gripper_links <= bodies
     actuated = "_actuated" in key
+    # a robot file with a built-in gripper keeps the vendor's free fingers; its planar variant locks them
+    free_fingers = builtin and "_planar" not in key
     # the fingers are locked, so no joint may be driven or prismatic, except the right fingers of the
     # actuated variant
+    fingers = 0
     for prim in stage.Traverse():
-        if prim.IsA(UsdPhysics.Joint) and prim.GetName().startswith(("tool_", "gripper_finger_")):
+        if prim.IsA(UsdPhysics.Joint) and prim.GetName().startswith(("tool_", "END_", "gripper_finger_")):
             if actuated and prim.GetName() in ACTUATED_FINGERS:
                 continue
+            if free_fingers and prim.GetName().startswith("gripper_finger_"):
+                assert prim.IsA(UsdPhysics.PrismaticJoint), prim.GetPath()
+                continue
             assert prim.IsA(UsdPhysics.FixedJoint), prim.GetPath()
+            fingers += prim.GetName().startswith("gripper_finger_")
+    if builtin and not free_fingers:
+        assert fingers == 4
 
 
 @pytest.mark.unit
@@ -566,7 +592,7 @@ def test_check_rejects_partial_builds(monkeypatch):
 
     monkeypatch.setattr(build, "build_all", reach)
     with pytest.raises(Reached):
-        build.main(["--check", "--models", "a", "m"])
+        build.main(["--check", "--models", *build.MODELS])
 
 
 @pytest.mark.unit
@@ -980,3 +1006,108 @@ def test_shipped_assets_pass_the_articulation_check(model):
     """Every shipped asset, composed ones included, passes the check their build now runs."""
     _, spec, stage, _ = model
     assert _build_script()._articulation_errors(stage, spec.get("root", "base")) == []
+
+
+@pytest.mark.unit
+def test_model_with_a_builtin_gripper_is_built_without_the_rb_grippers(tmp_path):
+    """Model M v1.3: its vendor file comes from its own commit and carries the gripper, so the planar variant
+    references the robot asset and the other models' files and labels stay as they were."""
+    Usd, _, UsdPhysics = _usd_modules()
+    build = _build_script()
+    v12, v13 = build.MODELS["m"], build.MODELS["m_v1.3"]
+    assert [spec.label for spec in build.MODELS.values()] == ["Model A v1.2", "Model M v1.2", "Model M v1.3"]
+    assert v12.vendor_commit == build.MODELS["a"].vendor_commit == build.VENDOR_COMMIT != v13.vendor_commit
+    assert v12.builtin_finger_joints == () and len(v13.builtin_finger_joints) == 4
+    # a file of another commit has its own place in the cache, also next to a local checkout of the pinned commit
+    cached = tmp_path / "cache" / "commits" / v13.vendor_commit / "file.usd"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(b"v1.3")
+    pinned = tmp_path / "checkout" / "file.usd"
+    pinned.parent.mkdir()
+    pinned.write_bytes(b"v1.2")
+    sha = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in (cached, pinned)}
+    cache, checkout = tmp_path / "cache", tmp_path / "checkout"
+    assert build.fetch_vendor_file("file.usd", sha[pinned], cache, checkout) == pinned
+    assert build.fetch_vendor_file("file.usd", sha[cached], cache, checkout, v13.vendor_commit) == cached
+    assert build.fetch_vendor_file("file.usd", sha[cached], cache, None, v13.vendor_commit) == cached
+    # the shipped planar variant: a layer over the robot asset, 22 upper-body joints and the planar chain free
+    stage = Usd.Stage.Open(str(RBY1_DIR / "rby1_m_v1.3_planar.usd"))
+    assert stage.GetRootLayer().GetCompositionAssetDependencies() == ["./rby1_m_v1.3.usd"]
+    free = sorted(
+        prim.GetName()
+        for prim in stage.Traverse()
+        if prim.IsA(UsdPhysics.Joint) and not prim.IsA(UsdPhysics.FixedJoint)
+    )
+    assert len(free) == 22 + len(PLANAR_JOINTS) and set(PLANAR_JOINTS) <= set(free)
+    assert not [name for name in free if name.startswith(("gripper_finger_", "wheel_"))]
+    provenance = (RBY1_DIR / "PROVENANCE.md").read_text()
+    assert provenance.count("- Vendor commit of this file:") == 1
+    assert f"- Vendor commit of this file: `{v13.vendor_commit}`" in provenance
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("side", ["right", "left"])
+def test_v13_hand_meshes_lie_inside_the_hand_capsule(side):
+    """Every mesh point of the v1.3 hand is inside the capsule the registry adds on ``link_*_arm_6``, with the
+    fingers closed as shipped and moved to the open end of their travel."""
+    Usd, UsdGeom, UsdPhysics = _usd_modules()
+    from rby1_lab.assets import rby1_models
+
+    capsule = next(c for c in rby1_models.M_V13.extra_capsules if c.link == f"link_{side}_arm_6")
+    assert capsule.rpy == (0.0, 0.0, 0.0)
+    center, half_length = np.array(capsule.xyz), 0.5 * capsule.length
+    stage = Usd.Stage.Open(str(RBY1_DIR / "rby1_m_v1.3.usd"))
+    bodies = {prim.GetName(): prim for prim in stage.Traverse() if prim.HasAPI(UsdPhysics.RigidBodyAPI)}
+    letter = side[0]
+    hand = [f"link_{side}_arm_6", f"ee_{side}", f"ee_finger_{letter}1", f"ee_finger_{letter}2"]
+    to_wrist = UsdGeom.Xformable(bodies[hand[0]]).ComputeLocalToWorldTransform(Usd.TimeCode.Default()).GetInverse()
+    travel = {}
+    for prim in stage.Traverse():
+        if prim.IsA(UsdPhysics.PrismaticJoint) and prim.GetName() in (
+            f"gripper_finger_{letter}1",
+            f"gripper_finger_{letter}2",
+        ):
+            joint = UsdPhysics.PrismaticJoint(prim)
+            limits = (joint.GetLowerLimitAttr().Get(), joint.GetUpperLimitAttr().Get())
+            axis = np.eye(3)["XYZ".index(joint.GetAxisAttr().Get())]
+            rotation = np.array(Gf_matrix(joint.GetLocalRot0Attr().Get()))
+            # the open end of the travel along the joint axis, in the frame of the gripper body (body 0)
+            travel[joint.GetBody1Rel().GetTargets()[0].name] = (rotation @ axis) * max(limits, key=abs)
+    assert set(travel) == set(hand[2:])
+
+    def depth(points: np.ndarray) -> float:
+        local = points - center
+        along = np.clip(local[:, 2], -half_length, half_length)
+        local[:, 2] -= along
+        return float((capsule.radius - np.linalg.norm(local, axis=1)).min())
+
+    gripper_rotation = np.array(
+        (
+            UsdGeom.Xformable(bodies[hand[1]]).ComputeLocalToWorldTransform(Usd.TimeCode.Default()) * to_wrist
+        ).ExtractRotationMatrix()
+    ).T
+    total = 0
+    for name in hand:
+        points = []
+        for prim in Usd.PrimRange(bodies[name], Usd.TraverseInstanceProxies()):
+            if prim.IsA(UsdGeom.Mesh):
+                matrix = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default()) * to_wrist
+                local = np.array(UsdGeom.Mesh(prim).GetPointsAttr().Get(), dtype=np.float64)
+                points.append(local @ np.array(matrix)[:3, :3] + np.array(matrix)[3, :3])
+        assert points, name
+        points = np.concatenate(points)
+        total += len(points)
+        assert depth(points.copy()) > 0.005, name
+        if name in travel:
+            assert depth(points + gripper_rotation @ travel[name]) > 0.005, f"{name} open"
+    assert total > 1000
+
+
+def Gf_matrix(quaternion) -> list[list[float]]:
+    """Rotation matrix (column vectors) of a USD quaternion."""
+    w, (x, y, z) = quaternion.GetReal(), quaternion.GetImaginary()
+    return [
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ]

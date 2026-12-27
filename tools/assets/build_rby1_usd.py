@@ -37,6 +37,10 @@ root through three driven planar joints (``base_x``, ``base_y``, ``base_yaw``) a
 Tasks that move the base through SE(2) velocity commands, as the robot's mobility command does, drive
 those joints instead of simulating the wheels.
 
+Model M v1.3 carries its gripper in the robot file, which the vendor added at a later commit than the v1.2 files
+(:attr:`ModelSpec.vendor_commit`): its robot asset ``rby1_m_v1.3.usd`` is patched like the others, no RB gripper is
+composed onto it, and ``rby1_m_v1.3_planar.usd`` references the robot asset itself with the built-in fingers locked.
+
 The script only needs ``pxr`` and ``numpy`` and runs without starting Isaac Sim. ``--check`` rebuilds every model
 into a temporary directory and compares it with the shipped files without writing below ``--output_dir``; it exits
 with 1 when a file differs, is missing or was not built:
@@ -149,6 +153,19 @@ class ModelSpec:
     """Name patterns (full match) of the wheel and roller joints locked in the planar-base variant."""
     keep_vendor_limits: tuple[str, ...] = ()
     """Joints whose vendor range stays where it is narrower than the robot allows (:func:`apply_core_joint_limits`)."""
+    version: str = "v1.2"
+    """Hardware version of the model, for the descriptions of its assets."""
+    vendor_commit: str = VENDOR_COMMIT
+    """Vendor commit of :attr:`source_file`. A model the vendor added later has its own, so that the files of the
+    other models stay the ones their assets were built from."""
+    builtin_finger_joints: tuple[str, ...] = ()
+    """Finger joints of a gripper built into the robot file, locked in the planar-base variant. A model that names
+    them gets no RB gripper composed onto it."""
+
+    @property
+    def label(self) -> str:
+        """Name of the model in the asset descriptions, e.g. ``Model M v1.2``."""
+        return f"Model {self.key.split('_', 1)[0].upper()} {self.version}"
 
 
 MODELS = {
@@ -176,6 +193,22 @@ MODELS = {
         wheels=("wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"),
         wheel_links=("wheel_fl_link", "wheel_fr_link", "wheel_rl_link", "wheel_rr_link"),
         wheel_joints=(r"wheel_[fr][lr]", r"wheel_[fr][lr]_roller_[0-9]+_joint"),
+    ),
+    "m_v1.3": ModelSpec(
+        key="m_v1.3",
+        source_file="model_v_1_3_m.usd",
+        source_sha256="226f5966da4123e73ea5d5a5f4b317e280427a5ea7bdd513100d2cbbc247f9c9",
+        output_file="rby1_m_v1.3.usd",
+        urdf_source="models/rby1m/urdf/model_v1.3.urdf",
+        urdf_sha256="dd86e3548ef4e2e2c57d86f67a3189b69bcef01ce8aa0eab275f9058e4954636",
+        urdf_output="urdf/rby1_m_v1.3.urdf",
+        core_urdf_sha256="dd86e3548ef4e2e2c57d86f67a3189b69bcef01ce8aa0eab275f9058e4954636",
+        wheels=("wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"),
+        wheel_links=("wheel_fl_link", "wheel_fr_link", "wheel_rl_link", "wheel_rr_link"),
+        wheel_joints=(r"wheel_[fr][lr]", r"wheel_[fr][lr]_roller_[0-9]+_joint"),
+        version="v1.3",
+        vendor_commit="4bb8828370bf3be8ef714099dd6f1acecaef0c21",
+        builtin_finger_joints=("gripper_finger_l1", "gripper_finger_l2", "gripper_finger_r1", "gripper_finger_r2"),
     ),
 }
 
@@ -257,6 +290,8 @@ class BuildReport:
     patches: list[str] = field(default_factory=list)
     output_file: str = ""
     source_file: str = ""
+    source_commit: str = VENDOR_COMMIT
+    """Vendor commit of the source file (:attr:`ModelSpec.vendor_commit`)."""
 
 
 GEAR_LOCKED_JOINTS = (r"torso_[0-5]", r"head_[0-1]", r"left_arm_[0-6]", r"(left|right)_wheel")
@@ -304,15 +339,20 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def fetch_vendor_file(source_file: str, sha256: str, cache_dir: Path, source_dir: Path | None) -> Path:
+def fetch_vendor_file(
+    source_file: str, sha256: str, cache_dir: Path, source_dir: Path | None, commit: str = VENDOR_COMMIT
+) -> Path:
     """Locate a vendor asset file, downloading it into the cache if needed.
 
     Args:
         source_file: Path of the file below the vendor repository's ``assets`` directory.
-        sha256: Expected SHA-256 of the file at :data:`VENDOR_COMMIT`.
-        cache_dir: Directory that caches downloaded vendor files.
-        source_dir: Optional local ``assets`` directory of a vendor checkout. When given, no
-            download happens.
+        sha256: Expected SHA-256 of the file at ``commit``.
+        cache_dir: Directory that caches downloaded vendor files of :data:`VENDOR_COMMIT`; the files of another
+            commit are cached in ``commits/<commit>`` below it.
+        source_dir: Optional local ``assets`` directory of a vendor checkout at :data:`VENDOR_COMMIT`. When given,
+            its files are not downloaded; a file of another commit is taken from the cache or downloaded as without
+            it, because that checkout does not hold it.
+        commit: Vendor commit the file is taken from.
 
     Returns:
         Path to a vendor file whose SHA-256 matches the pin.
@@ -320,13 +360,13 @@ def fetch_vendor_file(source_file: str, sha256: str, cache_dir: Path, source_dir
     Raises:
         RuntimeError: If the file hash differs from the pinned hash.
     """
-    if source_dir is not None:
+    if source_dir is not None and commit == VENDOR_COMMIT:
         path = source_dir / source_file
     else:
-        path = cache_dir / source_file
+        path = (cache_dir if commit == VENDOR_COMMIT else cache_dir / "commits" / commit) / source_file
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            url = f"https://raw.githubusercontent.com/{VENDOR_REPO}/{VENDOR_COMMIT}/assets/{source_file}"
+            url = f"https://raw.githubusercontent.com/{VENDOR_REPO}/{commit}/assets/{source_file}"
             print(f"downloading {url}")
             urllib.request.urlretrieve(url, path)
     actual = sha256_of(path)
@@ -942,17 +982,19 @@ def prune_leftovers(stage: Usd.Stage) -> dict[str, int]:
     return removed
 
 
-def write_layer_metadata(stage: Usd.Stage, description: str, source_file: str, source_sha256: str) -> None:
-    """Replace vendor authoring metadata with a provenance note."""
+def write_layer_metadata(
+    stage: Usd.Stage, description: str, source_file: str, source_sha256: str, commit: str = VENDOR_COMMIT
+) -> None:
+    """Replace vendor authoring metadata with a provenance note naming the vendor file and its commit."""
     layer = stage.GetRootLayer()
     layer.documentation = (
         f"{description} for Isaac Lab. Built by rby1_lab tools/assets/build_rby1_usd.py"
-        f" from {VENDOR_REPO}@{VENDOR_COMMIT} assets/{source_file} (sha256 {source_sha256})."
+        f" from {VENDOR_REPO}@{commit} assets/{source_file} (sha256 {source_sha256})."
     )
     layer.customLayerData = {
         "rby1_lab": {
             "vendor_repo": VENDOR_REPO,
-            "vendor_commit": VENDOR_COMMIT,
+            "vendor_commit": commit,
             "vendor_file": source_file,
             "vendor_sha256": source_sha256,
         }
@@ -1071,10 +1113,11 @@ def build_model(
         A report of the applied patches.
     """
     report = BuildReport(
-        model=f"Model {spec.key.upper()} v1.2",
+        model=spec.label,
         source_sha256=spec.source_sha256,
         output_file=spec.output_file,
         source_file=spec.source_file,
+        source_commit=spec.vendor_commit,
     )
     stage = Usd.Stage.Open(str(source))
     before = summarize(stage)
@@ -1125,7 +1168,7 @@ def build_model(
         f"Removed {removed['render']} `/Render` prim and {removed['unreferenced_prototypes']} unreferenced"
         f" `{PROTOTYPE_PREFIX}_*` prims."
     )
-    write_layer_metadata(stage, f"RB-Y1 Model {spec.key.upper()} v1.2", spec.source_file, spec.source_sha256)
+    write_layer_metadata(stage, f"RB-Y1 {spec.label}", spec.source_file, spec.source_sha256, spec.vendor_commit)
     report.patches.append("Replaced the layer documentation and custom layer data with provenance metadata.")
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1370,10 +1413,25 @@ def lock_revolute_joints(stage: Usd.Stage, locked_path: Sdf.Path, patterns: tupl
     Returns:
         Names of the locked joints.
     """
+    return _lock_joints(stage, locked_path, patterns, UsdPhysics.RevoluteJoint)
+
+
+def lock_prismatic_joints(stage: Usd.Stage, locked_path: Sdf.Path, patterns: tuple[str, ...]) -> list[str]:
+    """Deactivate the prismatic joints whose names match and replace each by a fixed joint of the same bodies, as
+    :func:`lock_revolute_joints` does for revolute joints: the bodies are held where the joint is at zero.
+
+    Returns:
+        Names of the locked joints.
+    """
+    return _lock_joints(stage, locked_path, patterns, UsdPhysics.PrismaticJoint)
+
+
+def _lock_joints(stage: Usd.Stage, locked_path: Sdf.Path, patterns: tuple[str, ...], joint_class) -> list[str]:
+    """Replace the joints of ``joint_class`` whose names match by fixed joints of the same bodies and frames."""
     pattern = _joint_pattern(patterns)
     locked = []
     for prim in list(stage.Traverse()):
-        if not (prim.IsA(UsdPhysics.RevoluteJoint) and pattern.fullmatch(prim.GetName())):
+        if not (prim.IsA(joint_class) and pattern.fullmatch(prim.GetName())):
             continue
         joint = UsdPhysics.Joint(prim)
         body0, body1 = joint.GetBody0Rel().GetTargets()[0], joint.GetBody1Rel().GetTargets()[0]
@@ -1604,7 +1662,8 @@ def compose_robot_with_grippers(
 def compose_planar_base(spec: ModelSpec, output_dir: Path, urdf: Path) -> BuildReport:
     """Compose the gripper asset into a variant whose base moves on three driven planar joints.
 
-    The composed file is a thin layer that references ``rby1_<model>_gripper.usd`` and
+    The composed file is a thin layer that references ``rby1_<model>_gripper.usd`` (the robot asset itself for a
+    model with a built-in gripper, whose fingers it locks at the closed position) and
 
     * locks the wheel (and, on Model M, roller) joints with fixed joints and switches the wheel
       colliders off: nothing rolls, so the wheels must not touch the ground;
@@ -1628,8 +1687,10 @@ def compose_planar_base(spec: ModelSpec, output_dir: Path, urdf: Path) -> BuildR
     Raises:
         RuntimeError: If the composed asset violates an invariant.
     """
-    source_file = spec.output_file.replace(".usd", "_gripper.usd")
+    builtin_gripper = bool(spec.builtin_finger_joints)
+    source_file = spec.output_file if builtin_gripper else spec.output_file.replace(".usd", "_gripper.usd")
     output_file = spec.output_file.replace(".usd", "_planar.usd")
+    carried = "its built-in grippers" if builtin_gripper else "RB grippers"
     output = output_dir / output_file
     robot_stage = Usd.Stage.Open(str(output_dir / source_file))
     robot_root = robot_stage.GetDefaultPrim()
@@ -1644,7 +1705,7 @@ def compose_planar_base(spec: ModelSpec, output_dir: Path, urdf: Path) -> BuildR
     stage.SetDefaultPrim(root)
     joints_path = root.GetPath().AppendChild("joints")
     report = BuildReport(
-        model=f"Model {spec.key.upper()} v1.2 with RB grippers on a planar base",
+        model=f"{spec.label} with {carried} on a planar base",
         source_sha256="",
         output_file=output_file,
         source_file=source_file,
@@ -1668,6 +1729,16 @@ def compose_planar_base(spec: ModelSpec, output_dir: Path, urdf: Path) -> BuildR
         f" and disabled {disabled} colliders below {', '.join(f'`{link}`' for link in spec.wheel_links)}."
     )
 
+    if builtin_gripper:
+        # the RB grippers are locked when they are composed onto a robot; a built-in gripper is locked here
+        fingers = lock_prismatic_joints(stage, root.GetPath().AppendChild("joints_locked"), spec.builtin_finger_joints)
+        if sorted(fingers) != sorted(spec.builtin_finger_joints):
+            raise RuntimeError(f"locked the finger joints {fingers}, expected {spec.builtin_finger_joints}")
+        report.patches.append(
+            f"Locked the built-in gripper's finger joints {', '.join(f'`{name}`' for name in sorted(fingers))} at the"
+            " closed position with fixed joints of the same bodies and frames."
+        )
+
     # the planar chain: fixed root and dummy bodies at the pose of the base, joined by driven joints
     base = stage.GetPrimAtPath(root.GetPath().AppendChild(ROOT_LINK_NAME))
     base_transform = UsdGeom.Xformable(base).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
@@ -1690,7 +1761,7 @@ def compose_planar_base(spec: ModelSpec, output_dir: Path, urdf: Path) -> BuildR
         f" `{ROOT_LINK_NAME}` with velocity drives {PLANAR_DRIVE}, and moved the articulation root to `{root_path}`."
     )
     layer.documentation = (
-        f"RB-Y1 Model {spec.key.upper()} v1.2 with RB grippers on a planar base (fixed root, joints base_x, base_y,"
+        f"RB-Y1 {spec.label} with {carried} on a planar base (fixed root, joints base_x, base_y,"
         f" base_yaw; wheels locked) for Isaac Lab. Composed by rby1_lab tools/assets/build_rby1_usd.py from"
         f" {source_file}."
     )
@@ -1758,6 +1829,9 @@ def write_provenance(reports: list[BuildReport], output_dir: Path) -> None:
         lines += [f"## `{report.output_file}` ({report.model})", ""]
         if report.source_sha256:
             lines.append(f"- Source: `assets/{report.source_file}`, sha256 `{report.source_sha256}`")
+            # only for a file of another commit, so that the record of the other files keeps its text
+            if report.source_commit != VENDOR_COMMIT:
+                lines.append(f"- Vendor commit of this file: `{report.source_commit}`")
         else:
             lines.append(f"- Composed from: {report.source_file}")
         lines += [
@@ -1792,7 +1866,13 @@ def build_all(models: list[str], output_dir: Path, cache_dir: Path, source_dir: 
     urdfs = {key: fetch_reference_urdf(MODELS[key], output_dir) for key in MODELS}
     # the grippers are shared by both models and built from Model M's URDF; checked before any asset is written, so a
     # mismatch leaves the shipped set consistent
-    check_shared_gripper_links({MODELS[key].urdf_output: ElementTree.parse(urdfs[key]).getroot() for key in MODELS})
+    check_shared_gripper_links(
+        {
+            MODELS[key].urdf_output: ElementTree.parse(urdfs[key]).getroot()
+            for key in MODELS
+            if not MODELS[key].builtin_finger_joints
+        }
+    )
     core_limits = {
         MODELS[key].urdf_output.rsplit("/", 1)[-1]: core_joint_limits(
             ElementTree.parse(urdfs[key]).getroot(),
@@ -1802,7 +1882,7 @@ def build_all(models: list[str], output_dir: Path, cache_dir: Path, source_dir: 
     }
     for key in models:
         spec = MODELS[key]
-        source = fetch_vendor_file(spec.source_file, spec.source_sha256, cache_dir, source_dir)
+        source = fetch_vendor_file(spec.source_file, spec.source_sha256, cache_dir, source_dir, spec.vendor_commit)
         reports.append(
             build_model(spec, source, output_dir, urdfs[key], core_limits[spec.urdf_output.rsplit("/", 1)[-1]])
         )
@@ -1813,6 +1893,10 @@ def build_all(models: list[str], output_dir: Path, cache_dir: Path, source_dir: 
     for key in models:
         spec = MODELS[key]
         urdf = urdfs[key]
+        if spec.builtin_finger_joints:
+            # the robot file carries its gripper: there is nothing to compose onto it
+            reports.append(compose_planar_base(spec, output_dir, urdf))
+            continue
         reports.append(compose_robot_with_grippers(spec, output_dir, urdf))
         reports.append(compose_robot_with_grippers(spec, output_dir, urdf, actuated_side="right"))
         if key == "a":
