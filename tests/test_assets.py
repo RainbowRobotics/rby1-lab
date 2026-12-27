@@ -856,7 +856,7 @@ def test_no_model_keeps_a_vendor_range():
 def test_shipped_core_ranges_narrow_nothing():
     """The core (v0.12.0) is built with the reference URDF's rby1-sdk release, so no range is narrower."""
     document = json.loads((RBY1_DIR / "urdf" / "core_joint_limits.json").read_text())
-    assert document["limits"] == {"rby1_a_v1.2.urdf": {}, "rby1_m_v1.2.urdf": {}}
+    assert document["limits"] == {"rby1_a_v1.2.urdf": {}, "rby1_m_v1.2.urdf": {}, "rby1_m_v1.3.urdf": {}}
 
 
 @pytest.mark.unit

@@ -4,6 +4,7 @@
  "reference_urdf": "https://github.com/RainbowRobotics/rby1-sdk/tree/1ac54c70b6f87668281770295dccab9ad3063614",
  "limits": {
   "rby1_a_v1.2.urdf": {},
-  "rby1_m_v1.2.urdf": {}
+  "rby1_m_v1.2.urdf": {},
+  "rby1_m_v1.3.urdf": {}
  }
 }
