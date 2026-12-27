@@ -452,6 +452,19 @@ def _require_model_of(model: pin.Model, urdf: Path) -> None:
         raise ValueError(f"The model's bodies {names} are not where those of {Path(urdf).name} are: {advice}.")
 
 
+def motion_urdf(metadata: dict, urdf: str | Path | None = None) -> Path:
+    """The robot description a tool reads a motion file with: ``urdf`` if one is given, else the copy of the hardware
+    version the motion was made for (its metadata ``robot_model``; Model M v1.2 for a motion that names none).
+
+    A tool that defaulted to one version would check a motion of another against the wrong joint ranges and ratings,
+    and one that writes the motion again would record it as that version's.
+
+    Raises:
+        ValueError: The motion names a model the registry does not have.
+    """
+    return Path(urdf) if urdf is not None else rby1_models.motion_model(metadata).urdf
+
+
 def read_motion(path: Path) -> tuple[float, np.ndarray, np.ndarray, dict]:
     """Frame rate [Hz], joint positions (T, 22) in :data:`JOINT_NAMES` order [rad], base pose (T, 3) and metadata of a
     motion file, for :func:`check_motion`.

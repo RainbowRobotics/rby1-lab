@@ -57,6 +57,7 @@ from motion_io import (
     SUPPORT_POLYGON,
     WHEEL_SPEED_LIMIT,
     load_floating_model,
+    motion_urdf,
     read_motion,
     support_edge_distances,
     support_zmp,
@@ -339,7 +340,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("motion", type=Path, help="Motion file to shape (retarget_dance.py output).")
     parser.add_argument("output", type=Path, help="Motion file to write.")
-    parser.add_argument("--urdf", type=Path, default=DEFAULT_URDF)
+    parser.add_argument(
+        "--urdf",
+        type=Path,
+        default=None,
+        help="Robot description (default: the copy of the hardware version the motion names in its metadata, Model M"
+        " v1.2 for a motion that names none).",
+    )
     add_arguments(parser)
     return parser
 
@@ -348,12 +355,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     settings = settings_from(args)
     fps, joint_pos, base_pose, metadata = read_motion(args.motion)
-    pose, report = shape_base(fps, joint_pos, base_pose, settings, args.urdf)
+    urdf = motion_urdf(metadata, args.urdf)
+    pose, report = shape_base(fps, joint_pos, base_pose, settings, urdf)
     # the stored check describes the path before; write_motion takes it again on the shaped one
     metadata = {k: v for k, v in metadata.items() if k != "feasibility"}
     metadata["support_shaping"] = {"enabled": True, "source": args.motion.name, **report}
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    feasibility = write_motion(args.output, fps, joint_pos, pose, metadata, urdf=args.urdf)
+    feasibility = write_motion(args.output, fps, joint_pos, pose, metadata, urdf=urdf)
     print(f"wrote {args.output}")
     print(json.dumps({"support_shaping": report, "support": feasibility["support"]}, indent=1))
     for line in verdict_messages(feasibility):

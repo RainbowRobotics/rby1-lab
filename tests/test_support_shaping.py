@@ -269,3 +269,23 @@ def test_crisp_v8_heading_is_crisp_v7_heading_through_the_stage():
     # the stored file's own check agrees with the report
     assert stored["feasibility"]["support"]["min_support_margin_cm"] == pytest.approx(5.09, abs=0.01)
     assert stored["support_shaping"]["source"].endswith("upload_63-77_crisp_v7_heading.npz")
+
+
+@pytest.mark.unit
+def test_command_line_shapes_a_motion_with_the_model_it_was_made_for(tmp_path, capsys):
+    from rby1_lab.assets import rby1_models
+
+    joint_pos, base_pose = _base_shake()
+    urdf = rby1_models.M_V13.urdf
+    source, output = tmp_path / "shake_v13.npz", tmp_path / "shaken_v13.npz"
+    motion_io.write_motion(source, FPS, joint_pos, base_pose, {"source": "test"}, urdf=urdf)
+    assert support_shaping.main([str(source), str(output)]) == 0
+    capsys.readouterr()
+    _, source_joints, source_base, _ = motion_io.read_motion(source)
+    _, _, shaped_base, metadata = motion_io.read_motion(output)
+    # shaped with the v1.3 masses, and still a v1.3 motion: the v1.2 default would have recorded it as v1.2's
+    assert metadata["robot_model"] == rby1_models.motion_model_record(urdf)
+    expected, _ = shape_base(FPS, source_joints, source_base, SupportShapingSettings(), urdf)
+    assert np.allclose(shaped_base, expected, atol=1e-6)
+    other, _ = shape_base(FPS, source_joints, source_base, SupportShapingSettings())
+    assert not np.allclose(expected, other, atol=1e-6)

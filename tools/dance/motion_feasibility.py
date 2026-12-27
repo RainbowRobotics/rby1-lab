@@ -44,11 +44,11 @@ if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
 from motion_io import (  # noqa: E402
-    DEFAULT_URDF,
     TORQUE_MARGIN,
     check_motion,
     feasibility_verdict,
     load_model,
+    motion_urdf,
     read_motion,
     verdict_exit_status,
     verdict_messages,
@@ -56,16 +56,20 @@ from motion_io import (  # noqa: E402
 )
 
 
-def recheck(path: Path, urdf: Path = DEFAULT_URDF, margin: float = TORQUE_MARGIN) -> dict:
+def recheck(path: Path, urdf: Path | None = None, margin: float = TORQUE_MARGIN) -> dict:
     """The check of a motion file with today's tables: the file, its sha256, frames and rate, the URDF, the margin, the
     new ``feasibility`` block and the verdict of the block stored in the file (None if it has none).
 
+    Without ``urdf`` the motion is checked against the hardware version it was made for
+    (:func:`motion_io.motion_urdf`).
+
     Raises:
         OSError: The motion or the URDF cannot be opened.
-        ValueError: The motion is not one (:func:`motion_io.read_motion`).
+        ValueError: The motion is not one (:func:`motion_io.read_motion`), or names a robot model that is not known.
     """
-    path, urdf = Path(path), Path(urdf)
+    path = Path(path)
     fps, joint_pos, base_pose, metadata = read_motion(path)
+    urdf = motion_urdf(metadata, urdf)
     if not urdf.is_file():
         raise FileNotFoundError(f"No robot description at {urdf}.")
     stored = metadata.get("feasibility")
@@ -98,7 +102,13 @@ def summary(result: dict) -> dict:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("motion", type=Path, help="Motion file (.npz), e.g. a bundle's motion.npz.")
-    parser.add_argument("--urdf", type=Path, default=DEFAULT_URDF, help="Robot description (default: Model M v1.2).")
+    parser.add_argument(
+        "--urdf",
+        type=Path,
+        default=None,
+        help="Robot description (default: the copy of the hardware version the motion names in its metadata, Model M"
+        " v1.2 for a motion that names none).",
+    )
     parser.add_argument(
         "--margin",
         type=float,
@@ -130,7 +140,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     block = result["feasibility"]
     print(
         f"{result['motion']}: {result['frames']} frames at {result['fps']:g} Hz ({block['duration_s']} s),"
-        f" sha256 {result['sha256'][:12]}, torque margin {result['margin']:g}"
+        f" sha256 {result['sha256'][:12]}, torque margin {result['margin']:g}, robot description"
+        f" {Path(result['urdf']).name}"
     )
     print(json.dumps(summary(result), indent=1))
     for line in verdict_messages(block):

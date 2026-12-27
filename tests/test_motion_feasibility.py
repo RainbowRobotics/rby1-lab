@@ -253,3 +253,39 @@ def test_retarget_strict_exits_1_on_a_warning_and_writes_the_motion_either_way(t
         }
     assert strict.exit_code == 1 and default.exit_code == 0
     np.testing.assert_array_equal(strict.arrays["dof_positions"], default.arrays["dof_positions"])
+
+
+@pytest.mark.unit
+def test_motion_is_checked_against_the_hardware_version_it_was_made_for(tmp_path, capsys):
+    from rby1_lab.assets import rby1_models
+
+    v13_urdf = rby1_models.M_V13.urdf
+    # right_arm_5 at 55 deg: inside the v1.2 range, outside the v1.3 one (50 deg)
+    joint_pos = _stance(50)
+    joint_pos[:, motion_io.JOINT_NAMES.index("right_arm_5")] = np.radians(55.0)
+    files = {}
+    for key, urdf in (("m_v1.2", motion_io.DEFAULT_URDF), ("m_v1.3", v13_urdf)):
+        files[key] = tmp_path / f"{key}.npz"
+        motion_io.write_motion(files[key], 100.0, joint_pos, np.zeros((50, 3)), {"source": "test"}, urdf=urdf)
+
+    def violations(path, *urdf) -> tuple[str, list[str]]:
+        result = motion_feasibility.recheck(path, *urdf)
+        entries = result["feasibility"]["limit_violations"]
+        return Path(result["urdf"]).name, [name for name in motion_io.JOINT_NAMES if any(name in e for e in entries)]
+
+    assert violations(files["m_v1.2"]) == (motion_io.DEFAULT_URDF.name, [])
+    assert violations(files["m_v1.3"]) == (v13_urdf.name, ["right_arm_5"])
+    # a URDF that is named is the one used, whatever the motion says
+    assert violations(files["m_v1.3"], motion_io.DEFAULT_URDF) == (motion_io.DEFAULT_URDF.name, [])
+    assert violations(files["m_v1.2"], v13_urdf) == (v13_urdf.name, ["right_arm_5"])
+    code, out, _ = _check(capsys, files["m_v1.3"])
+    assert code == 1 and f"robot description {v13_urdf.name}" in out.splitlines()[0]
+    code, out, _ = _check(capsys, files["m_v1.2"])
+    assert code == 0 and f"robot description {motion_io.DEFAULT_URDF.name}" in out.splitlines()[0]
+    # a motion of a model that is not known cannot be checked
+    metadata = {"source": "test", "robot_model": {"key": "m_v9"}}
+    unknown = tmp_path / "unknown.npz"
+    with np.load(files["m_v1.2"], allow_pickle=False) as data:
+        np.savez(unknown, **{k: data[k] for k in data.files if k != "metadata"}, metadata=json.dumps(metadata))
+    code, _, err = _check(capsys, unknown)
+    assert code == 2 and "m_v9" in err
