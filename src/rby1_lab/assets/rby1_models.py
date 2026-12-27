@@ -144,6 +144,21 @@ M_V12 = RobotModel(
     drive=M_V12_DRIVE,
 )
 
+M_V13_HAND_CAPSULES = tuple(
+    LinkCapsule(link=f"link_{side}_arm_6", xyz=(0.0, 0.0, -0.08), rpy=(0.0, 0.0, 0.0), radius=0.07, length=0.15)
+    for side in ("right", "left")
+)
+"""Capsule of each v1.3 hand: the roll housing, the gripper body and its fingers, open or closed.
+
+The URDF gives ``link_*_arm_6`` no shape. On v1.2 the hand hangs on the ``link_*_arm_5`` capsule's own axis and stays
+inside it; the v1.3 roll joint swings the hand about x, out of that capsule: the gripper's root leaves its axis by
+6 cm at 30 deg of roll and 12.5 cm at 90 deg. The capsule runs along the hand's axis from 0.5 cm to 15.5 cm below the
+roll joint with a radius of 7 cm. Every vertex of the hand's meshes (rby1-sdk v0.10.2: ``LINK_13_WR``, ``EE_GR_TF``,
+``EE_FINGER`` with the fingers at either end of their travel; the fingertips are 18.6 cm below the joint, the widest
+vertex 6.3 cm from the axis) lies 6 mm or more inside it (``tests/test_self_collision.py``).
+
+The robot's own self-collision check has no such shape: it reads the robot's model (``deploy/``)."""
+
 M_V13 = RobotModel(
     key="m_v1.3",
     name="M",
@@ -151,6 +166,7 @@ M_V13 = RobotModel(
     urdf_file="rby1_m_v1.3.urdf",
     planar_usd_file="rby1_m_v1.3_planar.usd",
     drive=M_V13_DRIVE,
+    extra_capsules=M_V13_HAND_CAPSULES,
 )
 
 MODELS = {model.key: model for model in (M_V12, M_V13)}
@@ -158,6 +174,13 @@ MODELS = {model.key: model for model in (M_V12, M_V13)}
 
 DEFAULT_MODEL = M_V12
 """Model of the dances made before the versions were told apart: a motion or a bundle that names none is for it."""
+
+
+def extra_capsules(urdf: str | Path) -> tuple[LinkCapsule, ...]:
+    """Collision capsules a model adds to those of its URDF copy (:attr:`RobotModel.extra_capsules`); none for a file
+    that is no registered model's, without a warning."""
+    model = registered_model(urdf)
+    return () if model is None else model.extra_capsules
 
 
 def registered_model(urdf: str | Path) -> RobotModel | None:

@@ -25,6 +25,8 @@ from rby1_lab.tasks.dance.mdp.capsules import (
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "dance"))
 
+M_V13_URDF = DEFAULT_URDF.with_name("rby1_m_v1.3.urdf")
+
 
 @pytest.mark.unit
 def test_segment_distance_cases():
@@ -42,17 +44,18 @@ def test_segment_distance_cases():
 
 
 @pytest.mark.unit
-def test_capsules_match_coal_model():
+@pytest.mark.parametrize("urdf", [DEFAULT_URDF, M_V13_URDF], ids=lambda p: p.stem)
+def test_capsules_match_coal_model(urdf):
     pin = pytest.importorskip("pinocchio")
     from collision_model import build_collision_model
     from motion_io import JOINT_NAMES
     from retarget_dance import reduced_model
 
-    capsules = load_capsules()
-    pairs = capsule_pairs(capsules)
-    _, model = reduced_model(DEFAULT_URDF)
+    capsules = load_capsules(urdf)
+    pairs = capsule_pairs(capsules, urdf)
+    _, model = reduced_model(urdf)
     data = model.createData()
-    geometry, coal_pairs = build_collision_model(model, DEFAULT_URDF)
+    geometry, coal_pairs = build_collision_model(model, urdf)
     assert [c.link for c in capsules] == [g.name.rsplit("_", 1)[0] for g in geometry.geometryObjects]
     assert [f"{capsules[i].link}-{capsules[j].link}" for i, j in pairs] == coal_pairs
 
@@ -135,3 +138,94 @@ def test_forearm_capsule_contains_the_tool_flange_and_closed_fingertips(side):
         distance = np.linalg.norm(in_arm_5 - (start + along * (end - start)))
         assert distance < capsule.radius, point
     assert flange[2] == pytest.approx(-0.1261) and RBY1_GRIPPER_TCP_OFFSET[2] == pytest.approx(-0.2616)
+
+
+@pytest.mark.unit
+def test_v13_adds_a_hand_capsule_on_each_roll_link():
+    from collision_model import links_without_capsule
+
+    from rby1_lab.assets import rby1_models
+
+    capsules = load_capsules(M_V13_URDF)
+    pairs = capsule_pairs(capsules, M_V13_URDF)
+    links = [capsule.link for capsule in capsules]
+    hands = ["link_right_arm_6", "link_left_arm_6"]
+    # the URDF's 17 capsules as on v1.2, then the hands'
+    assert links[:17] == [capsule.link for capsule in load_capsules()] and links[17:] == hands
+    assert [capsule.link for capsule in rby1_models.M_V13.extra_capsules] == hands
+    assert rby1_models.M_V12.extra_capsules == () and rby1_models.extra_capsules(DEFAULT_URDF) == ()
+    names = {f"{capsules[i].link}-{capsules[j].link}" for i, j in pairs}
+    # each hand is kept off the torso and the other arm, the other hand included; not off its own arm
+    for hand, other in (("right", "left"), ("left", "right")):
+        own = {name for name in names if f"link_{hand}_arm_6" in name.split("-")}
+        partners = {link for name in own for link in name.split("-")} - {f"link_{hand}_arm_6"}
+        assert partners == {
+            *(f"link_torso_{i}" for i in (0, 1, 2, 4, 5)),
+            *(f"link_{other}_arm_{i}" for i in range(7)),
+        }
+    assert "link_right_arm_6-link_left_arm_6" in names
+    # 92 pairs of the URDF's capsules, 5 torso and 6 arm links for each hand, and the two hands
+    assert len(pairs) == 92 + 2 * (5 + 6) + 1
+    # with their capsule the roll links are no longer unprotected; on v1.2 they hang inside the forearm capsule
+    assert not set(hands) & set(links_without_capsule(M_V13_URDF))
+    assert set(hands) <= set(links_without_capsule(DEFAULT_URDF))
+
+
+M_V13_HAND_EXTREMES = [
+    # the roll housing's upper corner and top
+    (0.0530, 0.0037, 0.0293),
+    (0.0400, 0.0, 0.0325),
+    # the gripper body where it is widest
+    (-0.0167, -0.0598, -0.1170),
+    (-0.0167, 0.0598, -0.1170),
+    # the fingers at the open end of their travel: widest, tip corners, lowest
+    (-0.0065, 0.0630, -0.1235),
+    (0.0065, -0.0630, -0.1235),
+    (0.0082, -0.0560, -0.1835),
+    (-0.0082, 0.0560, -0.1835),
+    (-0.0082, 0.0500, -0.1855),
+    # the closed fingers' tips
+    (0.0089, -0.0040, -0.1854),
+    (0.0082, 0.0030, -0.1855),
+]
+"""Vertices of the v1.3 hand's meshes that come closest to the hand capsule's surface, in the frame of
+``link_*_arm_6`` [m] (rby1-sdk v0.10.2: ``LINK_13_WR``, ``EE_GR_TF``, ``EE_FINGER`` at either end of the fingers'
+travel; both hands, which mirror each other within 0.2 mm)."""
+
+
+def _depth(capsule, point: np.ndarray) -> float:
+    """How far a point in the capsule's link frame lies inside the capsule's surface [m]; negative outside."""
+    local = point - capsule.position
+    axis = capsule.rotation[:, 2]
+    along = np.clip(local @ axis, -capsule.half_length, capsule.half_length)
+    return capsule.radius - float(np.linalg.norm(local - along * axis))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("side", ["right", "left"])
+def test_v13_hand_capsule_holds_the_hand_which_the_forearm_capsule_does_not(side):
+    capsules = load_capsules(M_V13_URDF)
+    hand = next(c for c in capsules if c.link == f"link_{side}_arm_6")
+    forearm = next(c for c in capsules if c.link == f"link_{side}_arm_5")
+    assert (hand.radius, hand.half_length) == (pytest.approx(0.07), pytest.approx(0.075))
+    np.testing.assert_allclose(hand.position, [0.0, 0.0, -0.08], atol=1e-12)
+    # the capsule turns with the hand, so the hand is inside at every roll: 5 mm or more at its extremes
+    points = np.array(M_V13_HAND_EXTREMES)
+    assert min(_depth(hand, point) for point in points) > 0.005
+    # the roll link turns about x at the forearm link's origin (the URDF gives the joint no offset): seen from the
+    # forearm, whose capsule holds a v1.2 hand, the hand swings out as it rolls
+    joints = {joint.get("name"): joint for joint in ElementTree.parse(M_V13_URDF).getroot().findall("joint")}
+    roll_joint = joints[f"{side}_arm_6"]
+    assert roll_joint.find("axis").get("xyz") == "1 0 0"
+    rotation, origin = _origin(roll_joint)
+    np.testing.assert_allclose(rotation, np.eye(3), atol=1e-12)
+    np.testing.assert_allclose(origin, 0.0, atol=1e-12)
+
+    def outside_forearm(roll_deg: float) -> float:
+        angle = np.radians(roll_deg)
+        about_x = np.array([[1.0, 0.0, 0.0], [0.0, np.cos(angle), -np.sin(angle)], [0.0, np.sin(angle), np.cos(angle)]])
+        return -min(_depth(forearm, about_x @ point) for point in points)
+
+    assert outside_forearm(0.0) < 0.0
+    assert outside_forearm(45.0) > 0.03 and outside_forearm(-45.0) > 0.03
+    assert outside_forearm(90.0) > 0.09 and outside_forearm(-90.0) > 0.09

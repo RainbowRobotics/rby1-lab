@@ -13,10 +13,14 @@ What the shapes cover (Model M v1.2): 17 capsules on torso_0-2, torso_4-5 and ar
 ``link_*_arm_5`` capsule (radius 7.5 cm, on the arm_6 axis) holds arm_6 and the closed gripper, which have none of
 their own. The head, the base and torso_3 have no capsule: nothing keeps an arm off them
 (:func:`links_without_capsule`).
+
+Model M v1.3: its roll joint swings the hand out of the ``link_*_arm_5`` capsule, so its registry entry adds a capsule
+on each ``link_*_arm_6`` (``rby1_lab.assets.rby1_models``), which is built here after the URDF's.
 """
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -24,6 +28,13 @@ import coal
 import numpy as np
 import pinocchio as pin
 from scipy.spatial.transform import Rotation
+
+try:
+    from rby1_lab.assets import rby1_models
+except ModuleNotFoundError:
+    # a checkout without the package installed: the registry is a standard-library file in its source tree
+    sys.path.append(str(Path(__file__).resolve().parents[2] / "src"))
+    from rby1_lab.assets import rby1_models
 
 ARM_PREFIXES = ("link_right_arm_", "link_left_arm_")
 """The links of each arm: a model without a capsule on either arm leaves that arm unprotected."""
@@ -42,18 +53,21 @@ def links_without_capsule(urdf: Path, prefixes: tuple[str, ...] = MOVING_PREFIXE
     """Links of the URDF whose names start with one of ``prefixes`` and that have no capsule, sorted by name.
 
     These links are not kept clear by the self-collision barrier unless another capsule holds them: on Model M v1.2
-    ``link_*_arm_6`` lies inside the ``link_*_arm_5`` capsule, the head links inside none.
+    ``link_*_arm_6`` lies inside the ``link_*_arm_5`` capsule, the head links inside none. A capsule the URDF's
+    hardware version adds (``rby1_models.extra_capsules``) counts as the link's own.
     """
     root = ElementTree.parse(urdf).getroot()
+    added = {capsule.link for capsule in rby1_models.extra_capsules(urdf)}
     return sorted(
         link.get("name")
         for link in root.findall("link")
-        if link.get("name", "").startswith(prefixes) and not _capsule_collisions(link)
+        if link.get("name", "").startswith(prefixes) and not _capsule_collisions(link) and link.get("name") not in added
     )
 
 
 def build_collision_model(model: pin.Model, urdf: Path) -> tuple[pin.GeometryModel, list[str]]:
-    """Capsules of the URDF on the frames of ``model``, and pairs between moving links and the others.
+    """Capsules of the URDF on the frames of ``model``, followed by those its hardware version adds
+    (``rby1_models.extra_capsules``), and pairs between moving links and the others.
 
     Pairs of links that share a joint are skipped, as in the robot's check.
 
@@ -80,6 +94,22 @@ def build_collision_model(model: pin.Model, urdf: Path) -> tuple[pin.GeometryMod
             shape = coal.Capsule(float(capsule.get("radius")), float(capsule.get("length")))
             placement = frame.placement * local
             geometry.addGeometryObject(pin.GeometryObject(f"{name}_{k}", frame.parentJoint, frame_id, placement, shape))
+    for extra in rby1_models.extra_capsules(urdf):
+        if not model.existFrame(extra.link):
+            continue
+        frame_id = model.getFrameId(extra.link)
+        frame = model.frames[frame_id]
+        local = pin.SE3(Rotation.from_euler("xyz", extra.rpy).as_matrix(), np.array(extra.xyz))
+        # "extra" keeps the name apart from a URDF capsule of the same link, whose index is a number
+        geometry.addGeometryObject(
+            pin.GeometryObject(
+                f"{extra.link}_extra",
+                frame.parentJoint,
+                frame_id,
+                frame.placement * local,
+                coal.Capsule(extra.radius, extra.length),
+            )
+        )
     names = [g.name.rsplit("_", 1)[0] for g in geometry.geometryObjects]
     # before the first frame: without shapes an arm would pass through the torso unnoticed
     bare = [prefix for prefix in ARM_PREFIXES if not any(name.startswith(prefix) for name in names)]

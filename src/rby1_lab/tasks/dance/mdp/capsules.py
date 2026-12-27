@@ -9,7 +9,7 @@ The capsules are the shapes the robot's own model (rby1-sdk) uses for its self-c
 ones the retargeting tool keeps apart (``tools/dance/collision_model.py``, same pair rules). Simulated
 self-collision stays off: the vendor's collision meshes overlap at rest.
 
-What they cover in the URDF copies of this repository (``rby1_m_v1.2.urdf``, which the task and the retargeter
+What they cover in the v1.2 URDF copies of this repository (``rby1_m_v1.2.urdf``, which the task and the retargeter
 read, and ``rby1_a_v1.2.urdf``): 17 capsules, on ``link_torso_0/1/2/4/5`` and on ``link_right_arm_0`` to
 ``link_right_arm_5`` and ``link_left_arm_0`` to ``link_left_arm_5``, in 92 checked pairs. The ``link_*_arm_5``
 capsule (radius 0.075 m, axis from +0.025 to -0.196 m along the arm_6 axis) contains the wrist (``link_*_arm_6``),
@@ -20,6 +20,11 @@ head or the base is neither penalized nor ends an episode. The runtime checks th
 
 Measured against the robot's meshes, the arm capsules fit within about 1 cm and the chest capsule leaves the
 chest's corners out (up to 6 cm); the arms' closest approaches to the chest are covered.
+
+Model M v1.3 (``rby1_m_v1.3.urdf``): its roll joint swings the hand out of the ``link_*_arm_5`` capsule, so the
+model's registry entry adds a capsule on each ``link_*_arm_6`` (``rby1_lab.assets.rby1_models``,
+``M_V13_HAND_CAPSULES``), 19 capsules in all. :func:`load_capsules` appends such capsules to the URDF's; the robot's
+own check does not have them.
 """
 
 from __future__ import annotations
@@ -30,6 +35,8 @@ from xml.etree import ElementTree
 
 import numpy as np
 import torch
+
+from rby1_lab.assets import rby1_models
 
 DEFAULT_URDF = Path(__file__).resolve().parents[3] / "assets/data/robots/rby1/urdf/rby1_m_v1.2.urdf"
 """URDF of Model M v1.2 with the robot's collision capsules."""
@@ -55,7 +62,8 @@ class Capsule:
 
 
 def load_capsules(urdf: Path = DEFAULT_URDF) -> list[Capsule]:
-    """Capsules of the URDF's ``<collision>`` elements, in link order."""
+    """Capsules of the URDF's ``<collision>`` elements, in link order, followed by those its hardware version adds
+    (``rby1_models.extra_capsules``)."""
     # SciPy's native libraries must not load before Kit starts: the evaluation and export scripts import this module
     # for DEFAULT_URDF before launching the simulator, and Kit then crashes at startup (seen 2026-12-02).
     from scipy.spatial.transform import Rotation
@@ -78,6 +86,16 @@ def load_capsules(urdf: Path = DEFAULT_URDF) -> list[Capsule]:
                     half_length=0.5 * float(shape.get("length")),
                 )
             )
+    capsules += [
+        Capsule(
+            link=extra.link,
+            position=np.array(extra.xyz),
+            rotation=Rotation.from_euler("xyz", extra.rpy).as_matrix(),
+            radius=extra.radius,
+            half_length=0.5 * extra.length,
+        )
+        for extra in rby1_models.extra_capsules(urdf)
+    ]
     return capsules
 
 
