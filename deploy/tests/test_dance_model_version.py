@@ -112,12 +112,15 @@ def test_contract_refuses_what_is_no_hardware_version(bundle, value):
 
 
 @pytest.mark.parametrize("path", repository_dance_bundles())
-def test_repository_bundles_are_v12_bundles(path):
-    # every bundle in the repository was exported before the entry: it loads as before and runs on v1.2 robots only
+def test_repository_bundles_run_on_their_own_version_only(path):
+    # a bundle exported before the entry loads as before and is a v1.2 one; one exported since names its version
     contract = load_dance_contract(path)
-    assert contract.robot_model_version == "v1.2"
-    assert connect(path, "v1.2").robot_model_version == "v1.2"
-    assert "The bundle is for hardware version v1.2, the robot at fake:50051 is v1.3" in refused(path, "v1.3")
+    named = json.loads((path / "contract.json").read_text())["robot"].get("model_version")
+    assert contract.robot_model_version == (named or "v1.2")
+    own = contract.robot_model_version
+    other = "v1.3" if own == "v1.2" else "v1.2"
+    assert connect(path, own).robot_model_version == own
+    assert f"The bundle is for hardware version {own}, the robot at fake:50051 is {other}" in refused(path, other)
 
 
 def test_robot_of_the_bundles_version_connects(bundle):
