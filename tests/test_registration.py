@@ -14,6 +14,7 @@ import rby1_lab.tasks  # noqa: F401
 
 EXPECTED_TASKS = {
     "Rby1Lab-Dance-RBY1-M": "rby1_lab.tasks.dance.config.rby1.dance_env_cfg:RBY1MDanceEnvCfg",
+    "Rby1Lab-Dance-RBY1-M-v1.3": "rby1_lab.tasks.dance.config.rby1.dance_env_cfg:RBY1MV13DanceEnvCfg",
     "Rby1Lab-Reach-RBY1-A": "rby1_lab.tasks.reach.config.rby1.joint_pos_env_cfg:RBY1AReachEnvCfg",
     "Rby1Lab-Reach-RBY1-M": "rby1_lab.tasks.reach.config.rby1.joint_pos_env_cfg:RBY1MReachEnvCfg",
     "Rby1Lab-Deploy-Reach-RBY1-M": "rby1_lab.tasks.reach.config.rby1.deploy_env_cfg:RBY1MDeployReachEnvCfg",

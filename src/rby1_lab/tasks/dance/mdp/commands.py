@@ -13,6 +13,8 @@ import torch
 from isaaclab.assets import Articulation
 from isaaclab.managers import CommandTerm
 
+from rby1_lab.assets import rby1_models
+
 from .motion import BASE_DOF_NAMES, DanceMotion, pose_difference_velocity_body
 
 if TYPE_CHECKING:
@@ -29,6 +31,26 @@ def motion_command(env: ManagerBasedRLEnv, command_name: str) -> MotionPhaseComm
 def wrap_angle(angle: torch.Tensor) -> torch.Tensor:
     """Angles [rad] wrapped into ``[-pi, pi]``."""
     return torch.atan2(torch.sin(angle), torch.cos(angle))
+
+
+def require_motion_of_model(motion_file: str, metadata: dict, robot_model: str) -> None:
+    """Refuse a motion that was made for another hardware version than the task's robot.
+
+    Args:
+        motion_file: Motion file, for the message.
+        metadata: Metadata of the motion; one without a ``robot_model`` entry is Model M v1.2's.
+        robot_model: Key of the task's robot in ``rby1_lab.assets.rby1_models.MODELS``.
+
+    Raises:
+        ValueError: The motion's model is another one, or one the registry does not know.
+    """
+    made_for = rby1_models.motion_model(metadata)
+    if made_for.key != robot_model:
+        raise ValueError(
+            f"The motion '{motion_file}' was made for the robot model {made_for.key}, the task's robot is"
+            f" {robot_model}: its joint ranges, link lengths and ratings differ. Retarget the dance with the"
+            f" URDF copy of {robot_model} (tools/dance/retarget_dance.py --urdf) or use that model's task."
+        )
 
 
 class MotionPhaseCommand(CommandTerm):
@@ -55,6 +77,7 @@ class MotionPhaseCommand(CommandTerm):
         if tuple(base_names) != BASE_DOF_NAMES:
             raise ValueError(f"The robot needs the planar base joints {BASE_DOF_NAMES}, found {base_names}.")
         self.motion = DanceMotion(cfg.motion_file, self.joint_names, cfg.body_names, self.device)
+        require_motion_of_model(cfg.motion_file, self.motion.metadata, cfg.robot_model)
         self.body_ids, _ = self.robot.find_bodies(cfg.body_names, preserve_order=True)
         self.base_body_id = self.robot.find_bodies("base")[0][0]
         self.offsets = torch.tensor(cfg.reference_offsets, dtype=torch.float32, device=self.device)

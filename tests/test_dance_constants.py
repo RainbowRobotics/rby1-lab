@@ -22,10 +22,10 @@ import pytest
 
 from isaaclab.utils.string import resolve_matching_names_values
 
-from rby1_lab.assets import rby1_drive_data
-from rby1_lab.assets.robots import RBY1_M_PLANAR_DANCE_CFG
+from rby1_lab.assets import rby1_drive_data, rby1_models
+from rby1_lab.assets.robots import RBY1_M_PLANAR_DANCE_CFG, RBY1_M_V13_PLANAR_DANCE_CFG
 from rby1_lab.tasks.dance.config.rby1 import dance_env_cfg
-from rby1_lab.tasks.dance.config.rby1.dance_env_cfg import RBY1MDanceEnvCfg
+from rby1_lab.tasks.dance.config.rby1.dance_env_cfg import RBY1MDanceEnvCfg, RBY1MV13DanceEnvCfg
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEPLOY_DIR = PROJECT_ROOT / "deploy"
@@ -729,3 +729,87 @@ def test_limits_file_of_the_run_analysis_is_the_drive_data(tmp_path, monkeypatch
     broken.write_text("<robot><joint")
     with pytest.raises(ValueError, match="not valid XML"):
         writer.limits_file(broken)
+
+
+@pytest.mark.unit
+def test_v13_dance_actuators_are_the_v13_drive_tables():
+    from rby1_lab.assets.robots import RBY1_M_HIGH_PD_CFG
+
+    drive = rby1_models.M_V13.drive
+    v12, v13 = dict(RBY1_M_PLANAR_DANCE_CFG.actuators), dict(RBY1_M_V13_PLANAR_DANCE_CFG.actuators)
+    assert set(v13) == set(v12)
+    for group in rby1_drive_data.DRIVE_GROUPS:
+        cfg = v13[group]
+        assert cfg.joint_names_expr == v12[group].joint_names_expr, group
+        built = {field: getattr(cfg, field) for field in ("armature", "friction", "dynamic_friction")}
+        built |= {field: getattr(cfg, field) for field in ("viscous_friction", "joint_effort_limit")}
+        assert built == {
+            "armature": drive.rotor_inertia[group],
+            "friction": drive.coulomb_friction[group],
+            "dynamic_friction": drive.coulomb_friction[group],
+            "viscous_friction": drive.viscous_friction[group],
+            "joint_effort_limit": drive.dance_effort_limit[group],
+        }, group
+    # only the wrist differs: every other group is the v1.2 dance actuator, the planar base included
+    wrist = {"arm_wrist", "arm_wrist_roll"}
+    assert {group for group in v12 if v13[group] != v12[group]} == wrist
+    assert set(drive.unidentified_groups) == wrist
+    # the stand-in of both wrist groups is the arm_4/arm_5 servo and motor of v1.2, whose drive the v1.3 arm_6 has
+    servo = RBY1_M_HIGH_PD_CFG.actuators["arm_wrist"]
+    for group in wrist:
+        assert (v13[group].stiffness, v13[group].damping) == (servo.stiffness, servo.damping), group
+        assert (v13[group].armature, v13[group].friction) == (servo.armature, servo.friction), group
+    assert v13["arm_wrist"].joint_effort_limit == v13["arm_wrist_roll"].joint_effort_limit
+
+
+@pytest.mark.unit
+def test_v13_dance_task_is_the_v12_task_on_the_v13_robot():
+    from isaaclab_physx.sim.schemas import PhysxRigidBodyCfg
+
+    v12, v13 = RBY1MDanceEnvCfg(), RBY1MV13DanceEnvCfg()
+    model = rby1_models.M_V13
+    assert Path(v13.scene.robot.spawn.usd_path) == model.planar_usd
+    assert model.planar_usd.is_file() and model.urdf.is_file()
+    assert v13.scene.robot.actuators == RBY1_M_V13_PLANAR_DANCE_CFG.actuators
+    # what the v1.2 task sets on its robot is kept: the prim, the soft limits and gravity carried off
+    assert v13.scene.robot.prim_path == v12.scene.robot.prim_path
+    assert v13.scene.robot.soft_joint_pos_limit_factor == v12.scene.robot.soft_joint_pos_limit_factor
+    assert v13.scene.robot.spawn.rigid_props == v12.scene.robot.spawn.rigid_props
+    gravity = [p.disable_gravity for p in v13.scene.robot.spawn.rigid_props if isinstance(p, PhysxRigidBodyCfg)]
+    assert gravity == [True]
+    assert v13.scene.robot.init_state == v12.scene.robot.init_state
+    # the capsules are those of the v1.3 URDF (its registry entry adds the hand capsules); v1.2 keeps its default
+    for cfg, urdf in ((v12, None), (v13, str(model.urdf))):
+        assert cfg.rewards.self_collision.params.get("urdf") == urdf
+        assert cfg.terminations.self_collision.params.get("urdf") == urdf
+    assert (v12.commands.motion.robot_model, v13.commands.motion.robot_model) == ("m_v1.2", "m_v1.3")
+    # the control contract is one: the joints, their order, the action scales and the command limits
+    assert v13.commands.motion.joint_names == v12.commands.motion.joint_names
+    assert v13.actions == v12.actions
+    assert v13.sim.dt == v12.sim.dt and v13.decimation == v12.decimation
+
+
+@pytest.mark.unit
+def test_dance_task_refuses_the_motion_of_another_model():
+    from rby1_lab.tasks.dance.mdp.commands import require_motion_of_model
+
+    def metadata(path) -> dict:
+        with np.load(path, allow_pickle=False) as data:
+            return json.loads(str(data["metadata"])) if "metadata" in data.files else {}
+
+    files = {
+        "m_v1.2": RBY1MDanceEnvCfg().commands.motion.motion_file,
+        "m_v1.3": RBY1MV13DanceEnvCfg().commands.motion.motion_file,
+    }
+    assert Path(files["m_v1.3"]) == dance_env_cfg.M_V13_MOTION_FILE
+    for key, path in files.items():
+        require_motion_of_model(path, metadata(path), key)
+        other = next(k for k in files if k != key)
+        with pytest.raises(ValueError, match=f"made for the robot model {re.escape(key)}.*--urdf"):
+            require_motion_of_model(path, metadata(path), other)
+    # the shipped v1.2 motions were written before the entry existed; the v1.3 one names its model and URDF
+    assert "robot_model" not in metadata(files["m_v1.2"])
+    record = metadata(files["m_v1.3"])["robot_model"]
+    assert record == rby1_models.motion_model_record(rby1_models.M_V13.urdf)
+    with pytest.raises(ValueError):
+        require_motion_of_model("x.npz", {"robot_model": {"key": "m_v9"}}, "m_v1.2")

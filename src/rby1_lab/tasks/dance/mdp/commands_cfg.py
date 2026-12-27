@@ -30,6 +30,11 @@ class MotionPhaseCommandCfg(CommandTermCfg):
     motion_file: str = MISSING
     """Reference motion file; see :class:`~.motion.DanceMotion` for the format."""
 
+    robot_model: str = "m_v1.2"
+    """Hardware version of the robot in the scene, a key of ``rby1_lab.assets.rby1_models.MODELS``. The motion must
+    have been made for it (its metadata ``robot_model``; a motion that names none is Model M v1.2's): another
+    version's joint ranges, link lengths and ratings differ, so its motion is refused."""
+
     joint_names: list[str] = MISSING
     """Robot joints the motion is tracked on (regular expressions); resolved in articulation order."""
 

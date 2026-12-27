@@ -33,6 +33,9 @@ from pathlib import Path
 
 from . import rby1_drive_data
 
+ASSET_DIR = Path(__file__).resolve().parent / "data" / "robots" / "rby1"
+"""Directory of the robot assets: the planar-base files, with the URDF copies in ``urdf`` below it."""
+
 
 @dataclass(frozen=True)
 class DriveTables:
@@ -88,6 +91,16 @@ class RobotModel:
     extra_capsules: tuple[LinkCapsule, ...] = ()
     """Collision capsules added to those of the URDF, where its shapes leave a moving part uncovered. The URDF copy
     stays the robot's own file, so the shapes are kept here."""
+
+    @property
+    def urdf(self) -> Path:
+        """The model's URDF copy."""
+        return ASSET_DIR / "urdf" / self.urdf_file
+
+    @property
+    def planar_usd(self) -> Path:
+        """The model's planar-base asset."""
+        return ASSET_DIR / self.planar_usd_file
 
 
 M_V12_DRIVE = DriveTables(

@@ -15,6 +15,8 @@ The following configurations are available:
 * :obj:`RBY1_M_GRIPPER_CFG`: RB-Y1 Model M v1.2 with RB grippers mounted, fingers locked.
 * :obj:`RBY1_A_PLANAR_CFG`, :obj:`RBY1_M_PLANAR_CFG`: RB-Y1 with RB grippers on a planar base (x, y
   and yaw joints in place of the wheels), for tasks that move the base.
+* :obj:`RBY1_M_V13_PLANAR_DANCE_CFG`: Model M v1.3 (built-in grippers) on the planar base with the drive data of
+  the dance, whose wrist values are stand-ins (``rby1_lab.assets.rby1_models``).
 * :obj:`RBY1_M_PLANAR_DANCE_CFG`: :obj:`RBY1_M_PLANAR_CFG` with the drive data of the dance and
   gravity off.
 * :obj:`RBY1_A_GRIPPER_ACTUATED_CFG`: RB-Y1 Model A v1.2 with an actuated right gripper, for grasping.
@@ -89,7 +91,7 @@ from isaaclab.utils import replace
 from isaaclab_newton.sim.schemas import NewtonArticulationCfg
 from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
 
-from rby1_lab.assets import RBY1_LAB_ASSETS_DIR, rby1_drive_data
+from rby1_lab.assets import RBY1_LAB_ASSETS_DIR, rby1_drive_data, rby1_models
 
 ##
 # Joint poses
@@ -517,22 +519,36 @@ if not set(rby1_drive_data.DRIVE_GROUPS) <= set(_DANCE_BASE_ACTUATORS):
         " RBY1_M_PLANAR_DANCE_CFG (tests/test_dance_constants.py::test_dance_actuators_are_the_drive_tables)."
     )
 
-_DANCE_SERVO_GAINS = {"stiffness": rby1_drive_data.SERVO_STIFFNESS, "damping": rby1_drive_data.SERVO_DAMPING}
-"""Drive-data tables of the servo gains that replace those of ``_ARM_HIGH_PD_ACTUATORS`` and ``_TORSO_HEAD_ACTUATORS``
-in the groups they name, by actuator field."""
 
-_DANCE_ACTUATOR_CHANGES = {
-    group: dict(
-        armature=rby1_drive_data.ROTOR_INERTIA[group],
-        friction=rby1_drive_data.COULOMB_FRICTION[group],
-        dynamic_friction=rby1_drive_data.COULOMB_FRICTION[group],
-        viscous_friction=rby1_drive_data.VISCOUS_FRICTION[group],
-        joint_effort_limit=rby1_drive_data.DANCE_EFFORT_LIMIT[group],
-        **{field: table[group] for field, table in _DANCE_SERVO_GAINS.items() if group in table},
-    )
-    for group in rby1_drive_data.DRIVE_GROUPS
-}
-"""Actuator values of the dance that replace those of the other tasks, per actuator group.
+def _dance_actuator_changes(drive: rby1_models.DriveTables) -> dict[str, dict[str, float]]:
+    """Actuator values of the dance that replace those of the other tasks, per actuator group, from the drive tables
+    of one hardware version.
+
+    The servo gains of the tables replace those of ``_ARM_HIGH_PD_ACTUATORS`` and ``_TORSO_HEAD_ACTUATORS`` in the
+    groups they name; the other groups keep theirs.
+    """
+    servo_gains = {"stiffness": drive.servo_stiffness, "damping": drive.servo_damping}
+    return {
+        group: dict(
+            armature=drive.rotor_inertia[group],
+            friction=drive.coulomb_friction[group],
+            dynamic_friction=drive.coulomb_friction[group],
+            viscous_friction=drive.viscous_friction[group],
+            joint_effort_limit=drive.dance_effort_limit[group],
+            **{field: table[group] for field, table in servo_gains.items() if group in table},
+        )
+        for group in rby1_drive_data.DRIVE_GROUPS
+    }
+
+
+def _dance_actuators(drive: rby1_models.DriveTables) -> dict[str, ImplicitActuatorCfg]:
+    """The upper-body actuators of the dance for the drive tables of one hardware version."""
+    changes = _dance_actuator_changes(drive)
+    return {name: replace(cfg, **changes.get(name, {})) for name, cfg in _DANCE_BASE_ACTUATORS.items()}
+
+
+_DANCE_ACTUATOR_CHANGES = _dance_actuator_changes(rby1_models.M_V12.drive)
+"""Actuator values of the dance that replace those of the other tasks, per actuator group (Model M v1.2).
 
 The values and their basis are in :mod:`rby1_lab.assets.rby1_drive_data`: rotor inertia and friction fitted to the
 dance on a robot in some groups, arm_6 (rotor inertia, friction and servo gains) in the units of the corrected core
@@ -540,9 +556,7 @@ torque constant, and effort limits that are the firmware current-limit torque le
 compensation.
 """
 
-_DANCE_ACTUATORS = {
-    name: replace(cfg, **_DANCE_ACTUATOR_CHANGES.get(name, {})) for name, cfg in _DANCE_BASE_ACTUATORS.items()
-}
+_DANCE_ACTUATORS = _dance_actuators(rby1_models.M_V12.drive)
 
 RBY1_M_PLANAR_DANCE_CFG = replace(
     RBY1_M_PLANAR_CFG,
@@ -568,6 +582,20 @@ it on subtracts it twice. For the arms and the head the gears' momentary peak ra
 
 Other tasks keep the values of :obj:`_TORSO_HEAD_ACTUATORS` and :obj:`_ARM_MOTOR_PARAMS` until they are checked
 against it.
+"""
+
+RBY1_M_V13_PLANAR_DANCE_CFG = replace(
+    RBY1_M_PLANAR_DANCE_CFG,
+    spawn=replace(RBY1_M_PLANAR_DANCE_CFG.spawn, usd_path=str(rby1_models.M_V13.planar_usd)),
+    actuators={**_dance_actuators(rby1_models.M_V13.drive), **_PLANAR_BASE_ACTUATORS},
+)
+"""Configuration of RB-Y1 Model M v1.3 on a planar base with the drive data of the dance and gravity off.
+
+The asset is the v1.3 robot with its built-in grippers, fingers locked (``rby1_m_v1.3_planar.usd``). The actuators are
+those of :obj:`RBY1_M_PLANAR_DANCE_CFG` with the v1.3 drive tables (``rby1_models.M_V13_DRIVE``): the three wrist
+joints of each arm take the values of the v1.2 ``arm_4``/``arm_5`` drive, position-servo gains included, because the
+v1.3 wrist has not been identified on a robot. A policy trained on it has not met the real wrist. The ready pose is
+the v1.2 one, which the narrower v1.3 wrist ranges contain (``*_arm_5`` at 0.7 of +-0.873 rad).
 """
 
 RBY1_A_PLANAR_CFG = replace(

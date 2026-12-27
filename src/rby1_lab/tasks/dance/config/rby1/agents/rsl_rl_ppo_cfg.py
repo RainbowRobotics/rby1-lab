@@ -43,3 +43,11 @@ class RBY1MDancePPORunnerCfg(RslRlOnPolicyRunnerCfg):
         desired_kl=0.01,
         max_grad_norm=1.0,
     )
+
+
+@configclass
+class RBY1MV13DancePPORunnerCfg(RBY1MDancePPORunnerCfg):
+    """:class:`RBY1MDancePPORunnerCfg` for the Model M v1.3 dance task: the same training, logged apart so that the
+    runs of the two hardware versions are not mixed up."""
+
+    experiment_name = "dance_rby1_m_v1.3"

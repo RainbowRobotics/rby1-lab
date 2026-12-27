@@ -19,6 +19,7 @@ from .rby1 import (
     RBY1_M_HIGH_PD_CFG,
     RBY1_M_PLANAR_CFG,
     RBY1_M_PLANAR_DANCE_CFG,
+    RBY1_M_V13_PLANAR_DANCE_CFG,
     RBY1_RIGHT_GRIPPER_FINGER_ACTUATOR,
     rby1_core_impedance_arm_actuators,
     rby1_impedance_arm_actuators,

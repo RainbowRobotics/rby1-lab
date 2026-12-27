@@ -15,6 +15,10 @@ of the upper body: the robot's controller tracks the joint targets, and a policy
 measured state closes a second loop around it. It observes where it is in the motion, the reference
 ahead, and the base pose error and velocity (on the robot: the wheel odometry), which nothing else
 corrects. The critic also sees the joint state.
+
+:class:`RBY1MV13DanceEnvCfg` is the same task on Model M v1.3 (``Rby1Lab-Dance-RBY1-M-v1.3``): the v1.3 asset and
+drive tables, the v1.3 URDF's capsules with the hand capsules of the registry, and motions retargeted for v1.3. The
+control contract below is the same for both versions: their URDFs command the same joints at the same speeds.
 """
 
 import math
@@ -34,9 +38,9 @@ from isaaclab.utils.noise import UniformNoiseCfg as Unoise
 from isaaclab_physx.physics import PhysxCfg
 from isaaclab_physx.sim.schemas import PhysxRigidBodyCfg
 
-from rby1_lab.assets import RBY1_LAB_ASSETS_DIR
+from rby1_lab.assets import RBY1_LAB_ASSETS_DIR, rby1_models
 from rby1_lab.assets.rby1_drive_data import ACCELERATION_LIMIT, VELOCITY_LIMIT
-from rby1_lab.assets.robots import RBY1_M_PLANAR_DANCE_CFG
+from rby1_lab.assets.robots import RBY1_M_PLANAR_DANCE_CFG, RBY1_M_V13_PLANAR_DANCE_CFG
 
 from ... import mdp
 
@@ -52,6 +56,10 @@ and export take the run's motion. At start the joint action compares the motion 
 (``reference_check``): this file asks torso_2 for 23.6 rad/s^2 against the commanded 20. It stays as it is (owner
 decision: not regenerated; tests and the test_groove_stance playback bundle use it); its generator now keeps to the
 limits."""
+
+M_V13_MOTION_FILE = RBY1_LAB_ASSETS_DIR / "motions" / "test_groove_stance_m_v1.3.npz"
+"""Default reference motion of the Model M v1.3 task: the synthetic test motion of :data:`MOTION_FILE` written for the
+v1.3 URDF (``make_test_motion.py --urdf``, generator revision 2), whose ``*_arm_5`` swing stops at the v1.3 range."""
 
 JOINT_NAMES = ["torso_[0-5]", "right_arm_[0-6]", "left_arm_[0-6]", "head_[0-1]"]
 """Upper-body joints commanded through the joint position stream (articulation order).
@@ -396,3 +404,28 @@ class RBY1MDanceEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.physics = PhysxCfg(bounce_threshold_velocity=0.2)
         self.viewer.eye = (4.0, 4.0, 2.5)
         self.viewer.lookat = (0.0, 0.0, 1.0)
+
+
+@configclass
+class RBY1MV13DanceEnvCfg(RBY1MDanceEnvCfg):
+    """:class:`RBY1MDanceEnvCfg` on RB-Y1 Model M v1.3, whose wrist differs (``rby1_lab.assets.rby1_models``).
+
+    The robot, the model the motion must be made for, the default motion and the URDF of the self-collision capsules
+    are the v1.3 ones; everything else is the v1.2 task's. The v1.3 wrist drives are stand-ins that have not been
+    identified on a robot, and no dance has run on a v1.3 robot: results of this task are simulation results.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        model = rby1_models.M_V13
+        self.scene.robot = replace(
+            RBY1_M_V13_PLANAR_DANCE_CFG,
+            prim_path=self.scene.robot.prim_path,
+            soft_joint_pos_limit_factor=self.scene.robot.soft_joint_pos_limit_factor,
+            spawn=replace(RBY1_M_V13_PLANAR_DANCE_CFG.spawn, rigid_props=self.scene.robot.spawn.rigid_props),
+        )
+        self.commands.motion.robot_model = model.key
+        self.commands.motion.motion_file = str(M_V13_MOTION_FILE)
+        # the capsules of the v1.3 URDF with the hand capsules its registry entry adds
+        self.rewards.self_collision.params["urdf"] = str(model.urdf)
+        self.terminations.self_collision.params["urdf"] = str(model.urdf)

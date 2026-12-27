@@ -15,6 +15,7 @@ Rainbow Robotics RB-Y1용 Isaac Lab 3.0 태스크 패키지입니다. 표준 uv 
 | `Rby1Lab-GearAssembly-RBY1-A-ROS-Inference` | 위 태스크 + Isaac ROS 추론 노드가 읽는 env.yaml 키 |
 | `Rby1Lab-GearAssembly-RBY1-A-CoreLaw` | 기어 조립 태스크의 오른팔 토크를 로봇 코어의 관절 임피던스 법칙으로 직접 계산하는 버전 |
 | `Rby1Lab-Dance-RBY1-M` | Model M + 그리퍼, 토르소·양팔·머리와 평면 베이스로 기준 춤 모션 추종 ([댄스](#댄스) 참고) |
+| `Rby1Lab-Dance-RBY1-M-v1.3` | 위 태스크의 Model M v1.3(그리퍼 내장 손목) 버전. 손목 구동기 값은 임시 값이고 시뮬레이션에서만 확인 ([댄스](#댄스) 참고) |
 
 Reach와 기어 조립 태스크는 베이스를 고정합니다. 제어하지 않는 관절(토르소, 머리, 휠, 한 팔 태스크의 왼팔)은 리셋도
 명령도 받지 않아(기어 조립은 고정 관절로 잠가) 0 rad에 머뭅니다. 로봇 설정의 준비 자세는 이 태스크들에서 적용되지 않습니다.

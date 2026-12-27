@@ -2457,6 +2457,186 @@
     "effort_limit": null,
     "velocity_limit": null
    }
+  },
+  "RBY1_M_V13_PLANAR_DANCE_CFG": {
+   "torso_lower": {
+    "cfg_class": "ImplicitActuatorCfg",
+    "class_type": "isaaclab.actuators.actuator_pd:ImplicitActuator",
+    "joint_names_expr": [
+     "torso_[0-2]"
+    ],
+    "actuator_effort_limit": null,
+    "actuator_velocity_limit": null,
+    "joint_effort_limit": 550.0,
+    "joint_velocity_limit": 2.0943951023931953,
+    "effort_limit_sim": null,
+    "velocity_limit_sim": null,
+    "stiffness": 198373.0,
+    "damping": 4403.0,
+    "armature": 11.5,
+    "friction": 19.0,
+    "dynamic_friction": 19.0,
+    "viscous_friction": 40.0,
+    "effort_limit": null,
+    "velocity_limit": null
+   },
+   "torso_upper": {
+    "cfg_class": "ImplicitActuatorCfg",
+    "class_type": "isaaclab.actuators.actuator_pd:ImplicitActuator",
+    "joint_names_expr": [
+     "torso_[3-5]"
+    ],
+    "actuator_effort_limit": null,
+    "actuator_velocity_limit": null,
+    "joint_effort_limit": 222.0,
+    "joint_velocity_limit": 3.141592653589793,
+    "effort_limit_sim": null,
+    "velocity_limit_sim": null,
+    "stiffness": 27229.0,
+    "damping": 380.196,
+    "armature": 2.5,
+    "friction": 7.97434,
+    "dynamic_friction": 7.97434,
+    "viscous_friction": 25.0,
+    "effort_limit": null,
+    "velocity_limit": null
+   },
+   "head": {
+    "cfg_class": "ImplicitActuatorCfg",
+    "class_type": "isaaclab.actuators.actuator_pd:ImplicitActuator",
+    "joint_names_expr": [
+     "head_[0-1]"
+    ],
+    "actuator_effort_limit": null,
+    "actuator_velocity_limit": null,
+    "joint_effort_limit": 38.5,
+    "joint_velocity_limit": 3.141592653589793,
+    "effort_limit_sim": null,
+    "velocity_limit_sim": null,
+    "stiffness": 2151.3,
+    "damping": 24.0,
+    "armature": 0.10867,
+    "friction": 1.61256,
+    "dynamic_friction": 1.61256,
+    "viscous_friction": 9.1138,
+    "effort_limit": null,
+    "velocity_limit": null
+   },
+   "arm_shoulder": {
+    "cfg_class": "ImplicitActuatorCfg",
+    "class_type": "isaaclab.actuators.actuator_pd:ImplicitActuator",
+    "joint_names_expr": [
+     ".*_arm_[0-2]"
+    ],
+    "actuator_effort_limit": null,
+    "actuator_velocity_limit": null,
+    "joint_effort_limit": 133.0,
+    "joint_velocity_limit": 3.141592653589793,
+    "effort_limit_sim": null,
+    "velocity_limit_sim": null,
+    "stiffness": 20377.9,
+    "damping": 198.3,
+    "armature": 1.00397,
+    "friction": 3.33369,
+    "dynamic_friction": 3.33369,
+    "viscous_friction": 6.92762,
+    "effort_limit": null,
+    "velocity_limit": null
+   },
+   "arm_elbow": {
+    "cfg_class": "ImplicitActuatorCfg",
+    "class_type": "isaaclab.actuators.actuator_pd:ImplicitActuator",
+    "joint_names_expr": [
+     ".*_arm_3"
+    ],
+    "actuator_effort_limit": null,
+    "actuator_velocity_limit": null,
+    "joint_effort_limit": 79.0,
+    "joint_velocity_limit": 3.141592653589793,
+    "effort_limit_sim": null,
+    "velocity_limit_sim": null,
+    "stiffness": 9079.95,
+    "damping": 53.7,
+    "armature": 0.5,
+    "friction": 2.1804,
+    "dynamic_friction": 2.1804,
+    "viscous_friction": 4.65157,
+    "effort_limit": null,
+    "velocity_limit": null
+   },
+   "arm_wrist": {
+    "cfg_class": "ImplicitActuatorCfg",
+    "class_type": "isaaclab.actuators.actuator_pd:ImplicitActuator",
+    "joint_names_expr": [
+     ".*_arm_[4-5]"
+    ],
+    "actuator_effort_limit": null,
+    "actuator_velocity_limit": null,
+    "joint_effort_limit": 37.0,
+    "joint_velocity_limit": 6.283185307179586,
+    "effort_limit_sim": null,
+    "velocity_limit_sim": null,
+    "stiffness": 4043.89,
+    "damping": 11.2,
+    "armature": 0.118914,
+    "friction": 1.63119,
+    "dynamic_friction": 1.63119,
+    "viscous_friction": 3.46067,
+    "effort_limit": null,
+    "velocity_limit": null
+   },
+   "arm_wrist_roll": {
+    "cfg_class": "ImplicitActuatorCfg",
+    "class_type": "isaaclab.actuators.actuator_pd:ImplicitActuator",
+    "joint_names_expr": [
+     ".*_arm_6"
+    ],
+    "actuator_effort_limit": null,
+    "actuator_velocity_limit": null,
+    "joint_effort_limit": 37.0,
+    "joint_velocity_limit": 2.0943951023931953,
+    "effort_limit_sim": null,
+    "velocity_limit_sim": null,
+    "stiffness": 4043.89,
+    "damping": 11.2,
+    "armature": 0.118914,
+    "friction": 1.63119,
+    "dynamic_friction": 1.63119,
+    "viscous_friction": 3.46067,
+    "effort_limit": null,
+    "velocity_limit": null
+   },
+   "base_planar": {
+    "cfg_class": "ImplicitActuatorCfg",
+    "class_type": "isaaclab.actuators.actuator_pd:ImplicitActuator",
+    "joint_names_expr": [
+     "base_x",
+     "base_y",
+     "base_yaw"
+    ],
+    "actuator_effort_limit": null,
+    "actuator_velocity_limit": null,
+    "joint_effort_limit": {
+     "base_x": 3000.0,
+     "base_y": 3000.0,
+     "base_yaw": 1500.0
+    },
+    "joint_velocity_limit": {
+     "base_x": 1.8,
+     "base_y": 1.8,
+     "base_yaw": 7.0
+    },
+    "effort_limit_sim": null,
+    "velocity_limit_sim": null,
+    "stiffness": 0.0,
+    "damping": 10000.0,
+    "armature": null,
+    "friction": null,
+    "dynamic_friction": null,
+    "viscous_friction": null,
+    "effort_limit": null,
+    "velocity_limit": null
+   }
   }
  }
 }
