@@ -39,6 +39,9 @@ GEM-X 단계는 `tools/dance/gemx/`에 있습니다(설치 `setup_gemx.sh`, 안�
 | 9b. 가짜 로봇 리허설 | `cd deploy && .venv/bin/python tools/fake_rehearsal.py bundles/<name>` | 로봇 없이 번들을 런타임 세션으로 실행(드라이런, 제어, 재생). 종료 코드 0 = 모두 완주 |
 | 10. 실기 | `deploy/run_dance.py` (RUNBOOK "댄스" 절) | 실행 기록 |
 
+Model M v1.3 로봇용은 3에 `--urdf src/rby1_lab/assets/data/robots/rby1/urdf/rby1_m_v1.3.urdf`를, 6–9에
+`--task Rby1Lab-Dance-RBY1-M-v1.3`을 준다. 3b·3c·4·5·9b는 모션이나 번들에 적힌 하드웨어 버전을 따른다('Model M v1.3').
+
 ## 설계 요약
 
 - **베이스는 가상 평면 관절로 시뮬레이션합니다.** `rby1_m_planar.usd`는 그리퍼 자산을 참조하는 얇은 레이어입니다.
@@ -434,6 +437,47 @@ Isaac 평가는 `scripts/evaluate_dance.py`의 지표 2판, 16 환경이다. 항
 - 실측 구동 토크의 피크는 측정 운동에 대한 모델 계산의 1.23–1.45배다(`left_arm_0` 1.45, `torso_1` 1.27, `left_arm_3` 1.25). rms는
   10–20 % 이내로 맞는다(2026-12-11 분석).
 
+### Model M v1.3
+
+`Rby1Lab-Dance-RBY1-M-v1.3`은 같은 태스크를 Model M v1.3 로봇으로 돌린다(2026-12-27 추가). v1.3은 v1.2와 손목만 다르다.
+
+| 항목 | v1.2 | v1.3 |
+|---|---|---|
+| 전완 길이 (`*_arm_3` → `*_arm_4` 관절) | 25.6 cm | 30.95 cm (+53.5 mm) |
+| `*_arm_5` 범위, URDF effort | −90°–110°, 31 N·m | ±50°, 10 N·m |
+| `*_arm_6` 축, 범위, URDF effort | z축, ±170°, 31 N·m | x축, ±90°, 8 N·m |
+| `*_arm_6` 감속비 | 200 | 100 |
+| 그리퍼 | 따로 붙는 자산 | 내장(`link_*_arm_6` 아래 12.5 cm, 손가락은 직동 관절) |
+
+하드웨어 버전마다 다른 값은 `src/rby1_lab/assets/rby1_models.py`의 등록부에 모은다: URDF 사본, 평면 베이스 USD, 구동기 표, 보강 캡슐.
+리타게터와 도구는 `--urdf`의 파일 이름으로 항목을 고르고, 태스크는 `commands.motion.robot_model`로 고른다.
+
+- **모션과 번들은 버전마다 따로 만든다.** 리타게터가 모션 메타데이터 `robot_model`에 모델 키와 URDF의 sha256을 적고, 태스크는
+  다른 버전용 모션으로 시작하지 않는다(기록이 없는 기존 모션은 v1.2). 내보내기는 계약의 `robot.model_version`에 버전을 적고,
+  런타임은 다른 버전의 로봇에 연결하지 않는다(RUNBOOK '하드웨어 버전 검사').
+- **v1.3 손목 구동기 값은 임시 값이다.** v1.3 로봇에서 식별한 값이 없어 `*_arm_4`–`*_arm_6` 모두 v1.2 `arm_wrist`(`*_arm_4`·`*_arm_5`)
+  값을 쓴다: 회전자 관성, 마찰, 서보 이득, 전류 한계 7 A(구동 토크 38.5 N·m). v1.3 `*_arm_6`은 감속비가 100이라 v1.2 `*_arm_6`의 값은
+  맞지 않는다. 등록부는 이 그룹들을 `unidentified_groups`로 표시한다. 링크 쪽 토크는 리타게터가 URDF effort의 0.85배 안으로 지킨다.
+- **v1.3 손목 감속기의 반복 피크 정격은 자료가 없다.** 표에는 `None`이고 토크 리포트는 `repeated_rating_unknown`에 관절을 나열한다.
+  그 관절의 "반복 정격 초과 시간"은 계산하지 않는다. `tools/dance/write_limits_file.py --urdf <v1.3>`은 정격이 없어 파일을 쓰지 않는다
+  (종료 코드 2). 그래서 `deploy/tools/analyze_dance_run.py`의 정격 대비 분석은 v1.3에서 쓸 수 없다.
+- **손 캡슐을 더한다.** v1.3은 `*_arm_6`이 x축으로 돌면 손이 `link_*_arm_5` 캡슐 밖으로 나간다(30°에 약 6 cm, 90°에 12.5 cm). URDF에는
+  `link_*_arm_6` 캡슐이 없으므로 등록부가 손 캡슐(반경 7 cm, `*_arm_6` 관절 아래 0.5–15.5 cm)을 더하고, 리타게터의 배리어와 태스크의
+  자기 충돌 보상·종료, 평가의 캡슐 거리가 이를 쓴다. 손과 손가락 메시(열림·닫힘)의 모든 꼭짓점이 캡슐 안 6 mm 이상에 있다
+  (`tests/test_assets.py`). SDK의 URDF 사본은 고치지 않는다.
+- **USD는 rby1-sim-isaac의 v1.3 자산에서 만든다**(`tools/assets/build_rby1_usd.py`, 모델별 벤더 커밋, `PROVENANCE.md`). 내장 그리퍼의
+  손가락 관절은 평면 베이스 레이어에서 잠근다. v1.2 자산은 바뀌지 않는다.
+- **이미 만든 모션을 다시 읽는 도구는 모션의 버전을 따른다.** `motion_feasibility.py`, `support_shaping.py`,
+  `deploy/tools/check_motion_clearance.py`, `make_playback_bundle.py`, `fake_rehearsal.py`는 `--urdf` 없이 모션(번들)에 적힌 버전의
+  URDF를 쓴다.
+
+확인한 범위(2026-12-27):
+
+- [시뮬] 랩·런타임 테스트, v1.3 자산의 질량·관절 범위·손 캡슐 검사, 새 태스크의 Isaac 스모크 테스트, 가짜 로봇에서의 버전 검사.
+- [미실행] v1.3 로봇에서의 모든 실행, 손목 구동기 식별, 벤더 시뮬레이터, v1.3 로봇의 SDK 모델이 v1.2와 같은 관절 목록을 주는지.
+- 한계: 런타임의 링크 거리 검사는 로봇이 준 모델의 캡슐만 써서 손 캡슐이 없다. v1.3에는 Model A가 없어 가짜 리허설은 Model M만 돈다.
+  Reach와 기어 조립 태스크는 v1.3을 지원하지 않는다.
+
 ### 검증 상태
 
 - [시뮬] 랩·런타임 테스트 묶음, 리타게터 골든 G1–G4(`pytest -m slow`, 저장소의 키포인트와 `tests/data/retarget_golden/`), 런타임 명령
@@ -470,6 +514,8 @@ Isaac 평가는 `scripts/evaluate_dance.py`의 지표 2판, 16 환경이다. 항
     `torso_1`은 v17에서도 526–555 N·m로 순간 정격 647 N·m의 0.81–0.86이다.
 12. `deploy/tools/analyze_dance_run.py`의 감속기 정격 대비 비율은 전류로 환산한 토크를 써서 실제 링크 토크보다 크게 나온다(측정 운동의
     링크 토크로는 `left_arm_3` 41.6 N·m, `torso_1` 249 N·m, 2026-12-11 분석). 고치지 않았다.
+13. Model M v1.3: 손목 구동기 값이 임시 값이고 반복 피크 정격이 없으며, 런타임의 링크 거리 검사에 손 캡슐이 없다('Model M v1.3').
+    토크 성형의 시간 한도(120 s)는 벽시계 기준이라, 부하가 큰 PC에서는 목표에 닿기 전에 끝나 `warning [torque_shaping]`을 낸다.
 
 ### 남은 소유자 결정
 

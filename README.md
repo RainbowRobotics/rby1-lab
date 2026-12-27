@@ -387,6 +387,34 @@ uv run --extra isaacsim python scripts/export_dance_policy.py --checkpoint <mode
   `models/rby1m/mujoco/model_v1.2.xml`을 지정하세요.
 - 실기에서는 `deploy/run_dance.py`가 정책 번들이나 재생 번들(`deploy/tools/make_playback_bundle.py`)을 단계별로 실행합니다.
 
+### Model M v1.3
+
+`Rby1Lab-Dance-RBY1-M-v1.3`은 같은 태스크를 Model M v1.3 로봇으로 돌립니다. v1.3은 손목이 다릅니다(전완 +53.5 mm, `*_arm_5` ±50°,
+`*_arm_6`이 x축 ±90°, 그리퍼 내장). 모션과 번들은 하드웨어 버전마다 따로 만듭니다.
+
+```bash
+V13_URDF=$PWD/src/rby1_lab/assets/data/robots/rby1/urdf/rby1_m_v1.3.urdf
+
+# 리타게팅: 빠른 시작 1의 명령에 --urdf 를 더합니다. 관절 범위, 구동기 표, 손 캡슐이 v1.3 것이 되고 모션에 버전이 기록됩니다
+uv run --extra isaacsim python tools/dance/retarget_dance.py --urdf $V13_URDF \
+    --keypoints tools/dance/gemx/keypoints/upload_T_F-B7fyTlc_63-75.npz \
+    --output src/rby1_lab/assets/data/motions/my_dance_m_v1.3.npz \
+    --hip-roll-cost 20 --chest-roll-source pelvis --chest-roll-cost 5 --chest-roll-gain -2.0 \
+    --arm-frame heading --max-twist 1.57 --support-shaping
+
+# 학습, 평가, 내보내기: 태스크 이름만 다릅니다 (기록은 logs/rsl_rl/dance_rby1_m_v1.3/)
+uv run --extra isaacsim isaaclab train --task Rby1Lab-Dance-RBY1-M-v1.3 agent.run_name=my_dance \
+    env.commands.motion.motion_file=$PWD/src/rby1_lab/assets/data/motions/my_dance_m_v1.3.npz
+uv run --extra isaacsim python scripts/evaluate_dance.py --task Rby1Lab-Dance-RBY1-M-v1.3 --checkpoint <model.pt>
+uv run --extra isaacsim python scripts/export_dance_policy.py --task Rby1Lab-Dance-RBY1-M-v1.3 --checkpoint <model.pt>
+```
+
+- 태스크는 다른 버전용 모션을 받지 않고(버전 기록이 없는 기존 모션은 v1.2), 번들은 만든 버전의 로봇에서만 실행됩니다
+  ([deploy/RUNBOOK.md](deploy/RUNBOOK.md)의 "하드웨어 버전 검사").
+- **v1.3의 손목 구동기 값은 임시 값입니다.** v1.3 로봇에서 식별한 값이 없어 `*_arm_4`–`*_arm_6`에 v1.2 `*_arm_4`·`*_arm_5`의 값을
+  씁니다. v1.3 결과는 시뮬레이션에서만 확인했고(시뮬레이션 검증), v1.3 로봇에서는 실행하지 않았습니다(미실행). 범위와 한계는
+  [docs/dance_pipeline.md](docs/dance_pipeline.md)의 "Model M v1.3"에 있습니다.
+
 ## 실기 적용
 
 `Rby1Lab-Deploy-Reach-RBY1-M`은 Model M(그리퍼 장착)의 오른팔 Reach 정책을 실제 로봇에 올리기 위한 태스크입니다.

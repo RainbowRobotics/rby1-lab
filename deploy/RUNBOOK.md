@@ -388,9 +388,10 @@ python3 run_reach.py --bundle $B --address $ADDR --mode control --enable-motion 
 
 ## 댄스 (`run_dance.py`, 계약 schema 4)
 
-이 절은 2026-12-02 저장소의 `run_dance.py`와 댄스 도구(`tools/`)를 설명합니다. 그 뒤 런타임(`run_dance.py`, `rby1_reach_runtime/`)은
-바뀌지 않았고, 도구만 바뀌었습니다: `tools/make_playback_bundle.py`의 기본 제어 블록(arm_3 명령 가속 60 rad/s², 2026-12-09)과
-`tools/fake_rehearsal.py`(2026-12-14 추가). 이 동작을 바꾸는 코드 변경은 같은 단계에서 이 절도 고칩니다.
+이 절은 2026-12-27 저장소의 `run_dance.py`와 댄스 도구(`tools/`)를 설명합니다. 2026-12-02 뒤로 바뀐 것은 세 가지입니다:
+`tools/make_playback_bundle.py`의 기본 제어 블록(arm_3 명령 가속 60 rad/s², 2026-12-09), `tools/fake_rehearsal.py`(2026-12-14 추가),
+그리고 런타임의 하드웨어 버전 검사(2026-12-27, 아래 "하드웨어 버전 검사"). 보내는 명령은 2026-12-02 런타임과 같습니다.
+이 동작을 바꾸는 코드 변경은 같은 단계에서 이 절도 고칩니다.
 UPC에는 이 `RUNBOOK.md`를 `run_dance.py`, `rby1_reach_runtime/`, `tools/`와 함께 올립니다. 이전 런타임이 깔린 로봇(1.80 UPC는
 2026-11-13 런타임)에서는 그 런타임과 함께 올라간 이전 RUNBOOK이 맞습니다. 바뀐 파일만 골라 올릴 때는 2026-12-01·02에 새로 생긴
 `rby1_reach_runtime/stop_signals.py`(신호 처리)와 `rby1_reach_runtime/dance_command_law.py`(명령 법칙: 스텝마다 보내는 관절 목표와
@@ -401,6 +402,7 @@ UPC에는 이 `RUNBOOK.md`를 `run_dance.py`, `rby1_reach_runtime/`, `tools/`와
 새로 내보낸 정책 번들은 그 번들을 내보낸 저장소의 런타임과 함께 올립니다(아래 "정책 번들과 런타임").
 
 번들은 Model M용입니다. Model A 로봇에서는 같은 번들로 토르소·팔·머리만 `--robot-model a --no-base`로 춥니다(아래 "Model A 로봇").
+번들은 만든 하드웨어 버전(v1.2 또는 v1.3)의 로봇에서만 실행됩니다(아래 "하드웨어 버전 검사").
 몸(토르소·양팔)과 머리를 관절 위치로, 베이스를 SE(2) 속도로 한 스트림에 보냅니다.
 파이프라인은 [docs/dance_pipeline.md](../docs/dance_pipeline.md)에 있습니다. 모든 동작 단계는 사람이 비상정지를 잡고,
 확인 질문에 직접 `yes`를 입력해서 진행합니다. 질문을 모두 건너뛰는 `--yes`는 시뮬레이터용입니다. hold·playback·control에서는
@@ -410,7 +412,8 @@ UPC에는 이 `RUNBOOK.md`를 `run_dance.py`, `rby1_reach_runtime/`, `tools/`와
 > **검증 범위 (실행 기록 `deploy/runs/`, 내부 기록이며 저장소에는 없음).** 이 절의 런타임(2026-12-01: 신호 처리, 시작 자세 관문,
 > 스케줄 슬립, outcome `error`, `--yes` 제한; 2026-12-02: 정책의 베이스 속도 소스 검사, 첫 결정의 베이스 속도 관측 0, 명령 법칙을
 > `dance_command_law.py`로 분리)은 가짜 로봇 테스트와 아래 첫 항목의 실기 실행(control 모드)까지 했습니다. 이 런타임의 playback·hold
-> 모드, 기본 정지선으로 한 실행, 벤더 시뮬레이터 실행은 아직 없습니다(미실행). 명령 법칙 분리는 보내는 명령을 바꾸지 않습니다
+> 모드, 기본 정지선으로 한 실행, 벤더 시뮬레이터 실행은 아직 없습니다(미실행). 2026-12-27에 더한 하드웨어 버전 검사는 가짜 로봇
+> 테스트까지만 했습니다(실기 미실행). 명령 법칙 분리는 보내는 명령을 바꾸지 않습니다
 > (가짜 로봇의 명령 골든과 v15 가짜 리허설의 `steps.csv`가 분리 전과 같음). 둘째 항목부터는 이전 런타임으로 한 실행입니다.
 >
 > - **로봇 1.30 (Model M), 정책 번들 `dance_upload_63-77_crisp_v17`, 2026-12-11, 이 절의 런타임:** control 0.5배 1회와 1.0배 5회를
@@ -439,7 +442,9 @@ UPC에는 이 `RUNBOOK.md`를 `run_dance.py`, `rby1_reach_runtime/`, `tools/`와
     python3 tools/fake_rehearsal.py bundles/<B> --urdf-dir <URDF가 있는 폴더>   # deploy/ 만 복사한 곳(UPC). tests/ 도 함께 있어야 함
 
 정책 번들은 내보낸 기록과의 일치, 드라이런, control(`--speed`의 배속마다 Model M + 베이스, Model A 제자리), 재생 1배를 차례로 하고,
-재생 번들은 드라이런과 재생만 합니다. 실행마다 결과, 스텝 수, 최소 링크 거리와 그 시각, 베이스·추종 오차를 한 줄로 냅니다.
+재생 번들은 드라이런과 재생만 합니다. 가짜 로봇은 번들의 하드웨어 버전으로 만들며, Model A가 없는 버전(v1.3)의 번들은 Model M
+실행만 합니다. `--urdf-dir`의 폴더에는 그 버전의 URDF가 있어야 합니다(v1.2: `rby1_m_v1.2.urdf`와 `rby1_a_v1.2.urdf`, v1.3:
+`rby1_m_v1.3.urdf`). 실행마다 결과, 스텝 수, 최소 링크 거리와 그 시각, 베이스·추종 오차를 한 줄로 냅니다.
 종료 코드는 0(모두 완주), 1(정지하거나 예외), 2(실행 불가: `rby1_sdk`나 URDF가 없음, 런타임이 거부한 번들)입니다.
 가짜 로봇은 명령을 그대로 따르고 동역학이 없습니다. 그래서 번들·계약·정책·명령 경로가 서로 맞는지와 명령대로 움직였을 때의 링크 거리만
 보여 주며, 실기의 추종 지연, 속도·전류 한계, 균형은 보여 주지 않습니다. `dance_upload_63-77_crisp_v17`은 6회 모두 완주합니다
@@ -450,7 +455,7 @@ UPC에는 이 `RUNBOOK.md`를 `run_dance.py`, `rby1_reach_runtime/`, `tools/`와
 
 | 단계 | 명령 | 통과 기준 |
 |---|---|---|
-| D0 번들 확인 | `.venv/bin/python tools/check_motion_clearance.py bundles/<B>` (모션 파일도 받음. 저장소 없이 복사한 `deploy/`에서는 저장소의 `src/rby1_lab/assets/data/robots/rby1/urdf/rby1_m_v1.2.urdf`를 함께 복사해 `python3 tools/check_motion_clearance.py bundles/<B> --urdf rby1_m_v1.2.urdf`, Model A 로봇은 `rby1_a_v1.2.urdf`와 `--robot-model a`. 로봇에서 가져온 URDF처럼 그리퍼 관절이 있는 모델은 종료 코드 2) | 종료 코드 0: 기준 모션의 최소 링크 거리 ≥ 모션의 `--min-distance` − 2 mm(하한 3.8 cm; crisp_v6는 3.98 cm로 통과). 1은 불합격, 2는 검사 불가(URDF·충돌 형상·rby1-sdk 없음, 번들 계약·체크섬 오류) |
+| D0 번들 확인 | `.venv/bin/python tools/check_motion_clearance.py bundles/<B>` (모션 파일도 받음. URDF는 번들이나 모션에 적힌 하드웨어 버전의 것을 고르고, 출력의 `robot_description`에 그 이름이 나옴. 저장소 없이 복사한 `deploy/`에서는 저장소의 `src/rby1_lab/assets/data/robots/rby1/urdf/rby1_m_v1.2.urdf`(v1.3 번들은 `rby1_m_v1.3.urdf`)를 함께 복사해 `python3 tools/check_motion_clearance.py bundles/<B> --urdf rby1_m_v1.2.urdf`, Model A 로봇은 `rby1_a_v1.2.urdf`와 `--robot-model a`. 로봇에서 가져온 URDF처럼 그리퍼 관절이 있는 모델은 종료 코드 2) | 종료 코드 0: 기준 모션의 최소 링크 거리 ≥ 모션의 `--min-distance` − 2 mm(하한 3.8 cm; crisp_v6는 3.98 cm로 통과). 1은 불합격, 2는 검사 불가(URDF·충돌 형상·rby1-sdk 없음, 번들 계약·체크섬 오류) |
 | D1 드라이런 | `run_dance.py --bundle B --address A --mode dry-run --duration 5` | 보내는 것 없음. `run.json` 요약의 `step_period_ms` p99 ≤ 11 ms, `schedule_slip_ms_max` < 10 ms. `step_period_ms`의 최대는 첫 추론이 든 0→1 스텝 간격을 포함하므로 보지 않음 |
 | D2 자세 유지 | `--mode hold --enable-motion` | `completed`, `start_posture_error_rad` ≤ 0.05, `steps.csv`의 `odometry_*`가 숫자(오도메트리 읽힘) |
 | D3 재생 0.25배 | `--mode playback --enable-motion --speed-scale 0.25 --stage-half-size 1.5 1.5` | `completed`. 다음 배속(D4)은 이 기록이 아래 "다음 배속 조건"을 만족할 때만 |
@@ -554,6 +559,8 @@ UPC에서는 이 파일을 `run_dance.py`, `tools/`와 같은 디렉터리(올�
   시작하므로, 정지 상태에서 보정을 한 번에 주면 팔이 크게 튑니다(가짜 로봇에서 0.1초 만에 충돌 정지).
 - `--start-time <s>`: 모션 중간에서 정지 상태로 시작합니다. 시작 자세 이동은 그 시점의 자세로 가고, 베이스 경로는 그 시점의 기준
   자세를 출발점으로 옮겨 따릅니다(0이면 모션 그대로). 시작 질문이 처음 0.5초 동안 명령 한계에 가장 가까운 관절과 그 속도를 알려 줍니다.
+- `--robot-model-version vX.Y`: 하드웨어 버전을 보고하지 않는 로봇의 버전을 적습니다(위 "하드웨어 버전 검사"). 버전을 보고하는
+  로봇에서는 쓰지 않습니다.
 - `--no-move-to-start`: 시작 자세 이동을 건너뜁니다. 스트림을 열 때 관절이 시작 자세에서 `--max-start-posture-error`(0.05 rad)보다
   멀면 `[posture]`로 멈춥니다.
 - 종료 코드: 0 완주, 130 중단(Ctrl-C·신호), 1 정지·거절·오류, 2 옵션 오류. 옵션 오류는 연결하기 전에 끝납니다: `--enable-motion`
@@ -577,7 +584,24 @@ URDF 값을 대부분 구간에서 넘습니다.
   (1.60에서 재생은 1.4·1.8, 정책은 2.0을 썼음), 로봇 소유자가 실행마다 정합니다. 이 완화는 arm_3의 넘침을 잡는 유일한 런타임
   검사를 푸는 것입니다.
 
-**벤더 시뮬레이터 예행:** 컨테이너를 띄운 뒤 `--address 127.0.0.1:50063 --bring-up --yes --freeze-head`로 실행합니다.
+**하드웨어 버전 검사 (2026-12-27):** v1.2와 v1.3은 관절 이름이 같지만 손목의 축, 관절 범위, 링크 길이가 다릅니다. 번들의 계약은
+만든 버전을 `robot.model_version`에 적고(이 항목이 없는 이전 번들은 v1.2로 읽음), 런타임은 연결할 때 로봇이 보고한 버전과 주·부
+번호(`v1.3`의 1과 3)를 비교해 다르면 어떤 모드도 시작하지 않습니다. 모션이 적은 버전과 계약의 버전이 다른 번들은 불러올 때 거부합니다.
+
+- 버전 없이 빌드한 코어(개발 빌드, 시뮬레이터 이미지)는 버전을 빈 값이나 `v1.0`으로 보고합니다. 이런 로봇에서는 로봇의 하드웨어
+  버전을 직접 확인해 `--robot-model-version v1.2`처럼 적어 줍니다. 이 옵션 없이는 연결 단계에서 멈춥니다. **2026-12-27 전에는 이런
+  로봇에서도 옵션 없이 실행됐으므로, 그런 로봇에서 쓰던 명령에는 이 옵션을 더해야 합니다.**
+- 로봇이 버전을 보고하면 그 값이 기준입니다. 옵션의 값이 보고와 다르면 멈춥니다.
+- `run.json`의 `robot_model_version`에 번들의 버전(`bundle`), 검사에 쓴 로봇 버전(`robot`), 로봇의 보고(`reported`), 옵션의 값
+  (`stated`)이 남습니다.
+- Model A 로봇의 손목은 v1.2이므로 v1.3 번들은 Model A에서 실행되지 않습니다.
+- 링크 거리 검사는 로봇이 준 모델의 캡슐을 씁니다. v1.3의 손(그리퍼)은 `*_arm_6`이 돌면 `link_*_arm_5` 캡슐 밖으로 나가는데,
+  학습과 리타게팅은 손 캡슐을 더해 이를 보지만 런타임의 검사에는 그 캡슐이 없습니다(알려진 한계).
+- 검증: 가짜 로봇 테스트까지입니다(시뮬레이션 검증). v1.3 로봇과 버전을 보고하지 않는 실제 코어에서는 실행하지 않았고(미실행),
+  v1.3 로봇의 SDK 모델이 v1.2와 같은 관절 목록을 주는지도 확인하지 못했습니다.
+
+**벤더 시뮬레이터 예행:** 컨테이너를 띄운 뒤 `--address 127.0.0.1:50063 --bring-up --yes --freeze-head`로 실행합니다. 시뮬레이터가
+하드웨어 버전을 보고하지 않아 연결에서 멈추면 `--robot-model-version v1.2`를 더합니다(2026-12-27 런타임으로는 실행해 보지 않았습니다).
 
     docker run -d --rm --name dance-sim-m -e DISPLAY=:1 -e XAUTHORITY=/tmp/.Xauthority -v /run/user/1000/gdm/Xauthority:/tmp/.Xauthority:ro -v /tmp/.X11-unix:/tmp/.X11-unix -p 127.0.0.1:50063:50051 rainbowroboticsofficial/rby1-sim:0.10.6-m_v1.2
 
