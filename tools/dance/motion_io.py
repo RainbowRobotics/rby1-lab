@@ -369,7 +369,9 @@ def write_motion(
         fps: Frame rate [Hz].
         joint_pos: Joint positions (T, 22) in :data:`JOINT_NAMES` order [rad].
         base_pose: Base pose (T, 3): x, y [m] and yaw [rad, unwrapped] in the motion frame.
-        metadata: Free-form description (source, song, segment, sync offset).
+        metadata: Free-form description (source, song, segment, sync offset). The entries ``robot_model`` (the
+            hardware version of ``urdf``, ``rby1_models.motion_model_record``: the dance task refuses a motion of
+            another version) and ``feasibility`` are set here.
         model: Pinocchio model; loaded from ``urdf`` if None. Its joint limits and body poses must be those of
             ``load_model(urdf)``.
         urdf: URDF of the robot, for the free-base model of the support check.
@@ -405,7 +407,13 @@ def write_motion(
         body_rotations=quat_xyzw[..., [3, 0, 1, 2]].astype(np.float32),
         body_linear_velocities=linear.astype(np.float32),
         body_angular_velocities=rotvec.astype(np.float32),
-        metadata=json.dumps({**metadata, "feasibility": report}),
+        metadata=json.dumps(
+            {
+                **metadata,
+                rby1_models.MOTION_MODEL_ENTRY: rby1_models.motion_model_record(urdf),
+                "feasibility": report,
+            }
+        ),
     )
     return report
 

@@ -32,8 +32,10 @@ result respects them while keeping the timing:
   from torso_0 together with the sway (the robot couples them the way dancers do), pitch from torso_1 and torso_2;
 * the wrists: the gripper points where the dancer's hand points relative to her forearm (``--hand-cost``), turned by
   arm_4/5/6 only; ``--wrist-posture-cost`` holds those joints near the stance otherwise (the wrist targets are the
-  wrist centers, which they do not move). The wrist is z-y-z (v1.2): arm_6 turns the gripper about its own
-  pointing axis, so the direction comes from arm_4 and arm_5 and arm_6 is left to the posture. The forearm frame the
+  wrist centers, which they do not move). The v1.2 wrist is z-y-z: arm_6 turns the gripper about its own
+  pointing axis, so the direction comes from arm_4 and arm_5 and arm_6 is left to the posture. The v1.3 wrist is
+  z-y-x (``--urdf`` with its copy): arm_6 rolls the gripper about an axis across the forearm, so all three joints
+  point it, within the narrower ranges of arm_5 (+-50 deg) and arm_6 (+-90 deg). The forearm frame the
   hand is measured in keeps still while her arm is straight (``--min-elbow-flexion``): the elbow plane of a straight
   arm spins, and arm_4 with it.
   ``--hand-frame joint`` takes the body model's forearm joint frame instead, which is defined there;
@@ -41,7 +43,8 @@ result respects them while keeping the timing:
   where the dancer faces, up to ``--max-twist`` (``--base-yaw follow`` turns the base with the pelvis instead);
 * a self-collision barrier on the URDF's capsules (the shapes of the robot's own check) keeps the arms
   ``--min-distance`` away from the torso and from each other; tracking gives way where they would meet. The
-  ``link_*_arm_5`` capsule holds arm_6 and the closed gripper; the head, the base and torso_3 have no capsule and are
+  ``link_*_arm_5`` capsule holds arm_6 and the closed gripper of v1.2; the v1.3 hand rolls out of it and has a
+  capsule of its own (``rby1_lab.assets.rby1_models``). The head, the base and torso_3 have no capsule and are
   not protected (metadata ``self_collision``, ``collision_model.links_without_capsule``). Where the barrier cannot be
   kept within the joint limits it is dropped for that step, last of all the constraints (:func:`solve_step`), and the
   retargeter warns;
@@ -52,7 +55,8 @@ result respects them while keeping the timing:
   ``torque_shaping``; the per-frame figures in the metadata are those of the shaped motion). It takes seconds at the
   default margin and at most :attr:`torque_shaping.ShapingSettings.max_seconds` (120 s), and prints its progress to
   stderr. ``--torque-limit`` (off by default) bounds the torques inside each IK step instead; its rows are approximate
-  (:class:`JointTorqueLimit`). The drive tables are Model M v1.2's whatever ``--urdf``.
+  (:class:`JointTorqueLimit`). The drive tables are those of the hardware version of ``--urdf``
+  (``motion_io.drive_tables``); the motion records that version (metadata ``robot_model``).
 
 The motion is written whatever its checks find; the checks and the retargeter's own warnings are printed, and
 ``--strict`` turns any of them into exit status 1.
@@ -130,6 +134,7 @@ from motion_io import (  # noqa: E402
     joint_value,
     limit_base_path,
     load_model,
+    rby1_models,
     torque_limit,
     verdict_exit_status,
     verdict_messages,
@@ -1396,7 +1401,8 @@ def solve(
     if args.torque_limit:
         torque_limit_ = JointTorqueLimit(model, ids, list(JOINT_NAMES), args.torque_margin, urdf=args.urdf)
         if Path(args.urdf).resolve() != DEFAULT_URDF.resolve():
-            print(f"note: gear ratings from {args.urdf}; drive tables are Model M v1.2's (motion_io.DRIVE_*)")
+            used = rby1_models.model_for_urdf(args.urdf)
+            print(f"note: gear ratings from {args.urdf}; drive tables of Model {used.name} {used.version}")
     # the base's acceleration in its own frame: the links feel it like gravity
     base_velocity = np.gradient(base_pose, dt, axis=0)
     base_acceleration_w = np.gradient(base_velocity[:, :2], dt, axis=0)
@@ -1845,11 +1851,16 @@ def main(argv: list[str] | None = None) -> int:
         print(line)
     collision = metadata["self_collision"]
     if collision["moving_links_without_shape"]:
+        bare = collision["moving_links_without_shape"]
+        # the v1.2 roll link hangs inside the forearm capsule; a hardware version with a hand capsule does not list it
+        held = (
+            "link_*_arm_6 and the closed gripper are inside link_*_arm_5; the head is not"
+            if any(name.endswith("_arm_6") for name in bare)
+            else "the head is inside none"
+        )
         print(
             f"note: the self-collision barrier ({collision['shapes']} capsules, {collision['pairs']} pairs) has no"
-            f" shape on {', '.join(collision['moving_links_without_shape'])}: those links are kept clear only inside"
-            " another link's capsule (Model M v1.2: link_*_arm_6 and the closed gripper inside link_*_arm_5; the head"
-            " is not)."
+            f" shape on {', '.join(bare)}: those links are kept clear only inside another link's capsule ({held})."
         )
     # exit status 0 unless --strict (owner decision 2026-12-01): scripts that chain on it keep working
     if not args.strict:

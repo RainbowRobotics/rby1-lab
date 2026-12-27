@@ -1454,3 +1454,51 @@ def test_motion_check_judges_a_v13_motion_against_the_v13_wrist():
     _, drive_as_v12 = torque_ratios(fps, joint_pos, base_pose)
     assert drive[:, roll].max() > 0.05 and not np.allclose(drive[:, roll], drive_as_v12[:, roll])
     assert report["torque"]["post_check"]["max_drive_ratio"] == pytest.approx(float(drive.max()), abs=1e-3)
+
+
+@pytest.mark.unit
+def test_written_motion_records_the_model_it_was_made_for(tmp_path):
+    import hashlib
+    import importlib.util
+    import json
+
+    from motion_io import DEFAULT_URDF, write_motion
+
+    from rby1_lab.assets import rby1_models
+
+    records = {}
+    for urdf in (DEFAULT_URDF, M_V13_URDF):
+        path = tmp_path / f"{urdf.stem}.npz"
+        # a caller's own entry of that name does not stand: the writer knows which URDF it checked the motion with
+        write_motion(path, 100.0, _stance(5), np.zeros((5, 3)), {"source": "test", "robot_model": "mine"}, urdf=urdf)
+        with np.load(path) as data:
+            metadata = json.loads(str(data["metadata"]))
+        records[urdf.name] = metadata["robot_model"]
+        assert metadata["robot_model"] == {
+            "key": rby1_models.model_for_urdf(urdf).key,
+            "version": rby1_models.model_for_urdf(urdf).version,
+            "urdf": urdf.name,
+            "urdf_sha256": hashlib.sha256(urdf.read_bytes()).hexdigest(),
+        }
+        assert rby1_models.motion_model(metadata) is rby1_models.model_for_urdf(urdf)
+    assert [record["key"] for record in records.values()] == ["m_v1.2", "m_v1.3"]
+    # a motion written before the versions were told apart names none: it is Model M v1.2's
+    assert rby1_models.motion_model({"source": "old"}) is rby1_models.M_V12
+    for record in ({"key": "m_v9"}, "m_v1.3", {}):
+        with pytest.raises(ValueError, match="registered: m_v1.2, m_v1.3"):
+            rby1_models.motion_model({"robot_model": record})
+
+    # the render tool shows the hardware version the motion names
+    spec = importlib.util.spec_from_file_location(
+        "_render_motion", Path(__file__).parents[1] / "tools/dance/render_motion.py"
+    )
+    render = importlib.util.module_from_spec(spec)
+    pytest.importorskip("mujoco")
+    pytest.importorskip("imageio")
+    spec.loader.exec_module(render)
+    assert render.model_of_motion({}) == render.DEFAULT_MODEL
+    assert render.model_of_motion({"robot_model": records["rby1_m_v1.2.urdf"]}) == render.DEFAULT_MODEL
+    assert render.model_of_motion({"robot_model": records["rby1_m_v1.3.urdf"]}).name == "model_v1.3.xml"
+    assert set(render.MODEL_FILES) == set(rby1_models.MODELS)
+    with pytest.raises(ValueError, match="--model"):
+        render.model_of_motion({"robot_model": {"key": "m_v9"}})

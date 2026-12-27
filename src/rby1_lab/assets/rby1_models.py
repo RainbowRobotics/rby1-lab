@@ -25,6 +25,7 @@ imports Isaac Lab, and the tools run without it.
 from __future__ import annotations
 
 import functools
+import hashlib
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -174,6 +175,39 @@ MODELS = {model.key: model for model in (M_V12, M_V13)}
 
 DEFAULT_MODEL = M_V12
 """Model of the dances made before the versions were told apart: a motion or a bundle that names none is for it."""
+
+
+MOTION_MODEL_ENTRY = "robot_model"
+"""Metadata entry of a motion file that names the model it was made for (:func:`motion_model_record`)."""
+
+
+def motion_model_record(urdf: str | Path) -> dict[str, str]:
+    """What a motion file records about the robot it was made for: the model's key and version, and the URDF's file
+    name and sha256 (:func:`model_for_urdf`, so a URDF that is no model's copy records the default model)."""
+    urdf = Path(urdf)
+    model = model_for_urdf(urdf)
+    return {
+        "key": model.key,
+        "version": model.version,
+        "urdf": urdf.name,
+        "urdf_sha256": hashlib.sha256(urdf.read_bytes()).hexdigest(),
+    }
+
+
+def motion_model(metadata: Mapping) -> RobotModel:
+    """The model a motion file was made for, from its metadata; :data:`DEFAULT_MODEL` for a motion that names none
+    (every motion written before the versions were told apart is Model M v1.2's).
+
+    Raises:
+        ValueError: The metadata names a model that is not registered.
+    """
+    record = metadata.get(MOTION_MODEL_ENTRY)
+    if record is None:
+        return DEFAULT_MODEL
+    key = record.get("key") if isinstance(record, Mapping) else None
+    if key not in MODELS:
+        raise ValueError(f"The motion is for the robot model {key!r}; registered: {', '.join(MODELS)}.")
+    return MODELS[key]
 
 
 def extra_capsules(urdf: str | Path) -> tuple[LinkCapsule, ...]:

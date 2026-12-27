@@ -5,8 +5,10 @@
 
 """Render a dance motion file to a video with MuJoCo (kinematic playback, no physics).
 
-Uses the rby1-sdk MuJoCo model of Model M (meshes included). Needs an OpenGL context: ``MUJOCO_GL=egl``
-works without a display. ``imageio`` writes the mp4 with an ffmpeg binary on the path (or ``IMAGEIO_FFMPEG_EXE``).
+Uses the rby1-sdk MuJoCo model of Model M (meshes included): the one of the hardware version the motion was made for
+(its metadata ``robot_model``; v1.2 for a motion that names none) unless ``--model`` gives a file. Needs an OpenGL
+context: ``MUJOCO_GL=egl`` works without a display. ``imageio`` writes the mp4 with an ffmpeg binary on the path (or
+``IMAGEIO_FFMPEG_EXE``).
 
 .. code-block:: bash
 
@@ -17,6 +19,7 @@ works without a display. ``imageio`` writes the mp4 with an ffmpeg binary on the
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import imageio.v2 as imageio
@@ -25,6 +28,25 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 DEFAULT_MODEL = Path.home() / "rb5090/rby1-dev-sdk/rby1-sdk/models/rby1m/mujoco/model_v1.2.xml"
+
+MODEL_FILES = {"m_v1.2": "model_v1.2.xml", "m_v1.3": "model_v1.3.xml"}
+"""Model key of a motion (``rby1_lab.assets.rby1_models``) -> rby1-sdk MuJoCo model next to :data:`DEFAULT_MODEL`."""
+
+
+def model_of_motion(metadata: dict) -> Path:
+    """The MuJoCo model of the hardware version a motion was made for (:data:`MODEL_FILES`).
+
+    A motion that names no model is Model M v1.2's; a v1.3 motion on the v1.2 model would show a wrist the robot does
+    not have.
+
+    Raises:
+        ValueError: The motion names a model without a MuJoCo file here.
+    """
+    record = metadata.get("robot_model")
+    key = record.get("key") if isinstance(record, dict) else "m_v1.2"
+    if key not in MODEL_FILES:
+        raise ValueError(f"No MuJoCo model for the motion's robot model {key!r}; give one with --model.")
+    return DEFAULT_MODEL.with_name(MODEL_FILES[key])
 
 
 def draw_label(frame: np.ndarray, text: str) -> np.ndarray:
@@ -46,7 +68,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("motion", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
+    parser.add_argument(
+        "--model",
+        type=Path,
+        default=None,
+        help="MuJoCo model file (default: the rby1-sdk model of the motion's hardware version).",
+    )
     parser.add_argument("--fps", type=float, default=30.0)
     parser.add_argument("--size", type=int, nargs=2, default=(960, 720))
     parser.add_argument("--label", default=None, help="Text drawn at the top of every frame.")
@@ -57,13 +84,15 @@ def main() -> None:
     parser.add_argument("--lookat-height", type=float, default=0.9, help="Height the camera looks at [m].")
     args = parser.parse_args()
 
-    model = mujoco.MjModel.from_xml_path(str(args.model))
-    model.vis.global_.offwidth, model.vis.global_.offheight = args.size
-    data = mujoco.MjData(model)
     with np.load(args.motion, allow_pickle=False) as motion:
         fps = float(motion["fps"])
         names = [str(n) for n in motion["dof_names"]]
         positions = motion["dof_positions"].astype(np.float64)
+        metadata = json.loads(str(motion["metadata"])) if "metadata" in motion.files else {}
+    model_file = args.model if args.model is not None else model_of_motion(metadata)
+    model = mujoco.MjModel.from_xml_path(str(model_file))
+    model.vis.global_.offwidth, model.vis.global_.offheight = args.size
+    data = mujoco.MjData(model)
     renderer = mujoco.Renderer(model, height=args.size[1], width=args.size[0])
     camera = mujoco.MjvCamera()
     camera.distance, camera.elevation, camera.azimuth = args.distance, -15.0, args.azimuth
