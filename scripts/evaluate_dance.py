@@ -189,7 +189,7 @@ def main() -> None:
             env.num_envs,
             command.joint_names,
             command.cfg.body_names,
-            capsule_pair_names(base_env),
+            capsule_pair_names(base_env, urdf=robot_model.urdf),
             physics_dt=physics_dt,
             decimation=base_env.cfg.decimation,
             device=device,
@@ -205,7 +205,7 @@ def main() -> None:
                 joint_pos[:, dof_ids],
                 speed_ratio=robot.data.joint_vel.torch[:, command.joint_ids].abs() / urdf_velocity,
                 controller_error=(joint_term.reference - joint_pos[:, command.joint_ids]).abs(),
-                pair_distance=capsule_distances(base_env),
+                pair_distance=capsule_distances(base_env, urdf=robot_model.urdf),
                 applied_ratio=robot.actuators.applied_effort.torch[:, command.joint_ids].abs() / limit,
                 computed_ratio=robot.actuators.computed_effort.torch[:, command.joint_ids].abs() / limit,
             )

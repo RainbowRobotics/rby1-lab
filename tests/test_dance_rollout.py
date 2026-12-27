@@ -855,10 +855,17 @@ def run_script(monkeypatch):
         spec.loader.exec_module(script)
         if name == "evaluate_dance":
             # the scene's measurements; pair 0 comes closest (3 cm) at pi / 3 s, between two decisions
-            script.capsule_pair_names = lambda env: ["link_a-link_b", "link_c-link_d"]
-            script.capsule_distances = lambda env: torch.stack(
-                (0.03 + (env.physical_time - math.pi / 3.0) ** 2, torch.full((env.num_envs,), 0.04)), dim=-1
-            )
+            def capsule_pair_names(env, urdf):
+                env.capsule_urdfs = {urdf}
+                return ["link_a-link_b", "link_c-link_d"]
+
+            def capsule_distances(env, urdf):
+                env.capsule_urdfs.add(urdf)
+                return torch.stack(
+                    (0.03 + (env.physical_time - math.pi / 3.0) ** 2, torch.full((env.num_envs,), 0.04)), dim=-1
+                )
+
+            script.capsule_pair_names, script.capsule_distances = capsule_pair_names, capsule_distances
             script.support_zmp_windows = lambda env: torch.zeros(env.num_envs, 12, 2)
 
             def link_torque_report(positions, dof_names, fps, lengths, output, **tool):
@@ -1644,6 +1651,7 @@ def test_evaluate_report_names_files_relative_to_the_project(run_script, tmp_pat
     assert report["motion_sha256"] == hashlib.sha256(DANCE_MOTION.read_bytes()).hexdigest()
     assert report["torque_tool"] == {"urdf": PROJECT_URDF, "smoothing_s": TORQUE_SMOOTHING}
     assert env.torque_tool == {"urdf": PROJECT_DIR / PROJECT_URDF, "smoothing": TORQUE_SMOOTHING}
+    assert env.capsule_urdfs == {PROJECT_DIR / PROJECT_URDF}
     assert report["assets"]["usd"] == "src/rby1_lab/assets/data/robots/rby1/rby1_m_planar.usd"
     assert report["assets"]["urdf"] == PROJECT_URDF
     assert report["training"] is None and report["checkpoint_sha256"] is None
@@ -1757,6 +1765,8 @@ def test_evaluate_of_the_v13_task_uses_the_v13_urdf(run_script, tmp_path, monkey
     report = json.loads((tmp_path / "report.json").read_text())
     urdf = rby1_models.M_V13.urdf
     assert env.torque_tool["urdf"] == urdf
+    # the capsule distances of the report are those of the v1.3 capsules, the hand capsules included
+    assert env.capsule_urdfs == {urdf}
     assert report["torque_tool"]["urdf"] == report["assets"]["urdf"] == project_path(urdf)
     assert report["assets"]["urdf_sha256"] == file_sha256(urdf)
     assert Path(report["assets"]["usd"]).name == rby1_models.M_V13.planar_usd_file
