@@ -23,7 +23,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .contract import ContractError
-from .dance_contract import JOINT_GROUPS, DanceContract
+from .dance_contract import JOINT_GROUPS, UNVERSIONED_ROBOT_REPORTS, DanceContract, hardware_version
 from .kinematics import RobotKinematics
 from .robot_io import RobotError, RobotIO
 
@@ -78,11 +78,22 @@ class DanceRobotIO(RobotIO):
         now: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         robot_model: str | None = None,
+        robot_model_version: str | None = None,
     ):
+        """
+        Args:
+            robot_model: Model of the robot (``"m"``, ``"a"``) if it differs from the bundle's.
+            robot_model_version: Hardware version of the robot (``"v1.3"``) as the operator states it, for a robot
+                that reports none (:data:`~.dance_contract.UNVERSIONED_ROBOT_REPORTS`).
+        """
         self._sdk = sdk
         self._address = address
         self._contract = contract
         self._robot_model = (robot_model or contract.robot_model).upper()
+        self._stated_model_version = robot_model_version
+        self._robot_model_version: str | None = None
+        self.reported_model_version: str | None = None
+        """Hardware version the connected robot reported, as it reported it (before :meth:`connect`: None)."""
         self._now = now
         self._sleep = sleep
         self._robot = None
@@ -103,12 +114,15 @@ class DanceRobotIO(RobotIO):
         if not robot.connect():
             raise RobotError(f"Could not connect to the robot at {self._address}.")
         self._robot = robot
-        reported = str(robot.get_robot_info().robot_model_name)
+        info = robot.get_robot_info()
+        reported = str(info.robot_model_name)
         if reported.lower() != self._robot_model.lower():
             raise ContractError(
                 f"The robot at {self._address} reports model '{reported}', not '{self._robot_model}'."
                 " Pass the robot's model with --robot-model."
             )
+        self.reported_model_version = str(getattr(info, "robot_model_version", ""))
+        self._require_bundle_hardware_version()
         model = robot.model()
         self.robot_joint_names = tuple(model.robot_joint_names)
         self._groups = {name: np.array(getattr(model, f"{name}_idx")) for name in JOINT_GROUPS}
@@ -121,6 +135,55 @@ class DanceRobotIO(RobotIO):
         if sorted(commanded.tolist()) != sorted(self.dance_ids.tolist()):
             raise ContractError("The contract's joints are not exactly the robot's torso, arms and head.")
         self._commanded_group = "dance"
+
+    def _require_bundle_hardware_version(self) -> None:
+        """Refuse a robot of another hardware version than the bundle's.
+
+        A bundle made for another version would run without any other check noticing: the joints have the same
+        names, but the wrist's axes, ranges and link lengths differ. The robot's own report decides; the operator's
+        statement counts only where the robot reports none.
+        """
+        bundle = self._contract.robot_model_version
+        reported, stated = self.reported_model_version, self._stated_model_version
+        if stated is not None and hardware_version(stated) is None:
+            raise ContractError(f"--robot-model-version '{stated}' is not a hardware version such as 'v1.2'.")
+        if reported.strip() in UNVERSIONED_ROBOT_REPORTS:
+            if stated is None:
+                raise ContractError(
+                    f"The robot at {self._address} reports no hardware version ('{reported}'), so the bundle's"
+                    f" {bundle} cannot be checked against it. Look up the robot's hardware version and pass it with"
+                    " --robot-model-version."
+                )
+            robot_version = stated
+        elif hardware_version(reported) is None:
+            raise ContractError(
+                f"The robot at {self._address} reports the hardware version '{reported}', which is none."
+            )
+        elif stated is not None and hardware_version(stated) != hardware_version(reported):
+            raise ContractError(
+                f"The robot at {self._address} reports hardware version {reported}; --robot-model-version says"
+                f" {stated}. Leave the option out for a robot that reports its version."
+            )
+        else:
+            robot_version = reported
+        if hardware_version(robot_version) != hardware_version(bundle):
+            raise ContractError(
+                f"The bundle is for hardware version {bundle}, the robot at {self._address} is {robot_version}: wrist"
+                " axes, joint ranges and link lengths differ between versions. Use a bundle made for"
+                f" {robot_version} (retargeted and trained with that version's URDF and task)."
+            )
+        self._robot_model_version = robot_version
+
+    @property
+    def robot_model_version(self) -> str | None:
+        """Hardware version of the connected robot that the bundle was checked against: the robot's report, or the
+        operator's statement for a robot that reports none. None before :meth:`connect`."""
+        return self._robot_model_version
+
+    @property
+    def stated_model_version(self) -> str | None:
+        """Hardware version the operator stated (``--robot-model-version``), or None."""
+        return self._stated_model_version
 
     @property
     def groups(self) -> dict[str, np.ndarray]:

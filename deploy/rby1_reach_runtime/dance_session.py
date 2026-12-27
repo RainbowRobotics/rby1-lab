@@ -673,6 +673,14 @@ class DanceSession:
                 "base_velocity_source": contract.policy.base_velocity_source if contract.policy is not None else None,
             },
             "robot_model": io.robot_model,
+            # what the bundle was made for, what the robot said and what the operator said, so that a run on a robot
+            # that reports no version can be traced to the statement it relied on
+            "robot_model_version": {
+                "bundle": contract.robot_model_version,
+                "robot": io.robot_model_version,
+                "reported": io.reported_model_version,
+                "stated": io.stated_model_version,
+            },
             "motion": {"duration_s": motion.duration, "metadata": motion.metadata},
             "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }

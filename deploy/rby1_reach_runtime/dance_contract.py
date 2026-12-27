@@ -15,8 +15,10 @@ training or stop on in the middle of a dance: a motion or policy file without a 
 a listed file, see :meth:`DanceContract.policy_file`), an interpolation it does not implement, a non-positive limit,
 a stream rate that is not a whole multiple of the decision rate, an observation layout it cannot build, a motion with
 non-finite values. Each refusal is a :class:`ContractError` that names the
-file and the key. Keys it does not read stay in :attr:`DanceContract.raw` and are ignored, among them the provenance
-blocks ``training``, ``assets`` and ``control_source`` that the bundle tools may write.
+file and the key. ``robot.model_version`` is optional within schema 4: it names the hardware version the bundle was
+made for, and a bundle without it is a v1.2 one (:data:`LEGACY_ROBOT_MODEL_VERSION`). Keys it does not read stay in
+:attr:`DanceContract.raw` and are ignored, among them the provenance blocks ``training``, ``assets`` and
+``control_source`` that the bundle tools may write.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,6 +57,37 @@ older) observed the instantaneous velocity and run on the pose difference, as v1
 their bundles leave the key out or, re-exported, name ``pose_difference`` and keep the trained source in
 ``training.base_velocity_source``. The loader carries the value without judging it: only a control run feeds the
 term to the policy, so a bundle with another source still plays back."""
+
+LEGACY_ROBOT_MODEL_VERSION = "v1.2"
+"""Hardware version of a bundle without ``robot.model_version`` (exported before 2026-12-27): every dance until then
+was made for a v1.2 robot."""
+
+UNVERSIONED_ROBOT_REPORTS = ("", "v1.0")
+"""What a robot whose core was built without a hardware version reports as its version (simulator images, development
+builds): it says nothing about the hardware, so the operator names the version (``run_dance.py
+--robot-model-version``)."""
+
+_HARDWARE_VERSION = re.compile(r"[vV]?(\d+)\.(\d+)(?:\.\d+)?")
+
+
+def hardware_version(text: str) -> tuple[int, int] | None:
+    """``(major, minor)`` of a hardware version such as ``v1.3``, or None for text that is none.
+
+    Wrist, link lengths and ratings change with the minor version, so two robots are the same hardware for a dance
+    when these two numbers are equal.
+    """
+    match = _HARDWARE_VERSION.fullmatch(text.strip())
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def motion_hardware_version(metadata: object) -> str | None:
+    """Hardware version a motion's metadata names (``robot_model.version``, which the retargeter writes since
+    2026-12-27), or None for a motion that names none. The loader accepts any JSON as metadata, so anything else
+    than that entry reads as none."""
+    record = metadata.get("robot_model") if isinstance(metadata, dict) else None
+    version = record.get("version") if isinstance(record, dict) else None
+    return version if isinstance(version, str) and hardware_version(version) is not None else None
+
 
 RATE_RATIO_TOLERANCE = 1e-6
 """How far ``rate / decision_rate`` may be from a whole number (both are written as floats)."""
@@ -190,6 +224,10 @@ class DanceContract:
     sha256: str
     task: str
     robot_model: str
+    robot_model_version: str
+    """Hardware version of the robot the motion and the policy were made for (``robot.model_version``, e.g.
+    ``v1.3``); :data:`LEGACY_ROBOT_MODEL_VERSION` for a bundle without it. A robot of another version is refused when
+    the runtime connects."""
     joint_names: tuple[str, ...]
     default_joint_position: np.ndarray
     velocity_limit: np.ndarray
@@ -476,11 +514,25 @@ def _contract(
     if not isinstance(torque_limits, dict):
         raise control.error("joint_torque_limits", f"must be an object, not {torque_limits!r}")
     torque_section = _Section(control.file, torque_limits, f"{control.key('joint_torque_limits')}.")
+    robot = root.section("robot")
+    robot_model_version = robot.text("model_version", LEGACY_ROBOT_MODEL_VERSION)
+    if hardware_version(robot_model_version) is None:
+        raise robot.error("model_version", f"is {robot_model_version!r}, not a hardware version such as 'v1.2'")
+    motion = DanceMotion(directory / motion_file, joint_names)
+    # a motion that names its hardware version must be the bundle's: one of them was put together by hand otherwise
+    motion_version = motion_hardware_version(motion.metadata)
+    if motion_version is not None and hardware_version(motion_version) != hardware_version(robot_model_version):
+        raise robot.error(
+            "model_version",
+            f"is {robot_model_version!r} (a contract without it is {LEGACY_ROBOT_MODEL_VERSION}), but the motion"
+            f" {motion_file} was retargeted for {motion_version}",
+        )
     return DanceContract(
         directory=directory,
         sha256=hashlib.sha256(text).hexdigest(),
         task=root.text("task", ""),
-        robot_model=root.section("robot").text("model"),
+        robot_model=robot.text("model"),
+        robot_model_version=robot_model_version,
         joint_names=joint_names,
         default_joint_position=control.array("default_joint_position", n),
         velocity_limit=velocity_limit,
@@ -499,7 +551,7 @@ def _contract(
         se2_hold_time=se2.positive("hold_time"),
         se2_reference_interpolation=se2.choice("reference_interpolation", INTERPOLATIONS, "hold"),
         motion_file=motion_file,
-        motion=DanceMotion(directory / motion_file, joint_names),
+        motion=motion,
         policy=policy,
         raw=root.data,
         joint_torque_limits={kind: torque_section.array(kind, n, positive=True) for kind in sorted(torque_limits)},

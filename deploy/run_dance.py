@@ -68,6 +68,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Model of the robot, if it differs from the bundle's. Model A shares the torso, arms and head with"
         " Model M; its base cannot follow a Model M path, so playback and control need --no-base.",
     )
+    parser.add_argument(
+        "--robot-model-version",
+        default=None,
+        metavar="vX.Y",
+        help="Hardware version of the robot (e.g. v1.2, v1.3), only for a robot that reports none: a core built"
+        " without a version (simulator images, development builds) reports '' or v1.0. The bundle runs only on the"
+        " hardware version it was made for; both this and the robot's report go into run.json.",
+    )
     parser.add_argument("--backend", choices=BACKENDS, default=None)
     parser.add_argument("--log-dir", default="runs")
     parser.add_argument(
@@ -211,8 +219,13 @@ def main(argv=None, sdk=None) -> int:
         # a policy file that is empty, cut short or without an array the backend reads, or a backend not installed
         print(f"error: cannot load the policy: {type(error).__name__}: {error}")
         return 1
-    print(f"bundle: {contract.directory} ({contract.task}, contract {contract.sha256[:12]})")
-    io = DanceRobotIO(sdk, args.address, contract, robot_model=args.robot_model)
+    print(
+        f"bundle: {contract.directory} ({contract.task}, hardware {contract.robot_model_version},"
+        f" contract {contract.sha256[:12]})"
+    )
+    io = DanceRobotIO(
+        sdk, args.address, contract, robot_model=args.robot_model, robot_model_version=args.robot_model_version
+    )
     session = DanceSession(io, contract, policy, args.log_dir, confirm=(lambda q: True) if args.yes else confirm)
     options = DanceOptions(
         mode=args.mode,

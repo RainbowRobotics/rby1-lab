@@ -9,7 +9,8 @@
 Runs the runtime's own session (``DanceSession``, the code ``run_dance.py`` runs) against ``tests/fake_sdk.py``, a
 robot that follows its joint commands exactly, on a simulated clock. For a policy bundle: the policy's parity with
 its exported trace, a dry run, then control at each ``--speed`` on Model M with the base and on Model A in place,
-then playback at 1x. For a playback bundle: the dry run and the playback. One line per run: outcome, steps, the
+then playback at 1x. The fake robot is of the bundle's hardware version; a version without a Model A (v1.3) is
+rehearsed on Model M only. For a playback bundle: the dry run and the playback. One line per run: outcome, steps, the
 smallest link distance and when, base and tracking error.
 
 What it shows: the bundle loads, the contract, the policy and the command path agree, the session's stops do not
@@ -23,7 +24,7 @@ a bundle the runtime refuses).
 
     cd deploy
     .venv/bin/python tools/fake_rehearsal.py bundles/dance_upload_63-77_crisp_v17
-    python3 tools/fake_rehearsal.py bundles/<name> --urdf-dir <folder with rby1_m_v1.2.urdf, rby1_a_v1.2.urdf>  # UPC
+    python3 tools/fake_rehearsal.py bundles/<name> --urdf-dir <folder with the robot descriptions>  # UPC
 """
 
 from __future__ import annotations
@@ -57,7 +58,12 @@ URDF_DIR = DEPLOY_DIR.parent / "src/rby1_lab/assets/data/robots/rby1/urdf"
 TRACE_FILE = "trace.npz"
 """Observations and actions the export recorded from the trained policy (policy bundles)."""
 
-URDF_FILES = {"M": "rby1_m_v1.2.urdf", "A": "rby1_a_v1.2.urdf"}
+URDF_FILES = {
+    "v1.2": {"M": "rby1_m_v1.2.urdf", "A": "rby1_a_v1.2.urdf"},
+    "v1.3": {"M": "rby1_m_v1.3.urdf"},
+}
+"""Robot descriptions of the fake robot per hardware version of the bundle. A version without a Model A description
+is rehearsed on Model M only: the runtime refuses a robot of another version than the bundle's."""
 WHEELS = {"M": ("wheel_fr", "wheel_fl", "wheel_rr", "wheel_rl"), "A": ("right_wheel", "left_wheel")}
 UPPER_BODY = (
     *(f"torso_{i}" for i in range(6)),
@@ -74,18 +80,20 @@ STREAM_OPEN_TIMEOUT = 200.0
 """Simulated time the session may wait for the fake robot [s]."""
 
 
-def load_dynamics(urdf_dir: Path) -> dict:
-    """rby1-sdk dynamics models of Model M and Model A from ``urdf_dir`` (the fake robot's kinematics)."""
+def load_dynamics(urdf_dir: Path, version: str = "v1.2") -> dict:
+    """rby1-sdk dynamics models of the robots of hardware ``version`` from ``urdf_dir`` (the fake robot's kinematics),
+    by model: ``"M"`` and, where the version has one, ``"A"``."""
     import rby1_sdk
 
-    missing = [name for name in URDF_FILES.values() if not (urdf_dir / name).is_file()]
+    if version not in URDF_FILES:
+        raise ValueError(f"no robot description for hardware version {version}; known: {', '.join(URDF_FILES)}")
+    files = URDF_FILES[version]
+    missing = [name for name in files.values() if not (urdf_dir / name).is_file()]
     if missing:
         raise FileNotFoundError(f"{urdf_dir} has no {', '.join(missing)} (--urdf-dir)")
     load = rby1_sdk.dynamics.load_robot_from_urdf
-    return {
-        "M": rby1_sdk.dynamics.Robot_26(load(str(urdf_dir / URDF_FILES["M"]), "base")),
-        "A": rby1_sdk.dynamics.Robot_24(load(str(urdf_dir / URDF_FILES["A"]), "base")),
-    }
+    robot_classes = {"M": rby1_sdk.dynamics.Robot_26, "A": rby1_sdk.dynamics.Robot_24}
+    return {model: robot_classes[model](load(str(urdf_dir / name), "base")) for model, name in files.items()}
 
 
 def trace_parity(contract, policy) -> float | None:
@@ -117,7 +125,7 @@ def rehearse(contract, policy, dynamics, model: str, log_dir: Path, **options) -
     start = np.zeros(len(joint_names))
     for name, value in zip(contract.joint_names, contract.default_joint_position, strict=True):
         start[joint_names.index(name)] = value
-    robot = FakeRobot(clock, dynamics, start, model_name=model)
+    robot = FakeRobot(clock, dynamics, start, model_name=model, model_version=contract.robot_model_version)
     io = DanceRobotIO(
         FakeSdk(robot),
         "fake:50051",
@@ -163,7 +171,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("bundle", type=Path, help="Dance bundle directory (policy or playback).")
     parser.add_argument(
-        "--urdf-dir", type=Path, default=URDF_DIR, help="Folder with rby1_m_v1.2.urdf and rby1_a_v1.2.urdf."
+        "--urdf-dir",
+        type=Path,
+        default=URDF_DIR,
+        help="Folder with the robot descriptions of the bundle's hardware version (v1.2: rby1_m_v1.2.urdf and"
+        " rby1_a_v1.2.urdf; v1.3: rby1_m_v1.3.urdf).",
     )
     parser.add_argument(
         "--speed", type=float, nargs="+", default=[0.5, 1.0], help="Speeds of the control runs (policy bundles)."
@@ -182,12 +194,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         if contract.policy is not None and contract.policy.files:
             policy = load_policy(contract.directory, "numpy", {"numpy": contract.policy_file("numpy")})
             check_dance_policy(contract, policy)
-        dynamics = load_dynamics(args.urdf_dir)
+        dynamics = load_dynamics(args.urdf_dir, contract.robot_model_version)
     except (ContractError, OSError, ImportError, ValueError, KeyError) as error:
         print(f"error: cannot rehearse {args.bundle}: {type(error).__name__}: {error}")
         return 2
     log_dir = args.log_dir or Path(tempfile.mkdtemp(prefix="fake_rehearsal_"))
-    print(f"bundle {args.bundle.name}: {'policy' if policy is not None else 'playback only'}, logs in {log_dir}")
+    print(
+        f"bundle {args.bundle.name}: {'policy' if policy is not None else 'playback only'}, hardware"
+        f" {contract.robot_model_version}, logs in {log_dir}"
+    )
+    if "A" not in dynamics:
+        print(f"no Model A runs: there is no Model A of hardware {contract.robot_model_version}")
     if policy is not None:
         parity = trace_parity(contract, policy)
         print(
@@ -202,7 +219,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if policy is not None:
         for speed in args.speed:
             completed.append(run("M", mode="control", speed_scale=speed))
-            completed.append(run("A", mode="control", speed_scale=speed, use_base=False))
+            if "A" in dynamics:
+                completed.append(run("A", mode="control", speed_scale=speed, use_base=False))
     completed.append(run("M", mode="playback", speed_scale=1.0))
     print(f"{sum(completed)} of {len(completed)} runs completed")
     return 0 if all(completed) else 1

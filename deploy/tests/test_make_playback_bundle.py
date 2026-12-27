@@ -147,6 +147,8 @@ def test_crisp_v6_playback_bundle_can_be_remade(tmp_path, capsys):
     assert code == 0
     original, remade = contract_of(CRISP_V6_PLAYBACK), contract_of(output)
     assert remade.pop("created") and original.pop("created")
+    # the tool names the hardware version since 2026-12-27; the shipped bundle, without the entry, reads as the same
+    assert remade["robot"].pop("model_version") == load_dance_contract(CRISP_V6_PLAYBACK).robot_model_version == "v1.2"
     assert remade == original
     assert (output / "motion.npz").read_bytes() == (CRISP_V6_PLAYBACK / "motion.npz").read_bytes()
     assert load_dance_contract(output).motion.duration == pytest.approx(13.1)

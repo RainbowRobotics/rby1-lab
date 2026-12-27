@@ -149,10 +149,10 @@ class _JointInfo:
 
 
 class _RobotInfo:
-    def __init__(self, joint_names, model_name="M"):
+    def __init__(self, joint_names, model_name="M", model_version="v1.2"):
         self.robot_version = "fake"
         self.robot_model_name = model_name
-        self.robot_model_version = "v1.2"
+        self.robot_model_version = model_version
         self.sdk_version = "0.10.0"
         self.sdk_commit_id = "fake"
         self.degree_of_freedom = len(joint_names)
@@ -253,11 +253,20 @@ class _StreamHandler:
 class FakeRobot:
     """Robot that follows its filtered joint position reference exactly."""
 
-    def __init__(self, clock: FakeClock, dynamics, joint_position: np.ndarray, model_name: str = "M"):
+    def __init__(
+        self,
+        clock: FakeClock,
+        dynamics,
+        joint_position: np.ndarray,
+        model_name: str = "M",
+        model_version: str = "v1.2",
+    ):
         self.clock = clock
         clock.robots.append(self)
         self._dynamics = dynamics
         self.model_name = model_name
+        self.model_version = model_version
+        """Hardware version the robot reports; ``""`` or ``"v1.0"`` is what a core built without one reports."""
         self.model_instance = _ModelA() if model_name == "A" else _Model()
         n = len(self.model_instance.robot_joint_names)
         self.position = np.array(joint_position, dtype=np.float64)
@@ -366,7 +375,7 @@ class FakeRobot:
         return self.model_instance
 
     def get_robot_info(self):
-        return _RobotInfo(self.model_instance.robot_joint_names, self.model_name)
+        return _RobotInfo(self.model_instance.robot_joint_names, self.model_name, self.model_version)
 
     def get_dynamics(self, urdf_model=""):
         if self.model_error is not None:

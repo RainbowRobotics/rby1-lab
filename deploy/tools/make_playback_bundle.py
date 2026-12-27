@@ -46,6 +46,7 @@ import re
 import shutil
 import sys
 import time
+import zipfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -57,7 +58,13 @@ if str(DEPLOY_DIR) not in sys.path:
     sys.path.insert(0, str(DEPLOY_DIR))
 
 from rby1_reach_runtime.contract import ContractError  # noqa: E402
-from rby1_reach_runtime.dance_contract import DanceContract, load_dance_contract  # noqa: E402
+from rby1_reach_runtime.dance_contract import (  # noqa: E402
+    LEGACY_ROBOT_MODEL_VERSION,
+    DanceContract,
+    hardware_version,
+    load_dance_contract,
+    motion_hardware_version,
+)
 
 JOINT_NAMES = (
     *(f"torso_{i}" for i in range(6)),
@@ -66,6 +73,10 @@ JOINT_NAMES = (
     "head_0",
     "head_1",
 )
+PLAYBACK_TASKS = {"v1.2": "Rby1Lab-Dance-RBY1-M", "v1.3": "Rby1Lab-Dance-RBY1-M-v1.3"}
+"""The dance task of each hardware version, named in the contract of its playback bundles (the default control
+settings are the same for both: their URDFs command the same joints at the same speeds)."""
+
 READY = {
     "torso_1": 0.1, "torso_2": -0.2, "torso_3": 0.1,
     "right_arm_0": 0.2, "right_arm_1": -0.2, "right_arm_3": -1.0, "right_arm_5": 0.7,
@@ -172,6 +183,18 @@ def copied_control(source: DanceContract, acceleration: Sequence[float] | None =
     return control
 
 
+def motion_file_hardware_version(motion: Path) -> str:
+    """Hardware version the motion file names in its metadata, v1.2 for one that names none (every motion from before
+    the retargeter wrote it). A file that cannot be read counts as naming none: the runtime's loader, which checks the
+    finished bundle, says what is wrong with it."""
+    try:
+        with np.load(motion, allow_pickle=False) as data:
+            metadata = json.loads(str(data["metadata"])) if "metadata" in data.files else {}
+    except (OSError, EOFError, KeyError, TypeError, ValueError, zipfile.BadZipFile):
+        return LEGACY_ROBOT_MODEL_VERSION
+    return motion_hardware_version(metadata) or LEGACY_ROBOT_MODEL_VERSION
+
+
 def sibling(output: Path, suffix: str) -> Path:
     return output.with_name(output.name + suffix)
 
@@ -237,8 +260,11 @@ def build_bundle(
     bundle whose control block is copied (and recorded as ``control_source``) instead of the dance task's settings.
     Raises :class:`BundleError`, with nothing on disk changed, when the motion is not a file, ``output`` exists
     without ``overwrite`` or is not replaceable (:func:`check_replaceable`), an earlier run left its work
-    directories, ``control_from`` does not load or is not a Model M bundle, or the runtime's loader refuses the new
-    bundle.
+    directories, ``control_from`` does not load, is not a Model M bundle or is one for another hardware version than
+    the motion's, or the runtime's loader refuses the new bundle.
+
+    The bundle is for the hardware version the motion names in its metadata (``robot.model_version``; v1.2 for a
+    motion that names none), and the runtime runs it only on a robot of that version.
     """
     motion = Path(motion)
     # absolute and normalised, links not resolved: '.' gets a name, and a link to a bundle stays a link
@@ -255,6 +281,7 @@ def build_bundle(
     for leftover in (staging, previous):
         if leftover.exists() or leftover.is_symlink():
             raise BundleError(f"{leftover} is left by an earlier run; check and remove it")
+    version = motion_file_hardware_version(motion)
     source = None
     if control_from is None:
         control = control_block(acceleration)
@@ -269,12 +296,17 @@ def build_bundle(
                 f"--control-from {control_from} is a bundle of robot model {source.robot_model!r};"
                 " this tool writes Model M ('m') bundles"
             )
+        if hardware_version(source.robot_model_version) != hardware_version(version):
+            raise BundleError(
+                f"--control-from {control_from} is a bundle for hardware {source.robot_model_version}, the motion"
+                f" {motion} was made for {version}"
+            )
         control = copied_control(source, acceleration)
     contract = {
         "schema_version": 4,
         "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "task": "Rby1Lab-Dance-RBY1-M (playback)",
-        "robot": {"model": "m"},
+        "task": f"{PLAYBACK_TASKS.get(version, PLAYBACK_TASKS[LEGACY_ROBOT_MODEL_VERSION])} (playback)",
+        "robot": {"model": "m", "model_version": version},
         "motion": {"file": MOTION_FILE, "source": own_motion_source(motion, output) or str(motion)},
         "control": control,
     }

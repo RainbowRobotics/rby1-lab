@@ -43,7 +43,13 @@ DEPLOY_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEPLOY_DIR))
 
 from rby1_reach_runtime.contract import ContractError  # noqa: E402
-from rby1_reach_runtime.dance_contract import DanceMotion, load_dance_contract  # noqa: E402
+from rby1_reach_runtime.dance_contract import (  # noqa: E402
+    LEGACY_ROBOT_MODEL_VERSION,
+    DanceMotion,
+    hardware_version,
+    load_dance_contract,
+    motion_hardware_version,
+)
 from rby1_reach_runtime.dance_io import dance_kinematics  # noqa: E402
 from rby1_reach_runtime.dance_session import DanceSafetyConfig  # noqa: E402
 
@@ -92,6 +98,15 @@ def read_reference(source: Path) -> tuple[DanceMotion, str | None]:
         contract = load_dance_contract(source)
         return DanceMotion(contract.path(contract.motion_file), DANCE_JOINTS), contract.robot_model.lower()
     return DanceMotion(source, DANCE_JOINTS), None
+
+
+def reference_hardware_version(source: Path, motion: DanceMotion) -> str:
+    """Hardware version the reference of :func:`read_reference` was made for: a bundle's ``robot.model_version``, a
+    motion file's own record; v1.2 for one that names none, as the runtime reads it."""
+    if source.is_dir():
+        robot = json.loads((source / "contract.json").read_text()).get("robot", {})
+        return robot.get("model_version", LEGACY_ROBOT_MODEL_VERSION)
+    return motion_hardware_version(motion.metadata) or LEGACY_ROBOT_MODEL_VERSION
 
 
 def retarget_min_distance(metadata: dict) -> float | None:
@@ -156,7 +171,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--urdf",
         type=Path,
         default=None,
-        help="Robot description. Default: the repository's rby1_<model>_v1.2.urdf.",
+        help="Robot description. Default: the repository's rby1_<model>_<version>.urdf, of the hardware version the"
+        " bundle or the motion names (v1.2 if it names none).",
     )
     return parser
 
@@ -179,7 +195,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     robot_model = args.robot_model or bundle_model or "m"
     if robot_model not in WHEELS:
         return cannot_check(f"The bundle is for robot model '{robot_model}'; pass --robot-model {'/'.join(WHEELS)}.")
-    urdf = args.urdf or URDF_DIR / f"rby1_{robot_model}_v1.2.urdf"
+    major, minor = hardware_version(reference_hardware_version(args.motion, motion))
+    urdf = args.urdf or URDF_DIR / f"rby1_{robot_model}_v{major}.{minor}.urdf"
     if not urdf.is_file():
         return cannot_check(f"No robot description at {urdf}; pass the robot's URDF with --urdf.")
     try:
@@ -210,6 +227,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     nearest = int(np.argmin(distances))
     reported = metadata.get("min_link_distance_m")
     report = {
+        "robot_description": urdf.name,
         "frames": len(distances),
         "min_distance_m": round(float(distances.min()), 4),
         "frames_below_threshold": int(close.sum()),

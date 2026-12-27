@@ -643,8 +643,8 @@ def test_run_dance_reports_an_error_after_its_record_in_one_line(bundle, dynamic
     rig = make_rig(bundle, dynamics, tmp_path / "rig")
     rig.robot.servoed = False
 
-    def io_on_the_fake_clock(sdk, address, contract, robot_model=None):
-        return DanceRobotIO(sdk, address, contract, now=rig.clock.now, sleep=rig.clock.sleep, robot_model=robot_model)
+    def io_on_the_fake_clock(sdk, address, contract, **robot):
+        return DanceRobotIO(sdk, address, contract, now=rig.clock.now, sleep=rig.clock.sleep, **robot)
 
     monkeypatch.setattr(run_dance, "DanceRobotIO", io_on_the_fake_clock)
     arguments = ["--bundle", str(bundle), "--address", "fake:50051", "--log-dir", str(tmp_path / "runs")]
@@ -1151,8 +1151,8 @@ def test_run_dance_refuses_a_start_time_outside_the_motion(bundle, tmp_path, cap
 def test_run_dance_passes_the_start_gate_options(bundle, dynamics, tmp_path, monkeypatch):
     rig = make_rig(bundle, dynamics, tmp_path / "rig", before_open=no_model)
 
-    def io_on_the_fake_clock(sdk, address, contract, robot_model=None):
-        return DanceRobotIO(sdk, address, contract, now=rig.clock.now, sleep=rig.clock.sleep, robot_model=robot_model)
+    def io_on_the_fake_clock(sdk, address, contract, **robot):
+        return DanceRobotIO(sdk, address, contract, now=rig.clock.now, sleep=rig.clock.sleep, **robot)
 
     def session_on_the_fake_clock(*args, **kwargs):
         # the session compares its own clock with the times the states arrived

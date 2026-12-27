@@ -269,8 +269,8 @@ def test_slip_limit_that_turns_the_stop_off_is_refused(value, message, bundle, d
 def test_run_dance_passes_the_slip_limit(bundle, dynamics, tmp_path, monkeypatch):
     rig = make_rig(bundle, dynamics, tmp_path / "rig")
 
-    def io_on_the_fake_clock(sdk, address, contract, robot_model=None):
-        return DanceRobotIO(sdk, address, contract, now=rig.clock.now, sleep=rig.clock.sleep, robot_model=robot_model)
+    def io_on_the_fake_clock(sdk, address, contract, **robot):
+        return DanceRobotIO(sdk, address, contract, now=rig.clock.now, sleep=rig.clock.sleep, **robot)
 
     def session_on_the_fake_clock(*args, **kwargs):
         return dance_session.DanceSession(*args, now=rig.clock.now, sleep=rig.clock.sleep, **kwargs)
