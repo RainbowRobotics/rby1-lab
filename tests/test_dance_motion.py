@@ -1383,3 +1383,74 @@ def test_joint_action_checks_its_reference_when_built(monkeypatch, caplog):
     cfg.actions.joints.reference_check = "error"
     with pytest.raises(ValueError, match="test_groove_stance.npz.*torso_2: acceleration 23.56"):
         ReferenceTrackingJointPositionAction(cfg.actions.joints, env)
+
+
+M_V13_URDF = RBY1_LAB_ASSETS_DIR / "robots" / "rby1" / "urdf" / "rby1_m_v1.3.urdf"
+
+
+@pytest.mark.unit
+def test_drive_lookups_take_the_tables_of_the_urdfs_hardware_version():
+    import motion_io
+    from motion_io import DEFAULT_URDF, JOINT_NAMES, drive_parameters, drive_peak_torque, repeated_peak_torque
+
+    from rby1_lab.assets import rby1_drive_data, rby1_models
+
+    assert motion_io.drive_tables() is motion_io.drive_tables(DEFAULT_URDF) is rby1_models.M_V12.drive
+    assert motion_io.drive_tables(M_V13_URDF) is rby1_models.M_V13.drive
+    # without a URDF every lookup is Model M v1.2's, as before the versions were told apart
+    assert drive_parameters.__defaults__ == (JOINT_NAMES,)
+    for old, new in zip(drive_parameters(), drive_parameters(urdf=DEFAULT_URDF), strict=True):
+        np.testing.assert_array_equal(old, new)
+    v12, v13 = drive_parameters(), drive_parameters(urdf=M_V13_URDF)
+    wrist = np.array([rby1_drive_data.drive_group(name).startswith("arm_wrist") for name in JOINT_NAMES])
+    for old, new in zip(v12, v13, strict=True):
+        np.testing.assert_array_equal(old[~wrist], new[~wrist])
+    roll, pitch = JOINT_NAMES.index("right_arm_6"), JOINT_NAMES.index("right_arm_5")
+    assert [float(table[roll]) for table in v12] == [0.150, 1.99, 1.55]
+    assert (
+        [float(table[roll]) for table in v13] == [float(table[pitch]) for table in v12] == [0.118914, 1.63119, 3.46067]
+    )
+    assert (drive_peak_torque("left_arm_6"), drive_peak_torque("left_arm_6", M_V13_URDF)) == (33.1, 38.5)
+    assert (repeated_peak_torque("left_arm_5"), repeated_peak_torque("left_arm_5", M_V13_URDF)) == (19.0, None)
+    assert repeated_peak_torque("left_arm_3", M_V13_URDF) == repeated_peak_torque("left_arm_3") == 28.0
+
+
+@pytest.mark.unit
+def test_torque_report_names_the_joints_without_a_repeated_rating():
+    from motion_io import JOINT_NAMES, torque_limit, torque_report
+
+    fps = 100.0
+    torque = np.zeros((200, len(JOINT_NAMES)))
+    wrist, elbow = JOINT_NAMES.index("right_arm_5"), JOINT_NAMES.index("right_arm_3")
+    torque[:30, wrist] = torque_limit("right_arm_5", M_V13_URDF)  # at the v1.3 gear limit of 10 N*m
+    torque[:30, elbow] = 29.0  # above the elbow's repeated rating of 28 N*m, which both versions share
+    report = torque_report(torque, fps, M_V13_URDF)
+    assert report["peak_over_momentary_rating"]["right_arm_5"] == pytest.approx(1.0)
+    assert report["time_above_repeated_rating_s"] == {"right_arm_3": pytest.approx(0.3)}
+    assert report["repeated_rating_unknown"] == [name for name in JOINT_NAMES if name[-1] in "456" and "_arm_" in name]
+    # Model M v1.2 has a rating for every joint: its report keeps its keys
+    torque[:30, wrist] = 20.0
+    v12 = torque_report(torque, fps)
+    assert list(v12) == ["peak_over_momentary_rating", "peak_n_m", "time_above_repeated_rating_s"]
+    assert v12["time_above_repeated_rating_s"] == {"right_arm_5": pytest.approx(0.3), "right_arm_3": pytest.approx(0.3)}
+
+
+@pytest.mark.unit
+def test_motion_check_judges_a_v13_motion_against_the_v13_wrist():
+    from motion_io import DANCE_STANCE, JOINT_NAMES, check_motion, load_model, torque_ratios
+
+    fps, frames = 50.0, 100
+    stance = np.array([DANCE_STANCE.get(name, 0.0) for name in JOINT_NAMES])
+    joint_pos = np.tile(stance, (frames, 1))
+    roll = JOINT_NAMES.index("right_arm_6")
+    joint_pos[:, roll] = 0.4 * np.sin(2.0 * np.pi * 2.0 * np.arange(frames) / fps)
+    base_pose = np.zeros((frames, 3))
+    model = load_model(M_V13_URDF)
+    report = check_motion(model, fps, joint_pos, base_pose, M_V13_URDF)
+    assert report["limit_violations"] == []
+    assert report["torque"]["repeated_rating_unknown"][-1] == "left_arm_6"
+    # the roll's drive ratio is its drive torque over the stand-in 38.5 N*m, not over the v1.2 roll drive's 33.1
+    _, drive = torque_ratios(fps, joint_pos, base_pose, M_V13_URDF)
+    _, drive_as_v12 = torque_ratios(fps, joint_pos, base_pose)
+    assert drive[:, roll].max() > 0.05 and not np.allclose(drive[:, roll], drive_as_v12[:, roll])
+    assert report["torque"]["post_check"]["max_drive_ratio"] == pytest.approx(float(drive.max()), abs=1e-3)

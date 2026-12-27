@@ -713,6 +713,17 @@ def test_limits_file_of_the_run_analysis_is_the_drive_data(tmp_path, monkeypatch
     assert source["drive_data_sha256"] == hashlib.sha256(Path(rby1_drive_data.__file__).read_bytes()).hexdigest()
     # the analysis holds the file's model against each record's
     assert analysis.limits_robot_model(output) == "M"
+    assert source["robot_model_version"] == "v1.2"
+    # --urdf selects another hardware version; one with a gear of unknown rating gets no file (the analysis needs a
+    # limit for every joint), which is the writer's error and leaves nothing behind
+    v12 = tmp_path / "v12.json"
+    assert writer.main([str(v12), "--urdf", str(DEFAULT_URDF)]) == 0
+    assert json.loads(v12.read_text()) == written
+    v13 = tmp_path / "v13.json"
+    assert writer.main([str(v13), "--urdf", str(DEFAULT_URDF.with_name("rby1_m_v1.3.urdf"))]) == 2
+    assert not v13.exists()
+    with pytest.raises(ValueError, match=r"Model M v1\.3 has no known gear_repeated_torque of left_arm_4"):
+        writer.limits_file(DEFAULT_URDF.with_name("rby1_m_v1.3.urdf"))
     # a broken URDF is the writer's error (exit status 2), not a traceback
     broken = tmp_path / "broken.urdf"
     broken.write_text("<robot><joint")

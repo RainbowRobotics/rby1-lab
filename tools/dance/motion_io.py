@@ -37,12 +37,12 @@ from scipy.spatial.transform import Rotation
 # checkout's drive data and core ranges unless PYTHONPATH=<copy>/src is set.
 try:
     from rby1_lab.assets import core_joint_limits as core_ranges
-    from rby1_lab.assets import rby1_drive_data
+    from rby1_lab.assets import rby1_drive_data, rby1_models
 except ModuleNotFoundError:
-    # a checkout without the package installed: both are standard-library files in its source tree
+    # a checkout without the package installed: all three are standard-library files in its source tree
     sys.path.append(str(Path(__file__).resolve().parents[2] / "src"))
     from rby1_lab.assets import core_joint_limits as core_ranges
-    from rby1_lab.assets import rby1_drive_data
+    from rby1_lab.assets import rby1_drive_data, rby1_models
 
 # A sibling module, on the path with this one. The names this module does not use are imported for the callers that
 # import them from motion_io (retargeter, torque shaping, tests).
@@ -500,7 +500,10 @@ def _by_joint_pattern(table: dict) -> dict:
 REPEATED_PEAK_TORQUE = _by_joint_pattern(rby1_drive_data.REPEATED_PEAK_TORQUE)
 """Repeated peak torque rating of each joint's gear [N*m] (``rby1_lab.assets.rby1_drive_data``). The URDF effort is
 the momentary peak rating (:func:`torque_limit`): a dance may reach it for an instant, but the time spent above the
-repeated peak is what wears the gear, so the checks report it."""
+repeated peak is what wears the gear, so the checks report it.
+
+This table and the three below are Model M v1.2's, the model of :data:`DEFAULT_URDF`. The functions of this module
+take the tables of the URDF they are given (:func:`drive_tables`)."""
 
 DRIVE_PEAK_TORQUE = _by_joint_pattern(rby1_drive_data.DRIVE_PEAK_TORQUE)
 """Joint torque each drive delivers at its firmware current limit [N*m] (``rby1_lab.assets.rby1_drive_data``). It
@@ -514,6 +517,24 @@ DRIVE_FRICTION = {
     for group, coulomb in rby1_drive_data.COULOMB_FRICTION.items()
 }
 """Coulomb [N*m] and viscous [N*m*s/rad] friction of the drives (``rby1_lab.assets.rby1_drive_data``)."""
+
+
+def drive_tables(urdf: Path = DEFAULT_URDF) -> rby1_models.DriveTables:
+    """Drive tables of the hardware version a URDF is of, by its file name (``rby1_lab.assets.rby1_models``).
+
+    A URDF that is no registered model's copy takes Model M v1.2's with a warning, the tables every URDF took before
+    the versions were told apart.
+    """
+    return rby1_models.model_for_urdf(urdf).drive
+
+
+def _group_value(table, name: str):
+    """The value of a joint in a table keyed by drive group (:class:`rby1_models.DriveTables`).
+
+    Raises:
+        KeyError: The joint has no drive group (a wheel, a finger).
+    """
+    return table[rby1_drive_data.drive_group(name)]
 
 
 COMMAND_ACCELERATION_LIMIT = rby1_drive_data.ACCELERATION_LIMIT
@@ -534,21 +555,24 @@ def joint_value(table: dict, name: str):
     raise KeyError(f"No entry for joint '{name}' in a table of the patterns {list(table)}.")
 
 
-def drive_parameters(names=JOINT_NAMES) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def drive_parameters(names=JOINT_NAMES, *, urdf: Path = DEFAULT_URDF) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Rotor inertia [kg*m^2], Coulomb [N*m] and viscous [N*m*s/rad] friction of the named joints' drives, for
-    :func:`drive_torque` (:data:`DRIVE_ROTOR_INERTIA`, :data:`DRIVE_FRICTION`)."""
-    rotor = np.array([joint_value(DRIVE_ROTOR_INERTIA, name) for name in names])
-    coulomb, viscous = np.array([joint_value(DRIVE_FRICTION, name) for name in names]).T
+    :func:`drive_torque`, from the tables of the URDF's hardware version (:func:`drive_tables`)."""
+    tables = drive_tables(urdf)
+    rotor = np.array([_group_value(tables.rotor_inertia, name) for name in names])
+    coulomb = np.array([_group_value(tables.coulomb_friction, name) for name in names])
+    viscous = np.array([_group_value(tables.viscous_friction, name) for name in names])
     return rotor, coulomb, viscous
 
 
-def drive_torques(link_torque: np.ndarray, fps: float, joint_pos: np.ndarray) -> np.ndarray:
+def drive_torques(link_torque: np.ndarray, fps: float, joint_pos: np.ndarray, urdf: Path = DEFAULT_URDF) -> np.ndarray:
     """Torques (T, 22) the drives deliver for a motion: the links' (:func:`link_torques`), the rotors' and friction.
 
-    The joint velocities and accelerations are those of :func:`link_torques` (:func:`joint_derivatives`).
+    The joint velocities and accelerations are those of :func:`link_torques` (:func:`joint_derivatives`); the drives
+    are those of the URDF's hardware version (:func:`drive_parameters`).
     """
     velocity, acceleration = joint_derivatives(joint_pos, fps)
-    return drive_torque(link_torque, velocity, acceleration, *drive_parameters())
+    return drive_torque(link_torque, velocity, acceleration, *drive_parameters(urdf=urdf))
 
 
 def effort_limits(urdf: Path = DEFAULT_URDF) -> dict[str, float]:
@@ -577,14 +601,16 @@ def torque_limit(name: str, urdf: Path = DEFAULT_URDF) -> float:
     return effort_limits(urdf)[name]
 
 
-def repeated_peak_torque(name: str) -> float:
-    """Repeated peak torque rating of a joint's gear [N*m] (:data:`REPEATED_PEAK_TORQUE`)."""
-    return joint_value(REPEATED_PEAK_TORQUE, name)
+def repeated_peak_torque(name: str, urdf: Path = DEFAULT_URDF) -> float | None:
+    """Repeated peak torque rating of a joint's gear [N*m] in the tables of the URDF's hardware version
+    (:func:`drive_tables`); None where no rating is known (the wrist of Model M v1.3)."""
+    return _group_value(drive_tables(urdf).repeated_peak_torque, name)
 
 
-def drive_peak_torque(name: str) -> float:
-    """Torque a joint's drive delivers at its current limit [N*m] (:data:`DRIVE_PEAK_TORQUE`)."""
-    return joint_value(DRIVE_PEAK_TORQUE, name)
+def drive_peak_torque(name: str, urdf: Path = DEFAULT_URDF) -> float:
+    """Torque a joint's drive delivers at its current limit [N*m] in the tables of the URDF's hardware version
+    (:func:`drive_tables`)."""
+    return _group_value(drive_tables(urdf).drive_peak_torque, name)
 
 
 def load_floating_model(urdf: Path = DEFAULT_URDF) -> pin.Model:
@@ -620,20 +646,27 @@ def torque_ratios(
     (:func:`drive_peak_torque`). Both are magnitudes. The velocities and the base's motion are the same for both
     estimators; only the joint accelerations differ (:data:`TORQUE_ESTIMATORS`).
     """
-    link, drive = _estimated_torques(load_floating_model(urdf), fps, joint_pos, base_pose, estimator)
-    return np.abs(link) / _gear_ratings(urdf), np.abs(drive) / _drive_ratings()
+    link, drive = _estimated_torques(load_floating_model(urdf), fps, joint_pos, base_pose, estimator, urdf)
+    return np.abs(link) / _gear_ratings(urdf), np.abs(drive) / _drive_ratings(urdf)
 
 
 def _estimated_torques(
-    model: pin.Model, fps: float, joint_pos: np.ndarray, base_pose: np.ndarray, estimator: str
+    model: pin.Model,
+    fps: float,
+    joint_pos: np.ndarray,
+    base_pose: np.ndarray,
+    estimator: str,
+    urdf: Path = DEFAULT_URDF,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Link and drive torques (T, 22) [N*m] of a motion under one of the :data:`TORQUE_ESTIMATORS`."""
+    """Link and drive torques (T, 22) [N*m] of a motion under one of the :data:`TORQUE_ESTIMATORS`, with the drives
+    of the hardware version of ``urdf``, the file ``model`` was built from."""
     if estimator not in TORQUE_ESTIMATORS:
         raise ValueError(f"Unknown torque estimator '{estimator}'; known: {list(TORQUE_ESTIMATORS)}.")
     velocity, acceleration = joint_derivatives(joint_pos, fps)
     step = one_step_accelerations(joint_pos, fps) if estimator == "one_step" else None
     link = link_torques(model, fps, joint_pos, base_pose, joint_acceleration=step)
-    return link, drive_torque(link, velocity, acceleration if step is None else step, *drive_parameters())
+    drives = drive_parameters(urdf=urdf)
+    return link, drive_torque(link, velocity, acceleration if step is None else step, *drives)
 
 
 def _gear_ratings(urdf: Path = DEFAULT_URDF) -> np.ndarray:
@@ -641,9 +674,9 @@ def _gear_ratings(urdf: Path = DEFAULT_URDF) -> np.ndarray:
     return np.array([torque_limit(name, urdf) for name in JOINT_NAMES])
 
 
-def _drive_ratings() -> np.ndarray:
+def _drive_ratings(urdf: Path = DEFAULT_URDF) -> np.ndarray:
     """Current-limit torques (22,) of the drives [N*m] (:func:`drive_peak_torque`)."""
-    return np.array([drive_peak_torque(name) for name in JOINT_NAMES])
+    return np.array([drive_peak_torque(name, urdf) for name in JOINT_NAMES])
 
 
 def torque_report(
@@ -658,19 +691,23 @@ def torque_report(
 
     With ``drive_torque`` it also gives the drive torque's peaks against the current-limit torque
     (``drive_peak_over_current_limit``, ``drive_peak_n_m``, ``time_above_current_limit_s``) and judges both peaks
-    (:func:`torque_judgement`); without it, only the gear figures.
+    (:func:`torque_judgement`); without it, only the gear figures. Joints whose gear has no known repeated rating
+    (:func:`repeated_peak_torque`) are named under ``repeated_rating_unknown`` and have no time above it; the key is
+    absent when every joint has one.
 
     Args:
         torque: Joint torques (T, 22) in :data:`JOINT_NAMES` order [N*m] (:func:`link_torques`).
         fps: Frame rate of ``torque`` [Hz].
-        urdf: URDF whose efforts are the momentary peak ratings.
+        urdf: URDF whose efforts are the momentary peak ratings and whose hardware version gives the other ratings.
         top: Number of joints listed.
         drive_torque: Drive torques (T, 22) of the same motion [N*m] (:func:`drive_torques`).
         margin: Fraction of the ratings the judgement keeps free.
     """
     peak = np.abs(torque).max(axis=0)
     momentary = _gear_ratings(urdf)
-    repeated = np.array([repeated_peak_torque(name) for name in JOINT_NAMES])
+    ratings = [repeated_peak_torque(name, urdf) for name in JOINT_NAMES]
+    # a joint without a rating is never above it: inf keeps it out of the times, and it is named below instead
+    repeated = np.array([np.inf if rating is None else rating for rating in ratings])
     above = (np.abs(torque) > repeated).sum(axis=0) / fps
     worst = np.argsort(-peak / momentary)[:top]
     report = {
@@ -680,20 +717,23 @@ def torque_report(
             JOINT_NAMES[i]: round(float(above[i]), 3) for i in np.argsort(-above)[:top] if above[i] > 0.0
         },
     }
+    unrated = [name for name, rating in zip(JOINT_NAMES, ratings, strict=True) if rating is None]
+    if unrated:
+        report["repeated_rating_unknown"] = unrated
     # drive_torque here is the caller's array, shadowing the formula function: a public keyword (motion_torques.py)
     if drive_torque is None:
         return report
     drive_peak = np.abs(drive_torque).max(axis=0)
     return {
         **report,
-        **_drive_figures(drive_torque, fps, top),
-        **torque_judgement(peak / momentary, drive_peak / _drive_ratings(), margin),
+        **_drive_figures(drive_torque, fps, top, urdf),
+        **torque_judgement(peak / momentary, drive_peak / _drive_ratings(urdf), margin),
     }
 
 
-def _drive_figures(drive_torque: np.ndarray, fps: float, top: int = 6) -> dict:
+def _drive_figures(drive_torque: np.ndarray, fps: float, top: int = 6, urdf: Path = DEFAULT_URDF) -> dict:
     """Peak drive torque against the current-limit torque and the time above it, worst joints first."""
-    rating = _drive_ratings()
+    rating = _drive_ratings(urdf)
     peak = np.abs(drive_torque).max(axis=0)
     above = (np.abs(drive_torque) > rating).sum(axis=0) / fps
     worst = np.argsort(-peak / rating)[:top]
@@ -735,7 +775,9 @@ def torque_judgement(gear: np.ndarray, drive: np.ndarray, margin: float = TORQUE
     }
 
 
-def _estimate_summary(gear: np.ndarray, drive: np.ndarray, drive_torque: np.ndarray, fps: float, margin: float) -> dict:
+def _estimate_summary(
+    gear: np.ndarray, drive: np.ndarray, drive_torque: np.ndarray, fps: float, margin: float, urdf: Path = DEFAULT_URDF
+) -> dict:
     """One acceleration estimate's largest gear and drive ratios with their joints, its drive figures
     (:func:`_drive_figures` of ``drive_torque``) and its judgement (:func:`torque_judgement` of the peak ratios
     ``gear`` and ``drive``)."""
@@ -746,7 +788,7 @@ def _estimate_summary(gear: np.ndarray, drive: np.ndarray, drive_torque: np.ndar
         "max_gear_joint": JOINT_NAMES[int(np.argmax(gear))],
         "max_drive_ratio": round(float(drive.max()), 3),
         "max_drive_joint": JOINT_NAMES[int(np.argmax(drive))],
-        **_drive_figures(drive_torque, fps),
+        **_drive_figures(drive_torque, fps, urdf=urdf),
         **judgement,
     }
 
@@ -834,9 +876,11 @@ def check_motion(
     velocity = np.gradient(joint_pos, dt, axis=0)
     acceleration = joint_derivatives(joint_pos, fps)[1]
     floating = load_floating_model(urdf)
-    estimates = {name: _estimated_torques(floating, fps, joint_pos, base_pose, name) for name in TORQUE_ESTIMATORS}
+    estimates = {
+        name: _estimated_torques(floating, fps, joint_pos, base_pose, name, urdf) for name in TORQUE_ESTIMATORS
+    }
     torque, post_drive = estimates["post_check"]
-    gear_rating, drive_rating = _gear_ratings(urdf), _drive_ratings()
+    gear_rating, drive_rating = _gear_ratings(urdf), _drive_ratings(urdf)
     peaks = {
         name: (np.abs(link).max(axis=0) / gear_rating, np.abs(drive).max(axis=0) / drive_rating)
         for name, (link, drive) in estimates.items()
@@ -873,7 +917,7 @@ def check_motion(
             **torque_report(torque, fps, urdf),
             **_worse_estimate_judgement(peaks, margin),
             **{
-                name: _estimate_summary(gear, drive, estimates[name][1], fps, margin)
+                name: _estimate_summary(gear, drive, estimates[name][1], fps, margin, urdf)
                 for name, (gear, drive) in peaks.items()
             },
         },

@@ -238,7 +238,7 @@ def run_torques(
         joint_pos = gaussian_filter1d(joint_pos, smoothing * fps, axis=0, mode="nearest")
         base_pose = gaussian_filter1d(base_pose, smoothing * fps, axis=0, mode="nearest")
     link = link_torques(load_floating_model(urdf), fps, joint_pos, base_pose)
-    return link, drive_torques(link, fps, joint_pos)
+    return link, drive_torques(link, fps, joint_pos, urdf)
 
 
 def report(
@@ -249,7 +249,8 @@ def report(
     Args:
         path: Trajectory or motion file.
         smoothing: Gaussian sigma on the positions [s]; None takes the file's default (:func:`default_smoothing`).
-        urdf: Robot description whose efforts are the momentary gear ratings.
+        urdf: Robot description whose efforts are the momentary gear ratings; its hardware version gives the drive
+            tables (``motion_io.drive_tables``).
         margin: Fraction of the ratings the judgement keeps free (``within_margin``).
 
     Raises:

@@ -327,8 +327,8 @@ class _Shaper:
         joint_v = [self.floating.joints[self.floating.getJointId(name)].idx_v for name in JOINT_NAMES]
         self.torque_index = np.ix_(joint_v, [joint_v[i] for i in self.shaped])
         self.gear_rating = np.array([torque_limit(name, urdf) for name in JOINT_NAMES])
-        self.drive_rating = np.array([drive_peak_torque(name) for name in JOINT_NAMES])
-        self.rotor, self.coulomb, self.viscous = drive_parameters(JOINT_NAMES)
+        self.drive_rating = np.array([drive_peak_torque(name, urdf) for name in JOINT_NAMES])
+        self.rotor, self.coulomb, self.viscous = drive_parameters(JOINT_NAMES, urdf=urdf)
 
         # what the IK kept, with the input's own excess where it went past (braking before a position limit)
         steps = np.diff(self.reference, axis=0) * self.fps
@@ -778,7 +778,8 @@ def shape_torques(
             clearance unchecked.
         min_distance: Clearance the IK kept [m]: pairs may approach it, never come closer than they were.
         settings: Parameters; :class:`ShapingSettings` defaults if None.
-        urdf: URDF of the gear ratings (its efforts) and the free-base model; the drive tables are Model M v1.2's.
+        urdf: URDF of the gear ratings (its efforts) and the free-base model; its hardware version gives the drive
+            tables (``motion_io.drive_tables``).
         progress: Called with a dict before the first program (``iteration`` 0, ``worst_ratio`` per estimate of the
             input, ``seconds``) and after each (also ``accepted``, ``limits_held``, ``trust_region``, ``qp_status``;
             ``worst_ratio`` and ``limits_held`` None when the solver gave no motion): a program can take a minute.

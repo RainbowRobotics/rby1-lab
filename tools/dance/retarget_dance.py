@@ -340,7 +340,7 @@ class JointTorqueLimit(Limit):
 
     Whichever is lower binds; on arm_3 and torso_3-5 that is the drive. The margin is what the controller keeps to
     correct errors: a drive held at its current limit falls behind and then overshoots, as robots have shown. The
-    gear ratings come from ``urdf``, the drive tables are Model M v1.2's (``motion_io.DRIVE_*``) for any URDF.
+    gear ratings come from ``urdf``, the drive tables from its hardware version (``motion_io.drive_tables``).
 
     Off by default since 2026-12-01 (``--torque-limit``): the torque shaping stage after the IK (:mod:`torque_shaping`)
     holds the margin on the whole motion with the full inverse dynamics, and moves the dance less doing it.
@@ -353,9 +353,9 @@ class JointTorqueLimit(Limit):
         self.v_index = np.array([model.joints[i].idx_v for i in ids])
         scale = 1.0 - margin
         self.gear = scale * np.array([torque_limit(name, urdf) for name in names])
-        self.drive = scale * np.array([drive_peak_torque(name) for name in names])
+        self.drive = scale * np.array([drive_peak_torque(name, urdf) for name in names])
         # looked up once: an IK step only evaluates motion_io's drive formula, the one the motion checks use
-        self.rotor, self.coulomb, self.viscous = drive_parameters(names)
+        self.rotor, self.coulomb, self.viscous = drive_parameters(names, urdf=urdf)
         self.nv = model.nv
         self.v_prev = np.zeros(model.nv)
         self.base_acceleration = np.zeros(2)

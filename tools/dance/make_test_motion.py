@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # name, so make_test_motion.READY and make_test_motion.DANCE_STANCE keep working
 from motion_io import (  # noqa: E402
     DANCE_STANCE,
+    DEFAULT_URDF,
     JOINT_NAMES,
     MECANUM_LX_LY,
     MECANUM_RADIUS,
@@ -144,6 +145,13 @@ def main() -> None:
     parser.add_argument("--amplitude", type=float, default=1.0, help="Scale of the upper-body motion [-].")
     parser.add_argument("--path_size", type=float, default=0.8, help="Half length of the figure eight [m].")
     parser.add_argument(
+        "--urdf",
+        type=Path,
+        default=DEFAULT_URDF,
+        help="URDF copy of the hardware version the motion is for (default: Model M v1.2). The motion is kept inside"
+        " its joint ranges and checked against its ratings.",
+    )
+    parser.add_argument(
         "--strict",
         action="store_true",
         help="Exit with status 1 when a joint asks for more speed or acceleration than the dance task's joint"
@@ -152,7 +160,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    model = load_model()
+    model = load_model(args.urdf)
     q, base = make_motion(args.duration, args.fps, args.bpm, args.amplitude, args.path_size)
     lower, upper, _ = joint_limits(model)
     q = np.clip(q, lower + 0.05, upper - 0.05)
@@ -173,7 +181,7 @@ def main() -> None:
         "generator_revision": GENERATOR_REVISION,
         "command_limit_excess": excess,
     }
-    report = write_motion(args.output, args.fps, q, base, metadata, model)
+    report = write_motion(args.output, args.fps, q, base, metadata, model, args.urdf)
     print(f"wrote {args.output}")
     print(json.dumps({k: v for k, v in report.items() if k not in ("min_limit_margin_rad",)}, indent=1))
     for entry in excess:
