@@ -383,8 +383,9 @@ uv run --extra isaacsim python scripts/export_dance_policy.py --checkpoint <mode
 - **팔 관절 arm_3의 명령 가속은 60 rad/s²입니다**(나머지 팔과 머리 80, 토르소 20). 리타게터, 학습 환경, 번들 계약이 같은 표
   (`rby1_drive_data.ACCELERATION_LIMIT`)를 씁니다. 그 전의 정책(v15)을 평가·내보내려면
   `--allow-config-mismatch actions.joints.acceleration_limit`이 필요합니다.
-- `tools/dance/render_motion.py`의 기본 MuJoCo 모델 경로는 개발 PC 기준입니다. 다른 곳에서는 `--model`로 rby1-sdk의
-  `models/rby1m/mujoco/model_v1.2.xml`을 지정하세요.
+- `tools/dance/render_motion.py`는 rby1-sdk 저장소의 MuJoCo 모델(`models/rby1m/mujoco/`)을 씁니다. 모델은 rby1-sdk 휠에 없으므로
+  [rby1-sdk](https://github.com/RainbowRobotics/rby1-sdk)를 받아 `RBY1_SDK_DIR=<rby1-sdk 경로>`로 알려 주거나 `--model`로 파일을
+  지정하세요. 모션에 기록된 하드웨어 버전(v1.2, v1.3)의 모델을 고릅니다.
 - 실기에서는 `deploy/run_dance.py`가 정책 번들이나 재생 번들(`deploy/tools/make_playback_bundle.py`)을 단계별로 실행합니다.
 
 ### Model M v1.3

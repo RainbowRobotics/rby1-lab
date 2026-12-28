@@ -1457,7 +1457,7 @@ def test_motion_check_judges_a_v13_motion_against_the_v13_wrist():
 
 
 @pytest.mark.unit
-def test_written_motion_records_the_model_it_was_made_for(tmp_path):
+def test_written_motion_records_the_model_it_was_made_for(tmp_path, monkeypatch):
     import hashlib
     import importlib.util
     import json
@@ -1496,9 +1496,15 @@ def test_written_motion_records_the_model_it_was_made_for(tmp_path):
     pytest.importorskip("mujoco")
     pytest.importorskip("imageio")
     spec.loader.exec_module(render)
+    monkeypatch.delenv(render.SDK_DIR_VARIABLE, raising=False)
     assert render.model_of_motion({}) == render.DEFAULT_MODEL
     assert render.model_of_motion({"robot_model": records["rby1_m_v1.2.urdf"]}) == render.DEFAULT_MODEL
     assert render.model_of_motion({"robot_model": records["rby1_m_v1.3.urdf"]}).name == "model_v1.3.xml"
     assert set(render.MODEL_FILES) == set(rby1_models.MODELS)
     with pytest.raises(ValueError, match="--model"):
         render.model_of_motion({"robot_model": {"key": "m_v9"}})
+    # the models come from the rby1-sdk checkout the environment names: the tool is not tied to one PC
+    monkeypatch.setenv(render.SDK_DIR_VARIABLE, str(tmp_path / "rby1-sdk"))
+    in_checkout = tmp_path / "rby1-sdk/models/rby1m/mujoco"
+    assert render.model_of_motion({}) == in_checkout / "model_v1.2.xml"
+    assert render.model_of_motion({"robot_model": records["rby1_m_v1.3.urdf"]}) == in_checkout / "model_v1.3.xml"

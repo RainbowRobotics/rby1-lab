@@ -6,13 +6,14 @@
 """Render a dance motion file to a video with MuJoCo (kinematic playback, no physics).
 
 Uses the rby1-sdk MuJoCo model of Model M (meshes included): the one of the hardware version the motion was made for
-(its metadata ``robot_model``; v1.2 for a motion that names none) unless ``--model`` gives a file. Needs an OpenGL
-context: ``MUJOCO_GL=egl`` works without a display. ``imageio`` writes the mp4 with an ffmpeg binary on the path (or
-``IMAGEIO_FFMPEG_EXE``).
+(its metadata ``robot_model``; v1.2 for a motion that names none) unless ``--model`` gives a file. The models are not
+in the rby1-sdk wheel: they are read from an rby1-sdk checkout (https://github.com/RainbowRobotics/rby1-sdk), the one
+``RBY1_SDK_DIR`` names. Needs an OpenGL context: ``MUJOCO_GL=egl`` works without a display. ``imageio`` writes the
+mp4 with an ffmpeg binary on the path (or ``IMAGEIO_FFMPEG_EXE``).
 
 .. code-block:: bash
 
-    MUJOCO_GL=egl uv run --extra isaacsim python tools/dance/render_motion.py \
+    RBY1_SDK_DIR=<rby1-sdk checkout> MUJOCO_GL=egl uv run --extra isaacsim python tools/dance/render_motion.py \
         src/rby1_lab/assets/data/motions/<name>.npz out.mp4
 """
 
@@ -20,6 +21,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
 from pathlib import Path
 
 import imageio.v2 as imageio
@@ -27,14 +30,29 @@ import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-DEFAULT_MODEL = Path.home() / "rb5090/rby1-dev-sdk/rby1-sdk/models/rby1m/mujoco/model_v1.2.xml"
+SDK_DIR_VARIABLE = "RBY1_SDK_DIR"
+"""Environment variable that names the rby1-sdk checkout whose MuJoCo models are used."""
+
+MODEL_DIR_IN_SDK = Path("models/rby1m/mujoco")
+"""Folder of the Model M MuJoCo models in an rby1-sdk checkout."""
+
+DEFAULT_MODEL = Path.home() / "rb5090/rby1-dev-sdk/rby1-sdk" / MODEL_DIR_IN_SDK / "model_v1.2.xml"
+"""Model M v1.2's model where :data:`SDK_DIR_VARIABLE` is not set: the checkout of the PC this tool was written on,
+kept so that its commands go on working."""
 
 MODEL_FILES = {"m_v1.2": "model_v1.2.xml", "m_v1.3": "model_v1.3.xml"}
-"""Model key of a motion (``rby1_lab.assets.rby1_models``) -> rby1-sdk MuJoCo model next to :data:`DEFAULT_MODEL`."""
+"""Model key of a motion (``rby1_lab.assets.rby1_models``) -> rby1-sdk MuJoCo model in :func:`model_dir`."""
+
+
+def model_dir() -> Path:
+    """Folder the rby1-sdk MuJoCo models are read from: that of the checkout :data:`SDK_DIR_VARIABLE` names, else that
+    of :data:`DEFAULT_MODEL`."""
+    sdk_dir = os.environ.get(SDK_DIR_VARIABLE)
+    return Path(sdk_dir).expanduser() / MODEL_DIR_IN_SDK if sdk_dir else DEFAULT_MODEL.parent
 
 
 def model_of_motion(metadata: dict) -> Path:
-    """The MuJoCo model of the hardware version a motion was made for (:data:`MODEL_FILES`).
+    """The MuJoCo model of the hardware version a motion was made for (:data:`MODEL_FILES`, in :func:`model_dir`).
 
     A motion that names no model is Model M v1.2's; a v1.3 motion on the v1.2 model would show a wrist the robot does
     not have.
@@ -46,7 +64,7 @@ def model_of_motion(metadata: dict) -> Path:
     key = record.get("key") if isinstance(record, dict) else "m_v1.2"
     if key not in MODEL_FILES:
         raise ValueError(f"No MuJoCo model for the motion's robot model {key!r}; give one with --model.")
-    return DEFAULT_MODEL.with_name(MODEL_FILES[key])
+    return model_dir() / MODEL_FILES[key]
 
 
 def draw_label(frame: np.ndarray, text: str) -> np.ndarray:
@@ -72,7 +90,8 @@ def main() -> None:
         "--model",
         type=Path,
         default=None,
-        help="MuJoCo model file (default: the rby1-sdk model of the motion's hardware version).",
+        help="MuJoCo model file (default: the model of the motion's hardware version in the rby1-sdk checkout that"
+        f" {SDK_DIR_VARIABLE} names).",
     )
     parser.add_argument("--fps", type=float, default=30.0)
     parser.add_argument("--size", type=int, nargs=2, default=(960, 720))
@@ -90,6 +109,13 @@ def main() -> None:
         positions = motion["dof_positions"].astype(np.float64)
         metadata = json.loads(str(motion["metadata"])) if "metadata" in motion.files else {}
     model_file = args.model if args.model is not None else model_of_motion(metadata)
+    # MuJoCo's own message names the path only; the reader needs to know where the models come from
+    if not model_file.is_file():
+        sys.exit(
+            f"error: no MuJoCo model at {model_file}. Set {SDK_DIR_VARIABLE} to an rby1-sdk checkout"
+            f" (https://github.com/RainbowRobotics/rby1-sdk, models in {MODEL_DIR_IN_SDK}) or give the file with"
+            " --model."
+        )
     model = mujoco.MjModel.from_xml_path(str(model_file))
     model.vis.global_.offwidth, model.vis.global_.offheight = args.size
     data = mujoco.MjData(model)

@@ -921,3 +921,5 @@ rby1-sdk dev 1ac54c7의 측정 질량 URDF를 자산·도구에 반영했다. �
 - **`motion_torques.py`가 파일에 기록된 하드웨어 버전의 URDF로 읽는다.** `--urdf`가 없으면 Model M v1.2로 읽어 v1.3 모션의 손목
   정격을 v1.2 것으로 판정했다(`motion_feasibility.py`·`support_shaping.py`는 2026-12-27에 고침). 리포트에 `robot_description`을
   더했다. `scripts/record_dance_rollout.py`는 태스크의 로봇 모델을 `robot_model`로 기록한다. [시뮬]
+- **`render_motion.py`가 `RBY1_SDK_DIR`의 rby1-sdk에서 MuJoCo 모델을 찾는다.** 없으면 개발 PC 경로를 보고, 파일이 없으면 방법을
+  알리고 끝난다. [미실행: 다른 PC]
