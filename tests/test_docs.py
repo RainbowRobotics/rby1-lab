@@ -265,7 +265,9 @@ def test_documented_torque_table_matches_the_code():
     rules = (
         f"최대 {settings.max_iterations}회",
         f"{settings.stall_programs}회 동안 최고비가 {settings.stall_improvement:g} 넘게 내려가지 않음",
-        f"시간 예산 {settings.max_seconds:g} s",
+        # no budget by default: one would make the motion depend on the machine's load
+        "시간 예산은 기본으로 없다" if settings.max_seconds is None else f"시간 예산 {settings.max_seconds:g} s",
+        "`--torque-shaping-seconds`",
         f"[0, {1.0 - settings.pad:g})",
     )
     for text in rules:

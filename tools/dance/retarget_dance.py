@@ -53,10 +53,11 @@ result respects them while keeping the timing:
   rating (URDF effort) and its drive torque within that of the drive's current-limit torque, under both acceleration
   estimates of the motion check, keeping the IK's speed, acceleration and position limits and its clearance (metadata
   ``torque_shaping``; the per-frame figures in the metadata are those of the shaped motion). It takes seconds at the
-  default margin and at most :attr:`torque_shaping.ShapingSettings.max_seconds` (120 s), and prints its progress to
-  stderr. ``--torque-limit`` (off by default) bounds the torques inside each IK step instead; its rows are approximate
-  (:class:`JointTorqueLimit`). The drive tables are those of the hardware version of ``--urdf``
-  (``motion_io.drive_tables``); the motion records that version (metadata ``robot_model``).
+  default margin on a short clip and minutes on a one-minute clip, runs to its own stop rules unless
+  ``--torque-shaping-seconds`` gives it a time budget, and prints its progress to stderr. ``--torque-limit`` (off by
+  default) bounds the torques inside each IK step instead; its rows are approximate (:class:`JointTorqueLimit`). The
+  drive tables are those of the hardware version of ``--urdf`` (``motion_io.drive_tables``); the motion records that
+  version (metadata ``robot_model``).
 
 The motion is written whatever its checks find; the checks and the retargeter's own warnings are printed, and
 ``--strict`` turns any of them into exit status 1.
@@ -826,9 +827,17 @@ def build_parser() -> argparse.ArgumentParser:
         " its clearance (tools/dance/torque_shaping.py, metadata torque_shaping). Where it cannot, it warns"
         " (warning [torque_shaping]). On the 63-75 clip with the crisp_v6 arguments it brought 1.22 down to 0.84 in"
         " under a second and moved the arms by 0.47 degrees at most, the torso by 0.03 (2026-12-01). Deeper margins"
-        " take longer: about a minute at 0.3, and the stage stops after 120 s (at 0.5 with nothing reached). Its"
-        " progress goes to stderr."
-        " --no-torque-shaping writes the IK's motion as it is.",
+        " take longer: about a minute at 0.3, more than two at 0.5 (with nothing reached). Its progress goes to"
+        " stderr. --no-torque-shaping writes the IK's motion as it is.",
+    )
+    parser.add_argument(
+        "--torque-shaping-seconds",
+        type=float,
+        default=None,
+        help="Time budget of --torque-shaping [s]: the stage stops when it is spent and writes the best motion so far"
+        " (warning [torque_shaping] when that is above the target). Default: none, the stage ends by its own rules"
+        " (target held, 20 programs, no progress over 3), so the same input gives the same motion on any machine."
+        " Until 2026-12-28 the budget was 120 s, which clips longer than about 25 s exceeded.",
     )
     parser.add_argument(
         "--torque-margin",
@@ -1084,7 +1093,8 @@ def resolve_options(args: argparse.Namespace) -> argparse.Namespace:
     (--max-twist), in ``args``; returns ``args``. A second call changes nothing.
 
     Raises:
-        OptionError: --range-margin-fraction outside [0, 0.5), or --torque-margin outside what --torque-shaping holds.
+        OptionError: --range-margin-fraction outside [0, 0.5), --torque-margin outside what --torque-shaping holds, or
+            a --torque-shaping-seconds that is no positive time.
     """
     if not 0.0 <= args.range_margin_fraction < 0.5:
         raise OptionError(f"--range-margin-fraction must be in [0, 0.5), got {args.range_margin_fraction}")
@@ -1094,6 +1104,10 @@ def resolve_options(args: argparse.Namespace) -> argparse.Namespace:
         raise OptionError(
             f"--torque-margin must be in [0, {highest_margin:g}) with --torque-shaping, got {args.torque_margin}"
         )
+    # written so that NaN fails it too; after the whole IK the stage's own check would refuse it
+    seconds = args.torque_shaping_seconds
+    if seconds is not None and not 0.0 < seconds < np.inf:
+        raise OptionError(f"--torque-shaping-seconds must be a time above 0 [s], got {seconds}")
     if args.max_twist is None:
         args.max_twist = 1.57 if args.base_yaw == "fixed" else 0.8
     return args
@@ -1629,7 +1643,7 @@ def solve(
 
     torque_shaping = {"enabled": False}
     if args.torque_shaping:
-        shaping_settings = ShapingSettings(margin=args.torque_margin)
+        shaping_settings = ShapingSettings(margin=args.torque_margin, max_seconds=args.torque_shaping_seconds)
 
         def progress_line(event: dict) -> None:
             progress(shaping_progress_line(event, shaping_settings))

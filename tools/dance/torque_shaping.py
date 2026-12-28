@@ -33,12 +33,14 @@ After every program the motion is checked again exactly, with the functions of `
 keeps the IK's limits and clearance and lowers the peak ratio; otherwise the program is solved again from the motion
 before it, with half the trust region and rows also for the pairs the rejected motion pushed up (:meth:`_Shaper.run`).
 The stage stops when the torques hold, after :attr:`ShapingSettings.max_iterations` programs, when the peak stops
-falling (:attr:`ShapingSettings.stall_programs`) or when its time budget is spent (:attr:`ShapingSettings.max_seconds`).
+falling (:attr:`ShapingSettings.stall_programs`) or, when it was given one, when its time budget is spent
+(:attr:`ShapingSettings.max_seconds`, none by default).
 It returns the input unchanged when it already holds, and never a motion that breaks a limit the input kept or has a
 higher peak: when the target is not reached (``status`` ``not_held``), the last motion taken, possibly the input.
 
 Deterministic: Pinocchio, scipy and OSQP (single thread) give the same result for the same input on one machine, unless
-the time budget ends the iterations.
+a time budget ends the iterations. That is why there is none by default: the programs are bounded by their number and
+by the solver's iteration limit instead.
 Measured on the 63-75 clip (crisp_v6 arguments, ``--range-margin-fraction 0``, ``--arm-frame heading``): see
 ``docs/dance_pipeline.md``.
 """
@@ -110,7 +112,8 @@ OSQP_SETTINGS = {
 """Solver settings of each program: tight tolerances, since the exact check after it decides, and polishing for an
 active-set accurate solution. The most iterations a program took was 21750 (2026-12-01: 19525 on the 63-75 clip at
 margin 0.3, 30 s; 21750 on 30 frames whose target cannot be reached); a program cut short there is retried with half
-the trust region. Its time limit is the stage's budget left (:attr:`ShapingSettings.max_seconds`)."""
+the trust region. Its time limit is the stage's budget left, when there is one
+(:attr:`ShapingSettings.max_seconds`)."""
 
 STOP_REASONS = ("within_target", "too_short", "iteration_limit", "stalled", "time_limit")
 """Why the iterations ended, besides ``qp_<status>`` (a program the solver could not solve): the target held, a
@@ -140,11 +143,15 @@ class ShapingSettings:
     """Weight of arm_4-6's change: the wrists' targets are the weakest in the IK."""
     max_iterations: int = 20
     """Most programs solved, rejected ones included."""
-    max_seconds: float | None = 120.0
-    """Wall-clock budget of the stage [s], None for none. On the 63-75 clip (2026-12-01) the stage took 6 s at margin
-    0.15 and 66 s at 0.3 (programs of up to 30 s); at 0.5 one program took 90 s to more than 120 s. The iterations stop
-    when it is spent (``time_limit``), a program within it (the solver's time limit); the motion returned is then the
-    best one so far, which depends on the machine's speed."""
+    max_seconds: float | None = None
+    """Wall-clock budget of the stage [s], None for none (``--torque-shaping-seconds``). The iterations stop when it is
+    spent (``time_limit``), a program within it (the solver's time limit); the motion returned is then the best one so
+    far, which depends on the machine's speed and load. None by default for that reason: until 2026-12-28 the default
+    was 120 s, which a 24 s clip used up to 109 s of on an idle machine and a one-minute clip exceeded (239 to 460 s),
+    so the default wrote a motion above the target with a warning. Without a budget the stage is bounded by
+    :attr:`max_iterations` programs of at most ``OSQP_SETTINGS["max_iter"]`` solver iterations, and
+    :attr:`stall_programs` ends a target it cannot reach. On the 63-75 clip (2026-12-01) the stage took 6 s at margin
+    0.15 and 66 s at 0.3 (programs of up to 30 s); at 0.5 one program took 90 s to more than 120 s."""
     stall_programs: int = 3
     """The iterations stop (``stalled``) when the peak ratio fell by less than :attr:`stall_improvement` over this
     many programs: a target the stage cannot reach costs a few programs, not :attr:`max_iterations`, and a rejected

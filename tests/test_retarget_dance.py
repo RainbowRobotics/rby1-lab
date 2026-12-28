@@ -223,6 +223,8 @@ def test_parser_defaults_are_unchanged():
         # the torque limit inside the IK is opt-in since the shaping stage after it holds the margin (2026-12-01)
         "torque_limit": False,
         "torque_shaping": True,
+        # no time budget: the stage ends by its own rules, so the motion does not depend on the machine (2026-12-28)
+        "torque_shaping_seconds": None,
         "torque_margin": 0.15,
         # the base path stage is opt-in: the motions up to crisp_v7 and the goldens are written without it
         "support_shaping": False,
@@ -353,8 +355,9 @@ def test_dancer_reference_of_a_turned_dancer(tmp_path):
 def test_shaping_progress_lines():
     settings = retarget_dance.ShapingSettings()
     start = {"iteration": 0, "worst_ratio": {"post_check": 1.2013, "one_step": 1.3789}, "seconds": 0.1}
+    # no time budget by default: the stage ends by its own rules, so the line names none
     assert retarget_dance.shaping_progress_line(start, settings) == (
-        "torque shaping: post-check 1.201, one-step 1.379 against a target of 0.85; at most 20 program(s) within 120 s"
+        "torque shaping: post-check 1.201, one-step 1.379 against a target of 0.85; at most 20 program(s)"
     )
     program = {
         "iteration": 2,
@@ -373,8 +376,23 @@ def test_shaping_progress_lines():
     stopped = {**program, "worst_ratio": None, "accepted": False, "limits_held": None}
     stopped["qp_status"] = "maximum iterations reached"
     assert line(stopped, settings) == head + "solver stopped (maximum iterations reached), no motion"
-    unlimited = retarget_dance.ShapingSettings(max_seconds=None)
-    assert line(start, unlimited).endswith("at most 20 program(s)")
+    budgeted = retarget_dance.ShapingSettings(max_seconds=120.0)
+    assert line(start, budgeted).endswith("at most 20 program(s) within 120 s")
+
+
+@pytest.mark.unit
+def test_torque_shaping_has_a_time_budget_only_when_one_is_given():
+    # a wall-clock budget makes the written motion depend on the machine's load: a loaded PC wrote a 24 s clip above
+    # the target with the former default of 120 s (2026-12-27)
+    assert retarget_dance.ShapingSettings().max_seconds is None
+    parse = retarget_dance.build_parser().parse_args
+    arguments = ["--keypoints", "k", "--output", "o"]
+    assert retarget_dance.resolve_options(parse(arguments)).torque_shaping_seconds is None
+    given = retarget_dance.resolve_options(parse([*arguments, "--torque-shaping-seconds", "120"]))
+    assert given.torque_shaping_seconds == 120.0
+    for value in ("0", "-1", "nan", "inf"):
+        with pytest.raises(retarget_dance.OptionError, match="--torque-shaping-seconds"):
+            retarget_dance.resolve_options(parse([*arguments, "--torque-shaping-seconds", value]))
 
 
 @pytest.mark.unit
