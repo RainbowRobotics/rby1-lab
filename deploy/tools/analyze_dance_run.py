@@ -652,11 +652,42 @@ def _summarize(
     return summary
 
 
+_HARDWARE_VERSION = re.compile(r"[vV]?(\d+)\.(\d+)(?:\.\d+)?")
+"""A hardware version such as ``v1.3``: major and minor number, as ``rby1_reach_runtime.dance_contract`` reads it
+(this tool imports nothing of the runtime, so that it runs on a record alone)."""
+
+MOTION_ROBOT_MODELS = ("M",)
+"""Robot models whose exported motion names its hardware version: those ``tools/dance`` of rby1_lab has descriptions
+for. The key it is named by is ``<model>_v<major>.<minor>`` in lower case, the keys of
+``rby1_lab.assets.rby1_models`` (a test of rby1_lab holds the two together)."""
+
+
+def motion_model_record(run: dict) -> dict[str, str] | None:
+    """What an exported motion says about the robot a run was recorded on: the entry ``robot_model`` of the motion
+    format (key and version), by which ``tools/dance`` of rby1_lab picks the robot description.
+
+    None when the run does not say: a record written before the runtime checked the hardware version (2026-12-27), a
+    version it could not read, or a model outside :data:`MOTION_ROBOT_MODELS`. A motion without the entry is read as
+    Model M v1.2, as before; with it a Model M v1.3 record is no longer judged with the v1.2 wrist and its ratings.
+    """
+    model = str(run.get("robot_model") or "").upper()
+    versions = run.get("robot_model_version")
+    # the hardware the run went ahead on: what the robot reported, or what the operator stated for a core that
+    # reports none
+    version = versions.get("robot") if isinstance(versions, dict) else None
+    match = _HARDWARE_VERSION.fullmatch(version.strip()) if isinstance(version, str) else None
+    if model not in MOTION_ROBOT_MODELS or match is None:
+        return None
+    version = f"v{int(match.group(1))}.{int(match.group(2))}"
+    return {"key": f"{model.lower()}_{version}", "version": version}
+
+
 def export_motion(run_dir: Path, output: Path, rate: float = 100.0) -> Path:
     """Write the dance phase of the measured states as a motion file and return the file written.
 
     The layout is the motion format (``fps``, ``dof_names``: the base DOFs then the dance joints, ``dof_positions``,
-    ``dof_velocities``, ``metadata`` with ``kind`` "measured"), which ``tools/dance/render_motion.py`` and
+    ``dof_velocities``, ``metadata`` with ``kind`` "measured" and, when the run names its hardware version,
+    ``robot_model``: :func:`motion_model_record`), which ``tools/dance/render_motion.py`` and
     ``tools/dance/motion_torques.py`` read. ``.npz`` is added to a name without it, as NumPy does.
 
     The states are resampled at ``rate`` on the robot's own clock (``robot_time``) when it is finite and increasing,
@@ -688,8 +719,9 @@ def export_motion(run_dir: Path, output: Path, rate: float = 100.0) -> Path:
     columns = [*odometry.T, *joints.T]
     positions = np.stack([np.interp(grid, t, c) for c in columns], axis=1)
     run_file = run_dir / "run.json"
-    outcome = _outcome(json.loads(run_file.read_text())) if run_file.is_file() else None
-    found = record_warnings(state, _steps_duration(_read_steps(run_dir)), outcome)
+    run = json.loads(run_file.read_text()) if run_file.is_file() else {}
+    found = record_warnings(state, _steps_duration(_read_steps(run_dir)), _outcome(run))
+    robot_model = motion_model_record(run)
     # NumPy adds the suffix itself; naming it here returns the file that is written
     path = Path(output) if Path(output).name.endswith(".npz") else Path(f"{output}.npz")
     np.savez(
@@ -706,6 +738,7 @@ def export_motion(run_dir: Path, output: Path, rate: float = 100.0) -> Path:
                     "time_base": time_base,
                     "complete": not found,
                     "warnings": found,
+                    **({} if robot_model is None else {"robot_model": robot_model}),
                 }
             )
         ),

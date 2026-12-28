@@ -483,6 +483,27 @@ def test_export_motion_returns_the_file_it_wrote(tmp_path):
     assert metadata["complete"] is True and metadata["warnings"] == []
 
 
+def test_export_motion_names_the_hardware_version_of_the_run(tmp_path):
+    def exported_record(name: str, robot_model: str = "M", **run_extra) -> dict | None:
+        states = phased_states({"idle": 2, "dance": 20, "stop": 2}, lambda phase, k, state: None)
+        directory = write_record(tmp_path / name, states, [], robot_model=robot_model, run_extra=run_extra)
+        with np.load(tool().export_motion(directory, tmp_path / f"{name}.npz")) as motion:
+            return json.loads(str(motion["metadata"])).get("robot_model")
+
+    def versions(robot: object) -> dict:
+        return {"robot_model_version": {"bundle": "v1.3", "robot": robot, "reported": "", "stated": robot}}
+
+    # the version the run went ahead on, in the form of the motion format's keys
+    assert exported_record("v13", **versions("v1.3")) == {"key": "m_v1.3", "version": "v1.3"}
+    assert exported_record("patch", **versions("V1.2.1")) == {"key": "m_v1.2", "version": "v1.2"}
+    # a record of before the version check, a version that is none, or a model tools/dance has no description for:
+    # no entry, and the motion is read as before
+    assert exported_record("before") is None
+    assert exported_record("unreadable", **versions("")) is None
+    assert exported_record("no_text", **versions(None)) is None
+    assert exported_record("model_a", robot_model="A", **versions("v1.2")) is None
+
+
 def constant_speed_record(tmp_path, robot_time):
     """A dance whose left_arm_1 moves at 0.3 rad/s on the robot's clock, which stamps its states 4 and 6 ms apart;
     they arrive 5 ms apart give or take 1 ms of callback latency."""

@@ -501,6 +501,8 @@ D0는 기준 모션만 검사하며 로봇에서의 여유를 보장하지 않�
 (`peak_current_over_firmware_limit`, `time_at_current_limit_s`)로 합니다. rby1 코어 dev 4cea75c(2026-11-30) 이전 코어의 기록(1.60의
 11-23/24 포함)은 arm_6 토크가 2.02배 크게 찍혀 있어 도구가 ×0.4946으로 고칩니다(`arm6_torque_scale`). 정지한 실행은 정지선을 넘은
 스텝이 기록되지 않으므로 `stopped_the_run` 항목의 비율이 1보다 작을 수 있고, 정지 값은 `outcome.reason`에 있습니다.
+`--export-motion`으로 만든 모션에는 실행의 하드웨어 버전이 기록됩니다(Model M, `run.json`의 `robot_model_version.robot`). VM의
+`tools/dance` 도구는 그 버전의 URDF로 읽습니다. 버전 검사 전(2026-12-27 전)의 기록은 버전이 없어 v1.2로 읽습니다.
 `warning:` 줄은 기록이 잘렸거나, `--limits-from` 파일이 기록과 다른 모델용이거나 기록의 댄스 관절을 빠뜨렸다는 뜻입니다.
 
 `--limits-from`은 관절별 한계 파일을 읽어 `dance_phase`에 감속기 순간 정격 대비 최대 토크(`peak_torque_over_gear_rating`, arm_6

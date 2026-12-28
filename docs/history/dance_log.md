@@ -923,3 +923,6 @@ rby1-sdk dev 1ac54c7의 측정 질량 URDF를 자산·도구에 반영했다. �
   더했다. `scripts/record_dance_rollout.py`는 태스크의 로봇 모델을 `robot_model`로 기록한다. [시뮬]
 - **`render_motion.py`가 `RBY1_SDK_DIR`의 rby1-sdk에서 MuJoCo 모델을 찾는다.** 없으면 개발 PC 경로를 보고, 파일이 없으면 방법을
   알리고 끝난다. [미실행: 다른 PC]
+- **`analyze_dance_run.py --export-motion`이 실행의 하드웨어 버전을 모션에 적는다.** `run.json`의 `robot_model_version.robot`에서
+  `robot_model`(키와 버전)을 만든다(Model M만). 버전이 없는 기록은 전과 같이 v1.2로 읽힌다. v1.3 가짜 리허설 기록을 내보내
+  `motion_torques.py`가 v1.3 URDF로 읽는 것을 확인했다. [시뮬: 가짜 로봇]

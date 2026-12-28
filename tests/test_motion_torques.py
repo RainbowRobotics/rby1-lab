@@ -253,6 +253,21 @@ def test_robot_record_exported_by_the_analysis_is_read_in_its_own_joint_order(tm
     assert report == motion_torques.report(ordered)
     assert report["position_smoothing_s"] == 0.012 and report["runs"] == 1 and report["skipped_runs"] == []
 
+    # a record of a run that names its hardware version is read with that version's description: the robot-side
+    # tool cannot import the registry, so its keys are held to it here
+    from rby1_lab.assets import rby1_models
+
+    for model in rby1_models.MODELS.values():
+        versions = {"robot_model_version": {"robot": model.version}}
+        named = record_writers.write_record(
+            tmp_path / model.key, states, record_writers.plain_steps(201), run_extra=versions
+        )
+        exported = record_writers.tool().export_motion(named, tmp_path / f"{model.key}.npz")
+        with np.load(exported) as motion:
+            metadata = json.loads(str(motion["metadata"]))
+        assert rby1_models.motion_model(metadata) is model
+        assert motion_torques.report(exported)["robot_description"] == model.urdf.name
+
 
 @pytest.mark.unit
 def test_file_is_judged_with_the_description_of_the_hardware_version_it_names(tmp_path):
