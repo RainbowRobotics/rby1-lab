@@ -10,7 +10,10 @@ base's motion (:func:`motion_io.link_torques`), and the torques the drives deliv
 friction (:func:`motion_io.drive_torques`). It prints a JSON report (:func:`motion_io.torque_report`): each gear's
 peak against its momentary rating and its time above its repeated rating, each drive's peak against the torque at its
 firmware current limit and its time above it, and their judgement (``within_ratings``, ``within_margin`` with
-``--margin``). With several runs, peaks are the largest of any run and times the mean per run that gets torques.
+``--margin``). The ratings and the model are those of the hardware version the file names in its metadata
+(``robot_model``; Model M v1.2 for a file that names none) unless ``--urdf`` gives a description; the report names the
+one used (``robot_description``). With several runs, peaks are the largest of any run and times the mean per run that
+gets torques.
 
 It runs in its own process: ``scripts/evaluate_dance.py`` calls it after the simulation instead of loading
 Pinocchio next to Isaac Sim, and keeps the report under ``link_torque``.
@@ -63,12 +66,12 @@ if _TOOLS_DIR not in sys.path:
 
 from motion_io import (  # noqa: E402
     BASE_DOF_NAMES,
-    DEFAULT_URDF,
     JOINT_NAMES,
     TORQUE_MARGIN,
     drive_torques,
     link_torques,
     load_floating_model,
+    motion_urdf,
     torque_report,
 )
 
@@ -107,6 +110,9 @@ class Runs:
     """Number of runs whose length was beyond the file's frames, cut to them."""
     smoothing: float
     """Gaussian sigma [s] for these positions when none is given (:func:`default_smoothing`)."""
+    metadata: dict
+    """The file's metadata, empty when it has none: it names the hardware version the positions are of
+    (``robot_model``), which gives the robot description when none is given (:func:`motion_io.motion_urdf`)."""
 
 
 def default_smoothing(entry: str, metadata: dict) -> float:
@@ -171,13 +177,15 @@ def load_positions(path: Path) -> Runs:
     not_finite = [i for i, run in zip(kept, runs, strict=True) if not np.isfinite(run[:, columns]).all()]
     if not_finite:
         raise ValueError(f"'{path}' has positions that are not finite in the runs {not_finite}.")
+    metadata = _metadata(entries)
     return Runs(
         fps=float(fps.reshape(())),
         dof_names=names,
         positions=runs,
         skipped=skipped,
         clipped=clipped,
-        smoothing=default_smoothing(entry, _metadata(entries)),
+        smoothing=default_smoothing(entry, metadata),
+        metadata=metadata,
     )
 
 
@@ -241,25 +249,27 @@ def run_torques(
     return link, drive_torques(link, fps, joint_pos, urdf)
 
 
-def report(
-    path: Path, smoothing: float | None = None, urdf: Path = DEFAULT_URDF, margin: float = TORQUE_MARGIN
-) -> dict:
+def report(path: Path, smoothing: float | None = None, urdf: Path | None = None, margin: float = TORQUE_MARGIN) -> dict:
     """Torque report of every run in a trajectory or motion file (:func:`load_positions`).
 
     Args:
         path: Trajectory or motion file.
         smoothing: Gaussian sigma on the positions [s]; None takes the file's default (:func:`default_smoothing`).
         urdf: Robot description whose efforts are the momentary gear ratings; its hardware version gives the drive
-            tables (``motion_io.drive_tables``).
+            tables (``motion_io.drive_tables``). None takes the copy of the hardware version the file names
+            (:func:`motion_io.motion_urdf`; Model M v1.2 for a file that names none): one fixed default would judge a
+            Model M v1.3 motion with the v1.2 wrist and its ratings.
         margin: Fraction of the ratings the judgement keeps free (``within_margin``).
 
     Raises:
         OSError: The file or the URDF cannot be opened.
-        ValueError: The file is no trajectory or motion with a run to judge (:func:`load_positions`).
+        ValueError: The file is no trajectory or motion with a run to judge (:func:`load_positions`), or it names a
+            robot model the registry does not have.
     """
-    if not Path(urdf).is_file():
-        raise FileNotFoundError(f"No robot description at {urdf}.")
     runs = load_positions(path)
+    urdf = motion_urdf(runs.metadata, urdf)
+    if not urdf.is_file():
+        raise FileNotFoundError(f"No robot description at {urdf}.")
     sigma = runs.smoothing if smoothing is None else smoothing
     torques = [run_torques(run, runs.dof_names, runs.fps, sigma, urdf) for run in runs.positions]
     # counting the samples of all runs at fps times the number of runs gives the mean time per run
@@ -279,6 +289,7 @@ def report(
         **figures,
         "skipped_runs": runs.skipped,
         "clipped_runs": runs.clipped,
+        "robot_description": urdf.name,
     }
 
 
@@ -292,7 +303,13 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Gaussian sigma on the positions [s] (default {SMOOTHING} for simulated and measured positions, 0 for"
         " a reference motion).",
     )
-    parser.add_argument("--urdf", type=Path, default=DEFAULT_URDF, help="Robot description (default: Model M v1.2).")
+    parser.add_argument(
+        "--urdf",
+        type=Path,
+        default=None,
+        help="Robot description (default: the copy of the hardware version the file names in its metadata, Model M"
+        " v1.2 for a file that names none).",
+    )
     parser.add_argument(
         "--margin",
         type=float,

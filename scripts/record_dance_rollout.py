@@ -19,7 +19,8 @@ configuration its run recorded before the simulation starts, as in ``scripts/eva
 content, and other control, action or observation-term settings stop the script unless
 ``--allow-config-mismatch KEY,KEY`` (or ``all``) names them. The ``--base-*`` and ``--wheel-speed-limit``
 overrides are allowed differences. The metadata names files relative to the project and holds the motion's
-sha256 and the ``training`` block, with the differences the recording went ahead with.
+sha256, the task's robot model (``robot_model``, by which ``tools/dance`` reads the file with that hardware
+version's description) and the ``training`` block, with the differences the recording went ahead with.
 
 .. code-block:: bash
 
@@ -71,6 +72,7 @@ from isaaclab_rl.rsl_rl import (  # noqa: E402
 from isaaclab_tasks.utils import resolve_task_config  # noqa: E402
 
 import rby1_lab.tasks  # noqa: F401, E402
+from rby1_lab.assets import rby1_models  # noqa: E402
 from rby1_lab.tasks.dance.rollout import (  # noqa: E402
     before_each_physics_step,
     check_physics_step_sampling,
@@ -82,6 +84,7 @@ from rby1_lab.tasks.dance.rollout import (  # noqa: E402
     project_path,
     record_ended,
     require_training_config,
+    task_robot_model,
 )
 
 
@@ -177,6 +180,9 @@ def main() -> None:
                     "ended_early_reason": reason,
                     "seed": seed,
                     "motion_sha256": file_sha256(command.motion.path),
+                    # the hardware version of the task's robot: without it the tools would read a Model M v1.3
+                    # rollout with the v1.2 description
+                    rby1_models.MOTION_MODEL_ENTRY: rby1_models.motion_model_record(task_robot_model(env_cfg).urdf),
                     # the base limits the rollout ran with, the --base-* overrides included
                     "base_limits": {
                         "velocity_limit": list(base.velocity_limit),

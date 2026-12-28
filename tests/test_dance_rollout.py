@@ -1670,6 +1670,8 @@ def test_record_metadata_names_the_motion_and_the_base_limits(run_script, tmp_pa
     assert metadata["source"] == "scripts/record_dance_rollout.py"
     assert metadata["motion"] == "src/rby1_lab/assets/data/motions/upload_63-77_crisp_v6.npz"
     assert metadata["motion_sha256"] == hashlib.sha256(DANCE_MOTION.read_bytes()).hexdigest()
+    # the task's hardware version, by which tools/dance pick the robot description for this file
+    assert metadata["robot_model"]["key"] == "m_v1.2" and metadata["robot_model"]["urdf"] == "rby1_m_v1.2.urdf"
     assert metadata["base_limits"]["velocity_limit"] == [1.0, 1.0, 3.0]
     assert metadata["base_limits"]["overridden"] == ["actions.base.velocity_limit"]
     assert metadata["training"] is None

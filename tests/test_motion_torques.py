@@ -80,7 +80,8 @@ def test_torque_report_of_runs_is_the_peak_of_any_run_and_the_mean_time(tmp_path
     assert alone[1] == motion_torques.report(_write_trajectory(tmp_path / "ordered.npz", swing[:200]))
     # the keys of the reports before the drive figures come first, in their order; the new ones follow
     assert list(both)[:5] == [*motion_torques.GEAR_KEYS, "runs", "position_smoothing_s"]
-    assert list(both)[-2:] == ["skipped_runs", "clipped_runs"]
+    # new entries go to the end: the keys of earlier reports keep their place
+    assert list(both)[-3:] == ["skipped_runs", "clipped_runs", "robot_description"]
     assert both["runs"] == 2 and both["skipped_runs"] == [] and both["clipped_runs"] == 0
     assert both["position_smoothing_s"] == motion_torques.SMOOTHING
     # each peak is the larger of the two runs' (a joint in the top list of both is in that of the run it comes from)
@@ -251,6 +252,35 @@ def test_robot_record_exported_by_the_analysis_is_read_in_its_own_joint_order(tm
     report = motion_torques.report(exported)
     assert report == motion_torques.report(ordered)
     assert report["position_smoothing_s"] == 0.012 and report["runs"] == 1 and report["skipped_runs"] == []
+
+
+@pytest.mark.unit
+def test_file_is_judged_with_the_description_of_the_hardware_version_it_names(tmp_path):
+    from rby1_lab.assets import rby1_models
+
+    v13_urdf = rby1_models.M_V13.urdf
+    # a wrist swing: the v1.3 right_arm_6 rolls about x against a gear rated 8 N*m, the v1.2 one yaws against 31
+    positions = _stance(400)
+    positions[:, 3 + motion_io.JOINT_NAMES.index("right_arm_6")] += 0.3 * np.sin(25.0 * np.arange(400) / FPS)
+
+    def trajectory(name: str, **entries) -> Path:
+        return _write_trajectory(tmp_path / name, positions, **entries)
+
+    named = trajectory(
+        "v13.npz", metadata=json.dumps({rby1_models.MOTION_MODEL_ENTRY: rby1_models.motion_model_record(v13_urdf)})
+    )
+    unnamed = trajectory("unnamed.npz")
+    by_metadata = motion_torques.report(named)
+    assert by_metadata["robot_description"] == v13_urdf.name
+    assert by_metadata == motion_torques.report(unnamed, urdf=v13_urdf)
+    # a file that names no version is Model M v1.2's, as every file written before the versions were told apart
+    legacy = motion_torques.report(unnamed)
+    assert legacy["robot_description"] == motion_io.DEFAULT_URDF.name
+    assert legacy["peak_over_momentary_rating"] != by_metadata["peak_over_momentary_rating"]
+    # a description given by hand is taken as given
+    assert motion_torques.report(named, urdf=motion_io.DEFAULT_URDF) == legacy
+    with pytest.raises(ValueError, match="registered: m_v1.2, m_v1.3"):
+        motion_torques.report(trajectory("unknown.npz", metadata=json.dumps({"robot_model": {"key": "m_v9"}})))
 
 
 @pytest.mark.unit

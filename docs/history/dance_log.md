@@ -918,3 +918,6 @@ rby1-sdk dev 1ac54c7의 측정 질량 URDF를 자산·도구에 반영했다. �
   한가한 PC에서 109 s를 썼고 1분 클립은 239–460 s가 걸려 기본값으로는 목표에 닿기 전에 끝났다(2026-12-27, 부하가 큰 PC에서 24 s
   클립이 `time_limit`으로 끝남). 이제 회차 수(20회)와 OSQP 반복 한계, `stalled` 규칙만으로 멈추고, 시간을 묶으려면
   `--torque-shaping-seconds`를 준다. 120 s 안에 끝나던 실행의 결과는 그대로다(골든 G1–G4 `pytest -m slow`). [시뮬]
+- **`motion_torques.py`가 파일에 기록된 하드웨어 버전의 URDF로 읽는다.** `--urdf`가 없으면 Model M v1.2로 읽어 v1.3 모션의 손목
+  정격을 v1.2 것으로 판정했다(`motion_feasibility.py`·`support_shaping.py`는 2026-12-27에 고침). 리포트에 `robot_description`을
+  더했다. `scripts/record_dance_rollout.py`는 태스크의 로봇 모델을 `robot_model`로 기록한다. [시뮬]
