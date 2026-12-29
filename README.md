@@ -167,7 +167,10 @@ tests/                             등록, 에셋 불변식, 댄스 도구, 문�
     data/retarget_golden/          리타게터 회귀 골든 G1–G4 (pytest -m slow)
 deploy/                            실기 런타임 (Isaac Lab 의존 없음. NumPy + rby1-sdk)
     run_reach.py, run_dance.py     Reach, 댄스 실행
-    rby1_reach_runtime/            런타임 패키지. Reach와 댄스(dance_*.py)가 함께 들어 있음
+    show_agent.py                  쇼: 로봇의 UPC에서 그 로봇의 댄스를 콘솔이 정한 시각에 시작하고 멈추는 에이전트
+    show_console.py, show_ui/      쇼: 운영 PC의 콘솔과 웹 페이지 (음악 재생, Arm·GO·전체 정지. 표준 라이브러리만 사용)
+    shows/                         쇼 프리셋 예제 (JSON. 로봇 한 대, v1.2 + v1.3 두 대)
+    rby1_reach_runtime/            런타임 패키지. Reach, 댄스(dance_*.py), 쇼(show_*.py)가 함께 들어 있음
     tools/                         재생 번들 생성, 모션 충돌 확인, 가짜 로봇 리허설, 실행 기록 분석
     bundles/                       내보낸 번들 (지금 쓰는 것과 테스트가 읽는 것. 이전 번들은 커밋 2766e52)
     targets/                       목표 시퀀스
@@ -317,7 +320,7 @@ OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python scripts/check_gear_grasp
 | [docs/dance_pipeline.md](docs/dance_pipeline.md) | 단계와 명령, 설계, **현재 상태**(기본값, 기준 모션 판정, Isaac·실기 결과, 알려진 문제, 남은 결정) |
 | [tools/dance/gemx/README.md](tools/dance/gemx/README.md) | 영상 → 키포인트 (GEM-X 설치와 실행) |
 | [docs/mdp.md](docs/mdp.md) | 관측, 행동, 보상 |
-| [deploy/RUNBOOK.md](deploy/RUNBOOK.md)의 "댄스" 절 | 실기 절차와 정지 조건 |
+| [deploy/RUNBOOK.md](deploy/RUNBOOK.md)의 "댄스" 절 | 실기 절차와 정지 조건, 음악에 맞춰 한 대나 여러 대를 함께 시작하는 쇼("쇼: 음악과 함께 시작") |
 | [docs/history/dance_log.md](docs/history/dance_log.md) | 날짜별 개발 기록 |
 
 지금 기준은 모션 `upload_63-77_crisp_v8_heading.npz`와 그 정책 번들 `deploy/bundles/dance_upload_63-77_crisp_v17`입니다.
@@ -387,6 +390,15 @@ uv run --extra isaacsim python scripts/export_dance_policy.py --checkpoint <mode
   [rby1-sdk](https://github.com/RainbowRobotics/rby1-sdk)를 받아 `RBY1_SDK_DIR=<rby1-sdk 경로>`로 알려 주거나 `--model`로 파일을
   지정하세요. 모션에 기록된 하드웨어 버전(v1.2, v1.3)의 모델을 고릅니다.
 - 실기에서는 `deploy/run_dance.py`가 정책 번들이나 재생 번들(`deploy/tools/make_playback_bundle.py`)을 단계별로 실행합니다.
+- **음악에 맞춰 시작하려면 쇼 프로그램을 씁니다.** 로봇마다 UPC에서 `deploy/show_agent.py`를 띄우고(그 로봇의 `run_dance.py` 옵션을
+  명령줄에 고정하고 `yes`를 입력), 운영 PC에서 `deploy/show_console.py`를 실행해 웹 페이지에서 점검 → 준비 → Arm → GO를 누릅니다.
+  운영 PC가 음악을 재생하고, 한 대나 여러 대(v1.2와 v1.3 혼합 가능)가 같은 시각에 시작합니다. 운영 PC는 Python만 있으면 됩니다
+  (표준 라이브러리만 사용). 프리셋 예제는 `deploy/shows/`에, 절차·안전 규칙·음향 지연 보정·프로토콜은 RUNBOOK의 "쇼: 음악과 함께
+  시작"에 있습니다. 프리셋의 로봇 이름은 그 로봇 에이전트의 `--name`과 같아야 하고(다르면 그 로봇은 정지를 포함한 모든 요청을 거부),
+  콘솔과 모든 에이전트는 같은 버전의 쇼 프로그램이어야 합니다(프로토콜 버전이 다르면 그 로봇은 명령을 받지 않고 카드에 그렇다고
+  나옴. 정지는 버전이 달라도 따름). 쇼 네트워크는 로봇 전용 유선망으로 둡니다.
+  가짜 로봇과 헤드리스 브라우저에서만 확인했고(시뮬레이션 검증), 실제 로봇·실제 스피커에서는 실행하지 않았습니다(미실행, 2026-12-29).
+  페이지의 전체 정지는 비상정지가 아닙니다.
 
 ### Model M v1.3
 
@@ -639,15 +651,25 @@ uv run --extra isaacsim python -m pytest -m integration tests/test_impedance_act
 로봇 SDK의 기구학·충돌 모델이 뱅크와 일치하는지)와 가짜 로봇에서의 단계별 실행을 검사합니다.
 
 ```bash
-cd deploy && uv run pytest                                   # 위치 제어 Reach 번들 + 댄스
+cd deploy && uv run pytest                                   # 위치 제어 Reach 번들 + 댄스 + 쇼
 cd deploy && RBY1_REACH_BUNDLE_MODE=impedance uv run pytest    # 임피던스 Reach 번들로 한 번 더
 ```
 
 검사 대상 Reach 번들은 `bundles/`에서 계약의 `created`가 가장 늦은 것입니다(`RBY1_REACH_BUNDLE`로 지정 가능). 임피던스 모드에서는
 위치 제어기 전용 테스트 7개가 건너뛰어집니다.
 
+쇼 테스트(`tests/test_show_*.py`)는 로봇 없이 루프백(`127.0.0.1`의 빈 포트)에서만 돕니다. `tests/test_show_e2e.py`와
+`tests/test_show_agent.py`는 실제 에이전트 프로세스를 가짜 로봇에 붙여 띄우며 Linux가 필요합니다. `tests/test_show_e2e.py`는
+콘솔과 에이전트 사이에 요청을 붙잡거나 바꾸는 중간 기기도 세워, 늦게 넘겨진 준비, 다른 로봇에 보낸 요청, 바꿔치기한 시계 응답,
+닿지 않는 정지를 확인합니다. `tests/test_show_ui.py`의 페이지 테스트는 Firefox와 geckodriver가 있으면 헤드리스로 돌고, 없으면
+건너뜁니다(snap으로 설치한 Firefox는 `/tmp`를 쓰지 못하므로 임시 프로필을 홈 디렉터리에 만들었다가 지움. 위치는
+`RBY1_WEBDRIVER_TMPDIR`로 바꿈). 그 가운데 음악을 쓰는 테스트는 Firefox가 소리 출력을 시작하지 못하는 PC(GitHub의 CI 러너가
+그랬음)에서도 사유를 적고 건너뜁니다. `RBY1_WEBDRIVER_LOG`에 디렉터리를 주면 브라우저를 띄울 때마다 geckodriver의 로그가 그
+디렉터리에 파일 하나씩 남습니다(브라우저가 응답하지 않게 된 테스트를 볼 때 씀).
+
 GitHub Actions(`.github/workflows/ci.yml`)가 푸시마다 pre-commit 검사와 위 런타임 테스트 두 가지를 Python 3.10과 3.12에서
-실행합니다. Isaac Lab이 필요한 랩 테스트는 거기서 돌지 않으므로 개발 PC에서 실행합니다.
+실행합니다. 쇼 테스트는 Reach 번들을 읽지 않으므로 CI의 임피던스 실행에서는 뺍니다(`--ignore-glob='tests/test_show_*.py'`. 개발 PC에서도
+같은 옵션으로 두 번째 실행을 줄일 수 있음). Isaac Lab이 필요한 랩 테스트는 거기서 돌지 않으므로 개발 PC에서 실행합니다.
 
 ## 미결 사항
 

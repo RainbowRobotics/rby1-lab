@@ -12,6 +12,7 @@ compared as exact option strings (``--max-state-age 0.1``), so no unit or Korean
 
 import ast
 import importlib
+import inspect
 import os
 import re
 from pathlib import Path
@@ -35,6 +36,7 @@ THRESHOLD_ROWS = {
     "max_state_age": "stale_state",
     "max_loop_delay": "loop_delay",
     "max_schedule_slip": "loop_delay",
+    "max_start_delay": "loop_delay",
     "joint_speed_factor": "joint_speed",
     "max_tracking_error": "tracking",
     "min_link_distance": "self_collision",
@@ -50,13 +52,16 @@ SCHEDULE_SLIP_DEFAULT = "max(0.1 s, 2 × `--max-loop-delay`)"
 
 OPTION_SOURCES = (
     DEPLOY_DIR / "run_dance.py",
+    DEPLOY_DIR / "show_agent.py",
+    DEPLOY_DIR / "show_console.py",
     DEPLOY_DIR / "tools" / "check_motion_clearance.py",
     DEPLOY_DIR / "tools" / "analyze_dance_run.py",
     DEPLOY_DIR / "tools" / "make_playback_bundle.py",
     DEPLOY_DIR / "tools" / "fake_rehearsal.py",
     PROJECT_ROOT / "tools" / "dance" / "retarget_dance.py",
 )
-"""Programs whose options the dance section may name (the retargeter for the motion's ``--min-distance``)."""
+"""Programs whose options the dance section may name (the show agent and console for its show subsection, the
+retargeter for the motion's ``--min-distance``)."""
 
 
 @pytest.fixture()
@@ -71,18 +76,18 @@ def runtime(monkeypatch):
 
 
 def section(text: str, heading: str) -> str:
-    """Text from the line that starts with ``heading`` to the next heading of the same or a higher level."""
+    """Text from the line that starts with ``heading`` to the next heading of the same or a higher level. A line of
+    a fenced code block is no heading: a shell comment there starts with ``#`` as well."""
     level = len(heading) - len(heading.lstrip("#"))
     lines = text.splitlines()
     start = next(i for i, line in enumerate(lines) if line.startswith(heading))
-    end = next(
-        (
-            i
-            for i in range(start + 1, len(lines))
-            if lines[i].startswith("#") and len(lines[i]) - len(lines[i].lstrip("#")) <= level
-        ),
-        len(lines),
-    )
+    end, fenced = len(lines), False
+    for i in range(start + 1, len(lines)):
+        if lines[i].lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and lines[i].startswith("#") and len(lines[i]) - len(lines[i].lstrip("#")) <= level:
+            end = i
+            break
     return "\n".join(lines[start:end])
 
 
@@ -182,6 +187,227 @@ def test_dance_record_columns_are_documented(runtime):
     for column in log.columns:
         name = column if column in exact else column[: column.rfind("_") + 1] + "*"
         assert f"`{name}`" in documented, f"steps.csv column {column} is not in the RUNBOOK dance record paragraph"
+
+
+SHOW_HEADING = "### 쇼: 예약 시작과 음악"
+"""The present-state subsection of the pipeline document on the show (agent, console, page)."""
+SMALL_NUMBERS = {1: "하나", 2: "둘", 3: "셋", 4: "넷", 5: "다섯", 6: "여섯", 7: "일곱", 8: "여덟", 9: "아홉"}
+"""Counts as the documents write them in words."""
+
+
+ALIVE_PATH = "/api/alive"
+"""Route of the console that takes the sign of life of the page that controls a show."""
+LIVENESS_THREAD = "show-page-liveness"
+"""Name of the console's thread that looks at the signs of life of the controlling page."""
+
+
+def page_alive_period() -> float:
+    """How often the page gives its sign of life [s], read from its script."""
+    script = (DEPLOY_DIR / "show_ui" / "show.js").read_text(encoding="utf-8")
+    assert f'fetch("{ALIVE_PATH}"' in script and "setInterval(sendAlive, ALIVE_PERIOD_MS)" in script
+    return int(re.search(r"^  const ALIVE_PERIOD_MS = (\d+);$", script, flags=re.MULTILINE).group(1)) / 1000.0
+
+
+def webdriver_log_variable() -> str:
+    """The environment variable of the browser tests' client that names a directory for the driver's log, read
+    from its source: importing the client is not needed for one name."""
+    source = (DEPLOY_DIR / "tests" / "webdriver_client.py").read_text(encoding="utf-8")
+    return re.search(r'^LOG_VARIABLE = "(\w+)"$', source, flags=re.MULTILINE).group(1)
+
+
+def test_pipeline_show_subsection_states_the_times_and_names_of_the_show_code(monkeypatch):
+    """The structure paragraphs of the show are prose; the times and names in them are the code's. The operator's
+    chapter in the RUNBOOK has its own tests (``test_docs_runbook.py``)."""
+    monkeypatch.syspath_prepend(str(DEPLOY_DIR))
+    # show_agent imports run_dance, which sets thread-count variables at import
+    with mock.patch.dict(os.environ):
+        agent = importlib.import_module("show_agent")
+        run_dance = importlib.import_module("run_dance")
+    console = importlib.import_module("show_console")
+    protocol, supervisor, conductor = (
+        importlib.import_module(f"rby1_reach_runtime.{name}")
+        for name in ("show_protocol", "show_supervisor", "show_conductor")
+    )
+    timing = conductor.ConductorTiming()
+    present = PIPELINE.read_text(encoding="utf-8")
+    text = " ".join(section(present, SHOW_HEADING).split())
+    # a stall of the console counts as one step of silence: so many of them, and one more, find a robot that is gone
+    stalls_until_lost = int(timing.robot_silence_limit / timing.silence_step_limit) + 1
+    alive_period = page_alive_period()
+    lifetime = f"{protocol.CHALLENGE_LIFETIME:g} s"
+    # the last request a console signs for one command: after two session requests, the command and two status
+    # questions; it is taken while its challenge lasts and waits for its turn
+    last_signed = 3 * timing.request_timeout + 2 * timing.poll_timeout
+    last_carried_out = last_signed + protocol.CHALLENGE_LIFETIME + supervisor.COMMAND_TIMEOUT
+    assert last_carried_out < supervisor.STOP_COUNT_LIFETIME
+    statements = (
+        # a start command that a stop overtook: what the two sides carry and keep
+        "시작 쪽 명령과 정지는 콘솔의 id와 정지 횟수를 싣는다"
+        "(`show_protocol.StopMark`: 명령은 호출된 때의 수, 정지는 자신을 포함한 수)",
+        f"점검·준비·Arm·GO를 `{supervisor.REFUSED_STOPPED}`로 거부하며",
+        f"콘솔의 수는 적어도 {supervisor.STOP_COUNT_LIFETIME:g} s 동안 기억한다"
+        "(돌고 있는 콘솔이 같은 명령에 같은 수로 다시 서명한 요청이 실행될 수 있는 것은 콘솔이 수를 본 뒤"
+        f" 약 {last_carried_out:g} s까지임)",
+        "(`Supervisor.submit`이 수를 적고 `Supervisor._carry_out`이 거부함)",
+        # a heartbeat vouches for its console no longer than its challenge lasts
+        f"거기 실린 챌린지를 낸 때부터 {lifetime}까지만 콘솔이 있다는 표시로 센다",
+        f"그 뒤 {lifetime} + 침묵 한계(기본 {protocol.LINK_LOSS_TIMEOUT_DEFAULT:g} s) 안에 멈춘다",
+        # a heartbeat refused as stale is still the agent's signed answer, with its status
+        f"오래된 챌린지로 거부된 하트비트의 응답({protocol.StaleChallengeError.status} `{protocol.ERROR_STALE}`)은"
+        " 에이전트의 상태와 새 챌린지를 싣는 서명된 응답이고",
+        # the status question is a signed request of the session: the answer's signature binds its answer
+        f"상태 질문(`GET {protocol.PATH_STATUS}`)도 세션의 서명한 요청이라 그 응답은 이 서명으로 그 질문에 묶인다",
+        # the protocol version
+        f"헤더 `{protocol.HEADER_PROTOCOL}`에 버전(`show_protocol.PROTOCOL_VERSION`,"
+        f" 지금 {protocol.PROTOCOL_VERSION})을 싣는다",
+        f"버전이 자기와 다르면 {protocol.ProtocolVersionError.status} `{protocol.ERROR_PROTOCOL}`로 거부하고",
+        f"카드에 `{protocol.version_mismatch_text('N')}`를 보인다",
+        # the version is signed: a message is checked with the version it states, and none is version 0
+        "버전은 서명하는 글에 들어 있다",
+        "그 메시지가 헤더에 실은 버전을 마지막 줄로 넣고",
+        "헤더가 없거나 값이 버전으로 읽히지 않는 메시지는 버전 0으로 세고 서명도 0으로 확인한다",
+        f"요청이면 에이전트가 따르지 않고 서명 없는 {protocol.BadMacError.status}로 답하며",
+        "시계 응답에 서명한다(로봇 이름, 요청의 무작위 값, 두 시각, 응답이 실은 프로토콜 버전)",
+        "서명이 맞지 않는 응답과 버전이 다른 에이전트의 응답을 버리고",
+        # the console's time limits bound the whole exchange
+        f"(명령 {timing.request_timeout:g} s, 하트비트·상태·시계 교환 {timing.poll_timeout:g} s,"
+        f" 정지 {timing.stop_timeout:g} s)",
+        # the stop
+        f"에이전트가 답한 정지도 {timing.stop_contradiction:g} s 뒤까지 상태가 같은 댄스 프로세스를 보이면 다시 연다",
+        "지켜보는 것은 정지의 응답이 보인 바로 그 댄스 프로세스(pid)뿐이다",
+        f"에이전트의 주 스레드가 {supervisor.STOP_COMMAND_TIMEOUT:g} s 안에 정지를 넘겨받지 못하면",
+        f"(콘솔이 정지 요청 하나를 기다리는 {timing.stop_timeout:g} s의 절반)",
+        # every thread a stop needs exists from the console's start
+        "정지에 쓰는 스레드는 콘솔이 시작할 때 모두 만든다",
+        f"새 연결로 보내는 스레드 {SMALL_NUMBERS[timing.stop_workers]}(`ConductorTiming.stop_workers`:",
+        f"전체 정지는 스레드를 만들지 않고 이 스레드들을 깨울 뿐이며 {timing.stop_wait:g} s 안에 돌아온다",
+        "이 스레드를 하나라도 시작하지 못한 콘솔은 뜨지 않는다",
+        f"{timing.go_timeout:g} s 안에 답이 없는 로봇이 하나라도 있으면 GO 전체가 실패하고 모든 로봇에 정지가 간다",
+        # a robot is lost by its silence, counted in the time the console itself ran
+        f"쇼 도중 {timing.robot_silence_limit:g} s 동안 응답이 없는 로봇은 잃은 것으로 보고",
+        "침묵은 콘솔이 깨어 있던 시간으로 센다(`ShowConductor._count_silence`)",
+        f"규칙을 볼 때마다({timing.tick_period:g} s 간격)",
+        f"흐른 시간을 {timing.silence_step_limit:g} s (`ConductorTiming.silence_step_limit`, 하트비트 주기의 두 배)"
+        "까지만 더한다",
+        f"자꾸 멈추는 콘솔도 {SMALL_NUMBERS[stalls_until_lost]} 번 멈춘 뒤에는 사라진 로봇을 알아챈다",
+        # the pace of a stop, and the commands that were called before one
+        f"새 정지의 첫 시도는 곧바로 나가고 그 뒤로는 {timing.stop_period:g} s마다 하나다",
+        "전체 정지를 다시 눌러도 시도를 따로 시작하지 않는다",
+        f"가장 오래된 것이 시한 {timing.stop_timeout:g} s를 넘겼을 때만 나온다",
+        "점검, 준비, Arm, GO는 호출된 때의 정지 횟수를 기억하고",
+        "(`... a stop arrived; the Prepare was not sent.`)",
+        "시작 취소와 Arm 해제는 정지 뒤에도 보낸다",
+        # the controlling page gives signs of life
+        f"{alive_period:g} s마다 `POST {ALIVE_PATH}`를 보내고",
+        f"(`{LIVENESS_THREAD}`,",
+        f"{console.PAGE_CHECK_PERIOD:g} s마다 그 침묵을 본다",
+        f"표시가 {console.PAGE_SILENCE_LIMIT:g} s(`show_console.PAGE_SILENCE_LIMIT`) 넘게 없으면 스트림이 닫힌 때와"
+        " 같은 코드 경로로 자리를 비운다",
+        f"(한 번 볼 때 {console.PAGE_LONGEST_STEP:g} s까지)",
+        "보기만 하는 페이지는 표시를 보내지 않는다",
+        # the page words the console's sentences it knows by their shape
+        "(`its stop is open again`)",
+        "(`HTTP status N, not signed by the agent`)",
+        # the reload of the controlling page
+        "(`sessionStorage`)",
+        f"그 페이지를 이었다고 알린 페이지가 붙은 지 {console.RELOAD_WINDOW:g} s 안이면 자리를 넘긴다",
+        # the agent holds its dance options to the runtime's own check
+        "함수 `dance_options(args)`로 옮겼다",
+        "(`DanceSession.check_options`, `run_dance.py`가 연결 전에 하는 검사)",
+        "댄스 옵션의 규칙은 런타임의 그 검사 한 곳에만 있다",
+        # the page
+        "페이지는 콘솔의 첫 상태를 받은 때 자기 id를 그 값에 적는다",
+        "Firefox에는 출력 타임스탬프와 출력 지연을 묻지 않는다",
+    )
+    for statement in statements:
+        assert statement in text, f"the show subsection must say: {statement}"
+    # the names the stop-mark statements write are the code's
+    assert hasattr(protocol, "StopMark")
+    assert callable(supervisor.Supervisor.submit) and callable(supervisor.Supervisor._carry_out)
+    assert timing.stop_timeout == 2 * supervisor.STOP_COMMAND_TIMEOUT
+    assert timing.silence_step_limit == 2 * protocol.HEARTBEAT_PERIOD < timing.robot_silence_limit
+    assert not hasattr(timing, "sleep_limit"), "the pause rule the silence count replaced is back"
+    # the page's signs of life: the route, the thread that looks at them, and a limit several signs long
+    console_source = (DEPLOY_DIR / "show_console.py").read_text(encoding="utf-8")
+    assert f'route("POST", "{ALIVE_PATH}", self._alive)' in console_source
+    assert f'name="{LIVENESS_THREAD}"' in console_source
+    assert 3 * alive_period < console.PAGE_SILENCE_LIMIT and console.PAGE_LONGEST_STEP == 2 * console.PAGE_CHECK_PERIOD
+    # the version a message states is the last line of what its MAC signs, in all three signed texts
+    for signed in (protocol.canonical_string, protocol.answer_mac, protocol.time_mac):
+        assert list(inspect.signature(signed).parameters)[-1] == "version", f"{signed.__name__} signs the version"
+    assert callable(run_dance.dance_options) and callable(agent.check_dance_options)
+    # the mismatch text is the console's, with the agent's version in the place of N
+    assert protocol.version_mismatch_text(0).startswith("agent speaks protocol 0, this console ")
+    # the agent keeps no copy of a rule on dance options: the runtime's check holds them
+    agent_check = inspect.getsource(agent.check_dance_options)
+    runtime_check = inspect.getsource(run_dance.DanceSession.check_options)
+    assert "state_rate=args.state_rate" in agent_check and "must be" not in agent_check
+    for option in ("--posture-duration", "--stage-half-size", "--lead-time", "--state-rate"):
+        assert f"{option} must be" in runtime_check, f"the runtime's check holds the rule on {option}"
+    # the known issues and owner decisions that name code
+    rest = " ".join(present.split())
+    settings = (DEPLOY_DIR / "pyproject.toml").read_text(encoding="utf-8")
+    stated = set(re.findall(r"`faulthandler_timeout = (\d+)`", rest))
+    assert len(stated) == 1 and f"\nfaulthandler_timeout = {stated.pop()}\n" in settings, (
+        "the time limit of a hung test"
+    )
+    assert f"에이전트가 답했는데 {timing.stop_contradiction:g} s 뒤에도 댄스 프로세스가 보임" in rest
+    assert f"콘솔이 {1000 * timing.tick_period:g} ms마다 규칙을 보므로" in rest
+    # the two texts of a robot's row that an operator must tell apart, as the console writes them
+    for card, constant in (
+        ("its stop is open again: ", conductor.STOP_OPEN_AGAIN),
+        ("its stop is not confirmed: ", conductor.STOP_NOT_CONFIRMED),
+    ):
+        assert constant.startswith(card) and f"(`{card}...`" in rest, f"the card text: {card}"
+    for line, source in (
+        ("THE STOP IS OPEN AGAIN", Path(conductor.__file__).read_text(encoding="utf-8")),
+        ("NO ANSWER TO THE STOP FROM", console_source),
+    ):
+        assert line in source and f"`{line}" in rest, f"the log line: {line}"
+    # the line a console prints when it ends, and when: interrupted, not after a quit
+    assert "콘솔이 끝날 때의 문구 `NO ANSWER TO THE STOP FROM <로봇>`은 답이 없었다는 뜻이고" in rest
+    assert "    except KeyboardInterrupt:\n        _stop_and_report(conductor)\n" in inspect.getsource(console.main)
+    assert "_stop_and_report" not in inspect.getsource(console.run_text_console)
+    assert "`NO ANSWER TO THE STOP FROM <로봇>`을 출력하는 것은 Ctrl-C나 종료 신호로 끝낼 때뿐이다" in rest
+    assert callable(protocol.RequestVerifier.verify) and "`RequestVerifier.verify`" in rest
+    assert conductor.unsigned_refusal_text(409).startswith("HTTP status 409, not signed by the agent")
+    assert "`HTTP status N, not signed by the agent (...)`" in rest
+    # what stays open of this subsection's rules is listed under its number
+    for open_item in (
+        "34. 페이지가 살아 있다는 표시에 남은 것.",
+        "응답을 잃은 명령은 실행되지 않은 명령이 아니다",
+        "(g) 정지 전에 누른 명령에 남은 틈:",
+        f"에이전트는 그 명령을 `{supervisor.REFUSED_STOPPED}`로 거부하고",
+        f"에이전트가 기억하는 정지 횟수는 메모리에만 있다(콘솔이 {supervisor.MAX_STOP_CONSOLES}개를 넘으면",
+        f"정지한 지 {supervisor.STOP_COUNT_LIFETIME:g} s가 지난 콘솔부터 잊음",
+        # a restarted agent knows no session: the verifier asks for the session before it looks at the challenge
+        f"늦은 명령을 `{protocol.ERROR_UNKNOWN_SESSION}`으로 거부하고",
+        f"또 세션·정지 요청이 {protocol.MAX_NONCES}개 더 쌓인 뒤에는",
+        f"가려진 탭의 타이머를 {console.PAGE_SILENCE_LIMIT:g} s 넘게 늦추는 브라우저에서는",
+    ):
+        assert open_item in rest, f"the known issues must state: {open_item}"
+    assert f"`{webdriver_log_variable()}`" in rest, "the variable that makes the test browser keep its driver's log"
+    # what the earlier reviews closed is not listed as open any more, and what was taken out is named as gone only
+    gone = (
+        "하트비트에는 챌린지가 없어서",
+        "에이전트의 응답은 서명하지 않는다",
+        "프로토콜에 버전 필드가 없으므로",
+        "에이전트만의 규칙은 둘이다",
+        "원인은 찾지 못했다",
+        "X-Show-Status-Mac",
+        "status?n=",
+        # the version is signed, a page that stands still is noticed, and the pause rule is the silence count
+        "헤더는 서명하는 글에 들어 있지 않다",
+        "버전 헤더는 서명하지 않는다",
+        "멈춘 페이지도 콘솔은 알아채지 못한다",
+        "sleep_limit",
+        "까닭은 가려내지 않았다",
+    )
+    for closed in gone:
+        assert closed not in rest, f"the pipeline document still states what is gone: {closed}"
+    assert "THE STOP DID NOT REACH" not in console_source and "NO THREAD COULD BE STARTED" not in rest
+    for name in ("HEADER_STATUS_MAC", "QUERY_STATUS_NONCE"):
+        assert not hasattr(protocol, name), f"show_protocol.{name} is back: the documents say it was taken out"
 
 
 def test_dance_outcomes_are_documented():

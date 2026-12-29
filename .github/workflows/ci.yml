@@ -70,7 +70,8 @@ jobs:
       - run: uv sync --locked
       - name: Position-control Reach bundle and dance
         run: uv run pytest
+      # The show tests do not read the Reach bundle: the run above covers them.
       - name: Impedance Reach bundle
         env:
           RBY1_REACH_BUNDLE_MODE: impedance
-        run: uv run pytest
+        run: uv run pytest --ignore-glob='tests/test_show_*.py'

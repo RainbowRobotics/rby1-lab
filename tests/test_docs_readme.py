@@ -25,6 +25,23 @@ README = PROJECT_ROOT / "README.md"
 TASK_TABLE_HEADER = "| 태스크 ID | 내용 |"
 TASK_PREFIX = "Rby1Lab-"
 
+CI_WORKFLOW = PROJECT_ROOT / ".github" / "workflows" / "ci.yml"
+DEPLOY_TESTS = PROJECT_ROOT / "deploy" / "tests"
+SHOW_TESTS = "test_show_*.py"
+"""The show tests of the runtime suite (``deploy/tests``)."""
+BUNDLE_MODE_VARIABLE = "RBY1_REACH_BUNDLE_MODE"
+BUNDLE_MODE_FIXTURES = (
+    "bundle_dir",
+    "contract",
+    "trace",
+    "workspace",
+    "policy",
+    "dynamics",
+    "kinematics",
+    "position_bundle",
+)
+"""Fixtures of ``deploy/tests/conftest.py`` that read the Reach bundle, which is what the bundle mode chooses."""
+
 LINKED_DOCUMENTS = (
     README,
     PROJECT_ROOT / "docs" / "mdp.md",
@@ -161,3 +178,26 @@ def test_heading_anchors_follow_github():
         "joint-velocity-1",
         "링크-제목",
     }
+
+
+def test_ci_runs_the_show_tests_once_for_each_python():
+    """The second run of the runtime suite differs from the first by the Reach bundle alone, which no show test
+    reads: repeating them there doubles the job's time for nothing, so that step leaves them out."""
+    steps = re.split(r"^      - ", CI_WORKFLOW.read_text(encoding="utf-8"), flags=re.MULTILINE)
+    runs = [step for step in steps if re.search(r"^\s+run: uv run pytest\b", step, flags=re.MULTILINE)]
+    assert len(runs) == 2, "the runtime job runs the suite once for each Reach bundle mode"
+    first, second = (re.search(r"run: (uv run pytest.*)$", step, flags=re.MULTILINE).group(1) for step in runs)
+    assert BUNDLE_MODE_VARIABLE not in runs[0] and first == "uv run pytest", "the first run is the whole suite"
+    assert f"{BUNDLE_MODE_VARIABLE}: impedance" in runs[1]
+    assert second == f"uv run pytest --ignore-glob='tests/{SHOW_TESTS}'"
+    # what makes that right: no show test depends on the bundle mode
+    show_tests = sorted(DEPLOY_TESTS.glob(SHOW_TESTS))
+    assert len(show_tests) >= 11
+    for path in show_tests:
+        source = path.read_text(encoding="utf-8")
+        assert BUNDLE_MODE_VARIABLE not in source, f"{path.name} reads the bundle mode"
+        arguments = set(re.findall(r"^def test_\w+\(([^)]*)\)", source, flags=re.MULTILINE))
+        used = {name.strip().split(":")[0] for text in arguments for name in text.split(",")}
+        assert used.isdisjoint(BUNDLE_MODE_FIXTURES), f"{path.name} uses a fixture of the Reach bundle"
+    readme = README.read_text(encoding="utf-8")
+    assert f"`--ignore-glob='tests/{SHOW_TESTS}'`" in readme, "the README says what the CI's second run leaves out"

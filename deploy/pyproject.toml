@@ -33,3 +33,6 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra"
+# A test that hangs prints the stack of every thread after this many seconds, so a CI log that ends in a
+# timeout names the place. It fails no test: the longest test here takes a small fraction of it.
+faulthandler_timeout = 300
