@@ -1,0 +1,183 @@
+<!doctype html>
+<!--
+  Copyright (c) 2026, kemjensak.
+  All rights reserved.
+
+  SPDX-License-Identifier: BSD-3-Clause
+-->
+<!--
+  The page of a dance show (served by show_console.py on 127.0.0.1 only): top to bottom the checklist of a show
+  that becomes its control panel. Everything shown comes from the console's event stream; show.js adds the music.
+  The texts here are the English ones; show.js replaces them by the chosen language (data-i18n keys).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RB-Y1 dance show</title>
+<link rel="stylesheet" href="show.css">
+</head>
+<body data-show-state="">
+
+<header class="top">
+  <div class="top-title">
+    <h1 id="show-name">RB-Y1 dance show</h1>
+    <p class="top-line">
+      <span id="connection" class="chip chip-bad" role="status" data-i18n="connection.connecting">connecting ...</span>
+      <span id="page-role" class="chip" hidden></span>
+      <span id="console-clock" class="quiet"></span>
+    </p>
+  </div>
+  <div class="top-stop">
+    <button id="stop-all" type="button" class="stop" aria-describedby="stop-note">
+      <span class="stop-sign" aria-hidden="true"></span>
+      <span class="stop-label" data-i18n="stop.button">STOP ALL</span>
+      <span class="stop-keys" data-i18n="stop.keys">Space or Esc</span>
+    </button>
+    <p id="stop-note" class="stop-note" data-i18n="stop.note">This web STOP is not an emergency stop: it needs this
+      PC, the network and the robot's user PC. Keep the robot's emergency stop in your hand.</p>
+  </div>
+  <div class="top-tools" role="group" aria-label="Language">
+    <button type="button" class="language" data-language="ko" lang="ko" aria-pressed="false">한국어</button>
+    <button type="button" class="language" data-language="en" lang="en" aria-pressed="true">English</button>
+  </div>
+  <p id="stream-lost" class="stream-lost" role="alert" hidden></p>
+</header>
+
+<div id="stop-result" class="stop-result" role="alert" hidden></div>
+<p id="announcer" class="visually-hidden" aria-live="polite"></p>
+
+<main>
+  <section id="fatal" class="fatal" role="alert" hidden></section>
+  <section id="banners" class="banners" aria-live="polite"></section>
+
+  <section id="audio-step" class="step" aria-labelledby="audio-title" data-audio="none" data-music="idle" hidden>
+    <h2 id="audio-title"><span class="step-number" aria-hidden="true">1</span>
+      <span data-i18n="audio.title">Music</span></h2>
+    <div class="audio-row">
+      <div class="audio-main">
+        <p id="audio-file" class="strong"></p>
+        <p id="audio-status" role="status"></p>
+        <p id="audio-numbers" class="quiet"></p>
+        <p id="audio-note" class="note" hidden></p>
+        <p id="audio-warning" class="warning" role="alert" hidden></p>
+      </div>
+      <div class="audio-buttons">
+        <button id="audio-enable" type="button" class="action" data-i18n="audio.enable">Enable audio</button>
+        <button id="music-stop" type="button" class="plain" data-i18n="audio.stop_music" hidden>Stop the music</button>
+      </div>
+    </div>
+
+    <details id="venue" class="venue" open>
+      <summary><span data-i18n="venue.title">Sound delay of this venue</span>
+        <span id="venue-status" class="venue-status" role="status"></span></summary>
+      <div class="venue-inputs">
+        <label><span data-i18n="venue.trim">Output trim [ms]</span>
+          <input id="venue-trim" type="number" inputmode="decimal" step="1" min="-1000" max="1000" value="0"></label>
+        <span class="nudges" role="group" aria-label="Output trim steps">
+          <button type="button" class="plain nudge" data-nudge="-10">−10</button>
+          <button type="button" class="plain nudge" data-nudge="-1">−1</button>
+          <button type="button" class="plain nudge" data-nudge="1">+1</button>
+          <button type="button" class="plain nudge" data-nudge="10">+10</button>
+        </span>
+        <label><span data-i18n="venue.bias">Late bias [ms]</span>
+          <input id="venue-bias" type="number" inputmode="decimal" step="1" min="-1000" max="1000" value="0"></label>
+        <label class="venue-device"><span data-i18n="venue.device">Sound device (note)</span>
+          <input id="venue-device" type="text" maxlength="120" autocomplete="off"></label>
+      </div>
+      <p class="quiet" data-i18n="venue.help">Output trim: how long the sound takes from this PC to the ear (sound
+        card, cable or radio, amplifier, air). The music is sent that much earlier. Late bias: how much later than
+        the motion the music may be heard; it applies to the show only, not to the calibration click.</p>
+      <div class="venue-buttons">
+        <button id="calibration-toggle" type="button" class="action" data-i18n="calibration.start">Start the
+          click</button>
+        <button id="venue-save-calibrated" type="button" class="action" data-i18n="venue.save_calibrated">Save as
+          calibrated</button>
+        <button id="venue-save" type="button" class="plain" data-i18n="venue.save">Save as typed</button>
+        <button id="venue-revert" type="button" class="plain" data-i18n="venue.revert" hidden>Take the stored values
+          back</button>
+      </div>
+      <p id="venue-message" class="message" role="alert" hidden></p>
+      <div id="calibration" class="calibration" hidden>
+        <div id="flash" class="flash" aria-hidden="true"><span data-i18n="calibration.flash">FLASH</span></div>
+        <p data-i18n="calibration.help">A click sounds every second and this field flashes at the instant the
+          click is meant to be heard. Listen where the audience stands and change the output trim until click and
+          flash come together; then save as calibrated. The click is sent earlier by the output trim alone: the
+          late bias is not in it and applies to the show only. The flash itself is late by the screen's own delay
+          (one to three frames).</p>
+        <p id="calibration-status" class="quiet" role="status"></p>
+      </div>
+    </details>
+  </section>
+
+  <section id="robots-step" class="step" aria-labelledby="robots-title">
+    <h2 id="robots-title"><span class="step-number" aria-hidden="true">2</span>
+      <span data-i18n="robots.title">Robots</span></h2>
+    <div id="robots" class="robots"></div>
+  </section>
+
+  <section id="show-step" class="step" aria-labelledby="show-title">
+    <h2 id="show-title"><span class="step-number" aria-hidden="true">3</span>
+      <span data-i18n="show.title">Show</span></h2>
+    <div class="show-row">
+      <div class="show-state">
+        <p><span class="quiet" data-i18n="show.state">State</span>
+          <strong id="show-state" class="state-name"></strong></p>
+        <p id="show-hint" role="status"></p>
+        <ul id="show-problems" class="problems"></ul>
+        <p id="show-problems-more" class="more-below" data-i18n="show.problems.more" hidden>▼ more below: scroll
+          this list</p>
+      </div>
+      <div class="show-buttons">
+        <button id="arm" type="button" class="hold hold-arm" disabled>
+          <span class="hold-label" data-i18n="show.arm">ARM</span>
+          <span class="hold-hint" data-i18n="hold.hint">press and hold 1 s</span>
+        </button>
+        <button id="disarm" type="button" class="plain" data-i18n="show.disarm" disabled>Disarm</button>
+        <button id="go" type="button" class="hold hold-go" disabled>
+          <span class="hold-label" data-i18n="show.go">GO</span>
+          <span class="hold-hint" data-i18n="hold.hint">press and hold 1 s</span>
+        </button>
+      </div>
+      <div class="show-clock">
+        <p id="clock" class="clock" role="timer" aria-live="off">T−--.-</p>
+        <p id="clock-note" class="quiet"></p>
+      </div>
+    </div>
+    <p id="show-message" class="message" role="alert" hidden></p>
+    <p id="last-stop" class="last-stop" hidden></p>
+  </section>
+
+  <section id="result-step" class="step" aria-labelledby="result-title" hidden>
+    <h2 id="result-title"><span class="step-number" aria-hidden="true">4</span>
+      <span data-i18n="result.title">Last show</span></h2>
+    <p id="result-outcome" class="strong"></p>
+    <div class="table-wrap">
+      <table id="sync-table">
+        <thead>
+          <tr>
+            <th scope="col" data-i18n="result.robot">Robot</th>
+            <th scope="col" data-i18n="result.outcome">Outcome</th>
+            <th scope="col" data-i18n="result.step0">Start delay (step 0)</th>
+            <th scope="col" data-i18n="result.first_command">First command sent (after the start time)</th>
+            <th scope="col" data-i18n="result.slip">Largest schedule slip</th>
+            <th scope="col" data-i18n="result.drift">Clock drift</th>
+            <th scope="col" data-i18n="result.displacement">End displacement</th>
+          </tr>
+        </thead>
+        <tbody id="sync-rows"></tbody>
+      </table>
+    </div>
+    <p id="result-audio"></p>
+    <p id="result-log" class="quiet"></p>
+  </section>
+
+  <details id="log-step" class="step">
+    <summary data-i18n="log.title">Console log</summary>
+    <ol id="log" class="log"></ol>
+  </details>
+</main>
+
+<script src="show.js"></script>
+</body>
+</html>

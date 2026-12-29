@@ -1,0 +1,953 @@
+/*
+ * Copyright (c) 2026, kemjensak.
+ * All rights reserved.
+ *
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+/*
+ * Look of the show page. Made for a 13-inch laptop next to a stage: large controls that a finger hits, the STOP
+ * always on screen, and no state that is told by colour alone (every colour comes with a word or a sign).
+ */
+
+:root {
+  color-scheme: light dark;
+  --page: #f3f4f6;
+  --panel: #ffffff;
+  --text: #14171c;
+  --quiet: #55606e;
+  --line: #c9ced6;
+  --good: #0b6b3a;
+  --good-back: #dff3e6;
+  --warn: #8a4b00;
+  --warn-back: #fff0cf;
+  --bad: #a30f1f;
+  --bad-back: #fde3e5;
+  --action: #1f4fa3;
+  --stop: #c4111f;
+  --stop-dark: #8e0a15;
+  --go: #0b6b3a;
+  --fill: rgba(255, 255, 255, 0.45);
+  --hold-time: 1s;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #101317;
+    --panel: #1a1f26;
+    --text: #eef1f5;
+    --quiet: #a3adba;
+    --line: #3a4350;
+    --good: #6fdc9c;
+    --good-back: #123222;
+    --warn: #ffc65c;
+    --warn-back: #3a2c0c;
+    --bad: #ff8d97;
+    --bad-back: #45161b;
+    --action: #3f73d1;
+    --go: #17834a;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* The STOP bar and the show's controls lie over the page: what is scrolled into view, by the Tab key too, must
+   come to rest between them. show.js keeps the two heights up to date. */
+html {
+  font-size: 16px;
+  scroll-padding: calc(var(--top-height, 6rem) + 0.5rem) 0 calc(var(--bottom-height, 10rem) + 0.5rem);
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  line-height: 1.4;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd {
+  margin: 0;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.quiet {
+  color: var(--quiet);
+  font-size: 0.875rem;
+}
+
+.strong {
+  font-weight: 600;
+}
+
+.good {
+  color: var(--good);
+  font-weight: 600;
+}
+
+.warning {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------------ header with the STOP */
+
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 0.75rem 1rem;
+  align-items: center;
+  padding: 0.5rem 1rem;
+  background: var(--panel);
+  border-bottom: 2px solid var(--line);
+}
+
+.top h1 {
+  font-size: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.top-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem 0.5rem;
+  align-items: center;
+  margin-top: 0.25rem;
+}
+
+.top-stop {
+  display: grid;
+  grid-template-columns: auto minmax(12rem, 22rem);
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.stop {
+  display: grid;
+  grid-template-columns: auto auto;
+  grid-template-areas: "sign label" "sign keys";
+  column-gap: 0.75rem;
+  align-items: center;
+  min-width: 15rem;
+  min-height: 4.5rem;
+  padding: 0.5rem 1.5rem;
+  border: 3px solid var(--stop-dark);
+  border-radius: 0.75rem;
+  background: var(--stop);
+  color: #ffffff;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.stop:hover,
+.stop:active {
+  background: var(--stop-dark);
+}
+
+.stop-sign {
+  grid-area: sign;
+  width: 1.75rem;
+  height: 1.75rem;
+  background: #ffffff;
+  border-radius: 0.2rem;
+}
+
+.stop-label {
+  grid-area: label;
+  font-size: 1.75rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-align: left;
+}
+
+.stop-keys {
+  grid-area: keys;
+  font-size: 0.875rem;
+  text-align: left;
+}
+
+.stop-note {
+  font-size: 0.8125rem;
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.top-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.language {
+  min-height: 2rem;
+  padding: 0.125rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.375rem;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.language[aria-pressed="true"] {
+  border: 2px solid var(--action);
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+/* The console is not heard: said across the whole width of the bar that never scrolls away, under the STOP,
+   which keeps its place and its look. */
+.stream-lost {
+  grid-column: 1 / -1;
+  padding: 0.375rem 0.75rem;
+  border: 3px solid var(--bad);
+  border-radius: 0.375rem;
+  background: var(--bad);
+  color: var(--panel);
+  font-size: 1.0625rem;
+  font-weight: 700;
+}
+
+.stream-lost::before {
+  content: "✗ ";
+}
+
+.stop-result {
+  position: sticky;
+  top: var(--top-height, 5.75rem);
+  z-index: 9;
+  margin: 0;
+  padding: 0.5rem 1rem;
+  background: var(--good-back);
+  border-bottom: 2px solid var(--good);
+  font-weight: 600;
+}
+
+.stop-result-bad {
+  background: var(--bad-back);
+  border-bottom-color: var(--bad);
+  color: var(--bad);
+  font-size: 1.125rem;
+}
+
+.stop-result p {
+  display: inline;
+  margin-right: 1rem;
+}
+
+.stop-result button {
+  min-height: 2.25rem;
+}
+
+/* ------------------------------------------------------------------ chips, banners, messages */
+
+.chip {
+  display: inline-block;
+  padding: 0.0625rem 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.chip-good {
+  border-color: var(--good);
+  background: var(--good-back);
+  color: var(--good);
+}
+
+.chip-good::before {
+  content: "● ";
+}
+
+.chip-bad {
+  border-color: var(--bad);
+  background: var(--bad-back);
+  color: var(--bad);
+}
+
+.chip-bad::before {
+  content: "✗ ";
+}
+
+.chip-warn {
+  border-color: var(--warn);
+  background: var(--warn-back);
+  color: var(--warn);
+}
+
+main {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 100rem;
+  margin: 0 auto;
+  padding: 0.75rem 1rem 3rem;
+}
+
+.fatal {
+  padding: 1rem;
+  border: 3px solid var(--bad);
+  border-radius: 0.5rem;
+  background: var(--bad-back);
+  color: var(--bad);
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+.banners {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.banner {
+  padding: 0.375rem 0.75rem;
+  border-left: 0.375rem solid var(--warn);
+  background: var(--warn-back);
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.banner::before {
+  content: "⚠ ";
+}
+
+/* A robot may not have stopped: not a hint among hints. */
+.banner-alarm {
+  border-left-color: var(--bad);
+  background: var(--bad);
+  color: var(--panel);
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+.banner-alarm::before {
+  content: "✗ ";
+}
+
+.note {
+  color: var(--warn);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.note::before {
+  content: "⚠ ";
+}
+
+.message {
+  margin-top: 0.375rem;
+  padding: 0.375rem 0.625rem;
+  border-left: 0.375rem solid var(--bad);
+  background: var(--bad-back);
+  color: var(--bad);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.message-good {
+  border-left-color: var(--good);
+  background: var(--good-back);
+  color: var(--good);
+}
+
+.problems {
+  padding: 0;
+  list-style: none;
+  color: var(--bad);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* A problem that decides whether a robot can be stopped at all. */
+.problems .loud {
+  margin: 0.125rem 0;
+  padding: 0.25rem 0.5rem;
+  border-left: 0.375rem solid var(--bad);
+  background: var(--bad-back);
+  font-size: 1.0625rem;
+  font-weight: 700;
+}
+
+/* Korean breaks between words, not inside them; a word longer than the line still breaks. */
+:lang(ko) .problems,
+:lang(ko) .banner,
+:lang(ko) .message,
+:lang(ko) .stream-lost {
+  word-break: keep-all;
+}
+
+/* ------------------------------------------------------------------ steps */
+
+.step {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--panel);
+}
+
+.step h2 {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.5rem;
+  font-size: 1.125rem;
+}
+
+.step-number {
+  display: inline-grid;
+  place-items: center;
+  width: 1.625rem;
+  height: 1.625rem;
+  border-radius: 50%;
+  background: var(--text);
+  color: var(--panel);
+  font-size: 0.9375rem;
+}
+
+button.action,
+button.plain {
+  min-height: 2.75rem;
+  padding: 0.375rem 1rem;
+  border-radius: 0.5rem;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+button.action {
+  border: 2px solid var(--action);
+  background: var(--action);
+  color: #ffffff;
+}
+
+button.plain {
+  border: 2px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+}
+
+/* A button that cannot be used now is paler and has a dashed edge: the edge says it without the colour. The
+   fill stays inside the edge, or a filled button would hide the gaps of its own dashes. */
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+  border-style: dashed;
+  background-clip: padding-box;
+}
+
+button:focus-visible,
+input:focus-visible,
+summary:focus-visible {
+  outline: 3px solid var(--action);
+  outline-offset: 2px;
+}
+
+/* A button that must be held: the fill runs from left to right while it is held, and the action comes when it
+   is full. */
+.hold {
+  position: relative;
+  display: inline-grid;
+  justify-items: center;
+  min-width: 11rem;
+  min-height: 3.75rem;
+  padding: 0.375rem 1.25rem;
+  overflow: hidden;
+  border: 3px solid var(--action);
+  border-radius: 0.625rem;
+  background: var(--action);
+  color: #ffffff;
+  font: inherit;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.hold > * {
+  position: relative;
+  pointer-events: none;
+}
+
+.hold::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  background: var(--fill);
+}
+
+.hold.holding::before {
+  width: 100%;
+  transition: width var(--hold-time) linear;
+}
+
+.hold-label {
+  font-size: 1.375rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.hold-hint {
+  font-size: 0.8125rem;
+}
+
+.hold-go {
+  border-color: var(--go);
+  background: var(--go);
+}
+
+/* ------------------------------------------------------------------ music */
+
+.audio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.audio-main {
+  flex: 1 1 24rem;
+  min-width: 0;
+}
+
+.audio-buttons {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.venue {
+  margin-top: 0.75rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--line);
+}
+
+.venue-status {
+  margin-left: 0.75rem;
+  font-weight: 400;
+}
+
+.venue-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: flex-end;
+  margin: 0.375rem 0;
+}
+
+.venue-inputs label {
+  display: grid;
+  gap: 0.125rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.venue-inputs input {
+  min-height: 2.75rem;
+  width: 8rem;
+  padding: 0.25rem 0.5rem;
+  border: 2px solid var(--line);
+  border-radius: 0.375rem;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 1.125rem;
+}
+
+.venue-inputs .venue-device input {
+  width: 16rem;
+}
+
+.nudges {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.nudge {
+  min-width: 3.25rem;
+}
+
+.venue-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.calibration {
+  display: grid;
+  grid-template-columns: 12rem minmax(0, 1fr);
+  gap: 0.375rem 1rem;
+  margin-top: 0.625rem;
+}
+
+.flash {
+  grid-row: span 2;
+  display: grid;
+  place-items: center;
+  min-height: 7rem;
+  border: 3px solid var(--text);
+  border-radius: 0.5rem;
+  background: #000000;
+  color: #000000;
+  font-size: 1.5rem;
+  font-weight: 800;
+}
+
+.flash-on {
+  background: #ffffff;
+}
+
+/* ------------------------------------------------------------------ robots */
+
+.robots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  gap: 0.75rem;
+}
+
+.robot {
+  display: grid;
+  gap: 0.375rem;
+  align-content: start;
+  padding: 0.625rem 0.75rem;
+  border: 2px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+.robot[data-ready="true"] {
+  border-color: var(--good);
+}
+
+/* The stop of this robot is not confirmed: the card says so before anything else, in the alarm's colours. */
+.robot[data-stop="pending"],
+.robot[data-stop="unconfirmed"] {
+  border-color: var(--bad);
+  border-width: 4px;
+}
+
+.robot-stop {
+  padding: 0.375rem 0.625rem;
+  background: var(--bad);
+  color: var(--panel);
+  font-size: 1.0625rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.robot-stop::before {
+  content: "✗ ";
+}
+
+.robot[data-stop="pending"] .robot-stop {
+  background: var(--warn-back);
+  color: var(--warn);
+}
+
+.robot[data-stop="pending"] .robot-stop::before {
+  content: "⚠ ";
+}
+
+/* Without the console everything a card or the show's panel says is old. They turn grey, and every state gets a
+   question mark, so that the colour is not the only sign; the words "last known" are written by show.js. The
+   panel's children are dimmed, not the panel: it lies over the page and must stay opaque. */
+body[data-connected="false"] .robot,
+body[data-connected="false"] #show-step > * {
+  opacity: 0.55;
+  filter: grayscale(1);
+}
+
+body[data-connected="false"] .robot-state::before,
+body[data-connected="false"] .state-name::before {
+  content: "? ";
+}
+
+.robot-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.625rem;
+  align-items: baseline;
+}
+
+.robot-name {
+  font-size: 1.25rem;
+}
+
+.robot-state {
+  margin-left: auto;
+  font-size: 1rem;
+}
+
+.state-READY,
+.state-ARMED,
+.state-COUNTDOWN,
+.state-DANCING {
+  border-color: var(--good);
+  background: var(--good-back);
+  color: var(--good);
+}
+
+.state-OFFLINE {
+  border-color: var(--bad);
+  background: var(--bad-back);
+  color: var(--bad);
+}
+
+.state-PREPARING,
+.state-CHECKING {
+  border-color: var(--warn);
+  background: var(--warn-back);
+  color: var(--warn);
+}
+
+.question {
+  padding: 0.25rem 0.5rem;
+  border-left: 0.375rem solid var(--action);
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
+.facts {
+  display: grid;
+  gap: 0.125rem;
+  font-size: 0.875rem;
+}
+
+.fact {
+  display: grid;
+  grid-template-columns: 6.5rem minmax(0, 1fr);
+  gap: 0.5rem;
+}
+
+.fact dt {
+  color: var(--quiet);
+}
+
+.fact dd {
+  overflow-wrap: anywhere;
+}
+
+.fact .line {
+  display: block;
+}
+
+.ticks {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.tick {
+  display: flex;
+  gap: 0.625rem;
+  align-items: center;
+  min-height: 2.5rem;
+  padding: 0.125rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.375rem;
+  cursor: pointer;
+}
+
+.tick input {
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+.tick-off {
+  border-style: dashed;
+  color: var(--quiet);
+  cursor: not-allowed;
+}
+
+.robot-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: stretch;
+}
+
+.robot-buttons .hold {
+  flex: 1 1 10rem;
+  min-height: 3.25rem;
+}
+
+/* ------------------------------------------------------------------ show */
+
+/* The controls of the show stay at the lower edge while the checklist above them is scrolled, as the STOP stays at
+   the upper edge. */
+#show-step {
+  position: sticky;
+  bottom: 0;
+  z-index: 8;
+  border-width: 2px;
+  box-shadow: 0 -0.25rem 0.75rem rgba(0, 0, 0, 0.2);
+}
+
+/* Room for three lines of two rows each: a line that wraps must not lose its end below the edge. */
+#show-problems {
+  max-height: 9rem;
+  overflow-y: auto;
+}
+
+.more-below {
+  margin: 0;
+  padding: 0.125rem 0.5rem;
+  background: var(--bad);
+  color: var(--panel);
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.show-row {
+  display: grid;
+  grid-template-columns: minmax(18rem, 1fr) auto auto;
+  gap: 0.75rem 1.5rem;
+  align-items: center;
+}
+
+.state-name {
+  display: inline-block;
+  margin-left: 0.5rem;
+  padding: 0 0.625rem;
+  border: 2px solid var(--line);
+  border-radius: 0.375rem;
+  font-size: 1.5rem;
+  letter-spacing: 0.04em;
+}
+
+.show-READY,
+.show-ARMED,
+.show-COUNTDOWN,
+.show-RUNNING {
+  border-color: var(--good);
+  color: var(--good);
+}
+
+.show-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+  align-items: center;
+}
+
+.show-clock {
+  min-width: 13rem;
+  text-align: right;
+}
+
+.clock {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 3rem;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A clock that stands since the console was last heard: struck through, with the word in the line under it. */
+.clock[data-stale="true"] {
+  text-decoration: line-through;
+}
+
+.clock[data-stale="true"] + .quiet {
+  color: var(--bad);
+  font-weight: 700;
+}
+
+.last-stop {
+  margin-top: 0.5rem;
+}
+
+/* ------------------------------------------------------------------ results and log */
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+
+th,
+td {
+  padding: 0.25rem 0.625rem;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+td {
+  font-variant-numeric: tabular-nums;
+}
+
+summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.log {
+  max-height: 16rem;
+  margin-top: 0.375rem;
+  padding-left: 0;
+  overflow-y: auto;
+  list-style: none;
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 0.8125rem;
+}
+
+@media (max-width: 60rem) {
+  .top {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .top-stop {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .show-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .show-clock {
+    text-align: left;
+  }
+
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hold.holding::before {
+    transition: none;
+    width: 100%;
+  }
+}
