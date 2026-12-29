@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "comment": "Two robots of different hardware versions with music. Each robot's user PC runs its own agent with a bundle built for that robot's version; model_version here is what the console expects the agent to report. position is the floor mark [x m, y m, yaw rad] in a floor frame both robots share.",
+  "name": "example_two_robots",
+  "audio": {"file": "music/song.wav", "song_time": 0.0},
+  "lead_time": 10.0,
+  "max_clock_uncertainty": 0.010,
+  "on_robot_stop": "stop_all",
+  "robots": [
+    {
+      "name": "left",
+      "agent": "192.168.1.30:8770",
+      "model_version": "v1.2",
+      "contract_sha256": null,
+      "start_offset": 0.0,
+      "position": [0.0, 2.5, 0.0]
+    },
+    {
+      "name": "right",
+      "agent": "192.168.1.50:8770",
+      "model_version": "v1.3",
+      "contract_sha256": null,
+      "start_offset": 0.0,
+      "position": [0.0, -2.5, 0.0]
+    }
+  ]
+}

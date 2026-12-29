@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "comment": "One robot with music. Copy this file, set the agent address of the robot's user PC and put your own music file where audio.file points (relative to this file); see RUNBOOK.md, section 'Dance'. Set audio to null for a show without music.",
+  "name": "example_show",
+  "audio": {"file": "music/song.wav", "song_time": 0.0},
+  "lead_time": 10.0,
+  "max_clock_uncertainty": 0.010,
+  "on_robot_stop": "stop_all",
+  "robots": [
+    {
+      "name": "robot1",
+      "agent": "192.168.1.30:8770",
+      "model_version": "v1.2",
+      "contract_sha256": null,
+      "start_offset": 0.0,
+      "position": null
+    }
+  ]
+}

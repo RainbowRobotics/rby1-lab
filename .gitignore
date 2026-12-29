@@ -19,3 +19,13 @@ pyrightconfig.json
 
 # records of robot runs
 deploy/runs/
+
+# show console: key files, show logs, the user's own presets next to the shipped examples, the measured sound delay
+# of a venue, the user's own music. The venue rule stays after the exception for the examples: the last matching
+# rule wins, and a console that ran an example writes example_*.venue.json next to it.
+*.key
+deploy/shows_log/
+deploy/shows/*.json
+!deploy/shows/example_*.json
+deploy/shows/*.venue.json
+deploy/shows/music/
