@@ -20,8 +20,12 @@ from pathlib import Path
 
 import numpy as np
 
-PHASES = ("idle", "posture", "dance", "stop")
-"""Phase codes stored with every state: what the runtime was doing when it arrived."""
+PHASES = ("idle", "posture", "dance", "stop", "countdown")
+"""Phase codes stored with every state: what the runtime was doing when it arrived.
+
+A record stores the code (the index here) with each state and this list of names beside them, so a reader takes the
+names from the record. ``countdown`` (a scheduled start only: the wait from the start gate's answer to the start
+time) was added last: the codes of the records made before it keep their meaning."""
 
 
 def _vector(state, name: str, size: int) -> np.ndarray | None:

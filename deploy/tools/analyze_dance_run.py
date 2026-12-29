@@ -21,13 +21,20 @@ the peak speed against the URDF limit, the largest distance between the controll
 torque and motor current, the temperature rise over the dance phase; the smallest link distance and how long it
 stayed under 3 cm; loop timing; the base path error of runs that drive the base.
 
+A run with a scheduled start (a show: ``schedule`` in ``run.json``) has the dance phase from its start time, like a
+run that starts at once from its first command; the wait from the start signal to that time is a phase of its own,
+``countdown`` (``states.phase_seconds``), which records made before 2026-12-28 do not have. The phase names are read
+from each record.
+
 ``safety`` holds the stop lines the run was started with (``options.safety`` of ``run.json``; by default the runtime
 stops at 1.15 times the URDF speed, 0.15 rad from the controller's reference and 2 cm between links) and
 ``closest_to_stop`` how near the run came to each (``fraction`` is 1 at the stop line). They are what the runtime
 checked at its control steps, except the joint speed, which comes from every robot state: a completed run can show a
 speed fraction above 1. The runtime stops before it logs the step that crossed a line, so the line that stopped a run
 (``stopped_the_run``) can show a fraction below 1; ``outcome.reason`` holds the value it stopped at.
-``closest_to_stop`` describes one run, not a guarantee for the next.
+``closest_to_stop`` describes one run, not a guarantee for the next. A run with a scheduled start has the entry
+``start_delay`` as well: how long after its start time control step 0 began (``schedule.step0_delay_s``), against
+``max_start_delay``; it is there also when that delay stopped the run before any step was logged.
 
 Model M records also give the measured motor current against the drive's firmware current limit
 (``peak_current_over_firmware_limit``, ``time_at_current_limit_s``). For a record, that measured current decides
@@ -106,7 +113,7 @@ STOP_CODE_CHECKS = {
     "posture": "start_posture",
 }
 """The ``closest_to_stop`` entry of each runtime stop code (the ``[code]`` of ``outcome.reason``) that has one;
-``base_tracking`` and ``loop_delay`` each cover two entries (:func:`stopping_check`)."""
+``base_tracking`` covers two entries and ``loop_delay`` three (:func:`stopping_check`)."""
 LIMIT_TABLES = ("gear_peak_torque", "gear_repeated_torque", "drive_peak_torque", "current_limit")
 """Tables of a ``--limits-from`` file, each a JSON object joint name -> limit: the gear's momentary peak rating (the
 URDF effort) and repeated peak rating [N*m], the joint torque the drive delivers at its current limit [N*m] and the
@@ -346,10 +353,13 @@ def stopping_check(run: dict) -> str | None:
     if outcome.get("result") != "stopped" or match is None:
         return None
     code = match.group(1)
-    # the runtime gives the base path and heading one code, and the step lateness and the schedule slip another
+    # the runtime gives the base path and heading one code, and the step lateness, the schedule slip and the late
+    # step 0 of a scheduled start another
     if code == "base_tracking":
         return "base_yaw" if "heading" in reason else "base_path"
     if code == "loop_delay":
+        if "after its start time" in reason:
+            return "start_delay"
         return "schedule_slip" if "behind its clock" in reason else "loop_delay"
     return STOP_CODE_CHECKS.get(code)
 
@@ -365,6 +375,9 @@ def closest_to_stop(run: dict, steps: dict[str, np.ndarray] | None, state: dict[
     The runtime stops before it logs the step that crossed a line, so on the entry that stopped the run ``value`` is
     the last logged one and ``fraction`` can stay below 1; ``outcome.reason`` holds the value it stopped at. A run
     stopped before its first logged step (e.g. in the posture move) has no step entry to mark.
+
+    ``start_delay`` (a scheduled start only) is the exception: the runtime records the delay of step 0 before it
+    judges it, so a run that step 0's late begin stopped has the entry, with the value it stopped at.
     """
     options = run.get("options") or {}
     safety = options.get("safety") or {}
@@ -450,6 +463,12 @@ def closest_to_stop(run: dict, steps: dict[str, np.ndarray] | None, state: dict[
         limit = _stop_line(run.get("schedule_slip_limit_s"))
         if limit and "schedule_slip" in steps and np.isfinite(steps["schedule_slip"]).any():
             stops["schedule_slip"] = _upper_line(float(np.nanmax(steps["schedule_slip"])), limit, "s")
+
+    limit = _stop_line(safety.get("max_start_delay"))
+    delay = (run.get("schedule") or {}).get("step0_delay_s")
+    # from run.json alone: a step 0 that began too late stopped the run before any step was logged
+    if limit and not isinstance(delay, bool) and isinstance(delay, (int, float)) and math.isfinite(delay):
+        stops["start_delay"] = _upper_line(float(delay), limit, "s")
 
     limit = _stop_line(safety.get("max_start_posture_error"))
     error = run.get("start_posture_error_rad")

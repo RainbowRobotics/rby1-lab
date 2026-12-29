@@ -145,6 +145,13 @@ def build_parser() -> argparse.ArgumentParser:
         " An infinite --max-loop-delay turns this stop off too unless it is set.",
     )
     safety.add_argument(
+        "--max-start-delay",
+        type=float,
+        default=s.max_start_delay,
+        help="[s] Scheduled start only (a show agent runs the dance): largest time the first control step may begin"
+        " after its start time; a later start is refused.",
+    )
+    safety.add_argument(
         "--max-start-posture-error",
         type=float,
         default=s.max_start_posture_error,
@@ -184,50 +191,69 @@ def is_loopback(address: str) -> bool:
 def confirm(question: str) -> bool:
     try:
         return input(f"{question} Type 'yes' to continue: ").strip() == "yes"
-    except EOFError:
-        # no one can answer (Ctrl-D, input from /dev/null, a closed terminal): nothing moves without a yes
+    except (EOFError, RuntimeError, OSError):
+        # no one can answer (Ctrl-D, input from /dev/null, a closed terminal; a stdin that was closed before the
+        # start raises RuntimeError, one that fails to read OSError): nothing moves without a yes
         return False
 
 
-def main(argv=None, sdk=None) -> int:
+def main(argv=None, sdk=None, operator=None) -> int:
+    """Run one stage and return its exit code: 0 completed, 130 interrupted, 2 a usage error, 1 anything else.
+
+    Args:
+        argv: The command line without the program name; ``sys.argv`` by default.
+        sdk: The ``rby1_sdk`` module or a stand-in for it; imported by default.
+        operator: Stands in for the person at the terminal when another program runs the stage and schedules its
+            start. An object with ``confirm(question) -> bool`` (answers the questions), ``start_gate()`` and
+            ``on_phase(name)`` (see :class:`~rby1_reach_runtime.dance_session.DanceSession`), ``on_result(result,
+            exit_code)`` and optionally ``report(line)``, which receives the lines otherwise printed. ``--yes`` is
+            refused with an operator: the operator answers the questions. A command line that does not parse exits
+            as without one.
+
+    ``on_result(result, exit_code)`` is called once, before this function returns or raises:
+
+    * ``result`` is the run's :class:`~rby1_reach_runtime.dance_session.DanceResult`, or None if no record was
+      written. ``exit_code`` is the code this function returns or, when it raises, the code its process ends with:
+      130 for a :class:`KeyboardInterrupt`, 1 for any other exception.
+    * No record and exit code 1 or 2: the stage has told ``report`` why, in the last line that starts with
+      ``error:``.
+    * No record and exit code 130: a stop signal (the :class:`KeyboardInterrupt` its handler raises) ended the stage
+      where no record is written, i.e. while loading the bundle or connecting. Nothing was reported for it.
+    * A record and exit code 130: the run was interrupted (outcome ``interrupted``), or the signal's interrupt left
+      the stage beside the run: after the record was written (the outcome is the run's, e.g. ``completed``) or as
+      the run was already ending for another reason.
+    """
     args = build_parser().parse_args(argv)
-    if args.mode != "dry-run" and not args.enable_motion:
-        print(f"error: mode '{args.mode}' sends commands to the robot. Pass --enable-motion to allow that.")
-        return 2
-    # --yes skips the bring-up, posture-move and base-drive questions: on a robot a person answers them.
-    # Refused before the SDK import and before connecting; a dry run asks nothing, so it keeps --yes.
-    if args.yes and args.mode != "dry-run" and not is_loopback(args.address):
-        print(
-            "error: --yes skips every confirmation and is for the simulator only (a loopback address such as"
-            f" 127.0.0.1:50063). Answer the questions for the robot at {args.address}."
-        )
-        return 2
-    if sdk is None:
-        import rby1_sdk as sdk
+    if operator is None:
+        return _run_stage(args, sdk, None, print, [])
+    sessions: list[DanceSession] = []
+    report = getattr(operator, "report", None) or print
+    exit_code = 1
     try:
-        contract = load_dance_contract(args.bundle)
-        policy = None
-        if contract.policy is not None and contract.policy.files:
-            backend = args.backend or contract.policy.default_backend
-            # only the listed, checksummed file: load_policy falls back to a default name for an unlisted backend
-            policy = load_policy(contract.directory, backend, {backend: contract.policy_file(backend)})
-            check_dance_policy(contract, policy)
-    except (ContractError, OSError, ValueError) as error:
-        print(f"error: {error}")
-        return 1
-    except (KeyError, ImportError, EOFError, zipfile.BadZipFile) as error:
-        # a policy file that is empty, cut short or without an array the backend reads, or a backend not installed
-        print(f"error: cannot load the policy: {type(error).__name__}: {error}")
-        return 1
-    print(
-        f"bundle: {contract.directory} ({contract.task}, hardware {contract.robot_model_version},"
-        f" contract {contract.sha256[:12]})"
-    )
-    io = DanceRobotIO(
-        sdk, args.address, contract, robot_model=args.robot_model, robot_model_version=args.robot_model_version
-    )
-    session = DanceSession(io, contract, policy, args.log_dir, confirm=(lambda q: True) if args.yes else confirm)
-    options = DanceOptions(
+        exit_code = _run_stage(args, sdk, operator, report, sessions)
+    except KeyboardInterrupt:
+        # a stop signal outside the session's run (loading, connecting): the code such a process ends with
+        exit_code = 130
+        raise
+    except Exception as error:
+        # what the stage does not turn into a line itself (a missing rby1_sdk, a bug): the operator, who has no
+        # terminal to read the traceback on, is told why there is no record
+        report(f"error: {type(error).__name__}: {error}")
+        raise
+    finally:
+        # also on the way out with an exception (Ctrl-C while connecting): the operator hears of every end
+        try:
+            operator.on_result(sessions[0].last_result if sessions else None, exit_code)
+        except Exception as error:  # noqa: BLE001 - an operator that is gone must not replace the exit code
+            print(f"warning: could not hand the result to the operator: {type(error).__name__}: {error}")
+    return exit_code
+
+
+def dance_options(args) -> DanceOptions:
+    """The options of a run from the parsed command line (:func:`build_parser`). Needs neither the SDK nor a
+    robot, so that whoever starts runs for somebody else (``show_agent.py``) can hold a command line to
+    ``DanceSession.check_options`` before anybody is asked anything."""
+    return DanceOptions(
         mode=args.mode,
         speed_scale=args.speed_scale,
         use_base=not args.no_base,
@@ -252,6 +278,7 @@ def main(argv=None, sdk=None) -> int:
             max_state_age=args.max_state_age,
             max_loop_delay=args.max_loop_delay,
             max_schedule_slip=args.max_schedule_slip,
+            max_start_delay=args.max_start_delay,
             min_link_distance=args.min_link_distance,
             stage_half_size=tuple(args.stage_half_size),
             max_base_position_error=args.max_base_position_error,
@@ -260,22 +287,80 @@ def main(argv=None, sdk=None) -> int:
         ),
         allow_missing_checks=args.allow_missing_checks,
     )
+
+
+def _run_stage(args, sdk, operator, report, sessions: list) -> int:
+    """The stage of :func:`main` on parsed arguments; the session it makes is appended to ``sessions``, so the
+    caller finds the run's result whichever way this returns or raises."""
+    if args.mode != "dry-run" and not args.enable_motion:
+        report(f"error: mode '{args.mode}' sends commands to the robot. Pass --enable-motion to allow that.")
+        return 2
+    if args.yes and operator is not None:
+        report("error: --yes skips every confirmation; with an operator the operator answers them. Leave it out.")
+        return 2
+    # --yes skips the bring-up, posture-move and base-drive questions: on a robot a person answers them.
+    # Refused before the SDK import and before connecting; a dry run asks nothing, so it keeps --yes.
+    if args.yes and args.mode != "dry-run" and not is_loopback(args.address):
+        report(
+            "error: --yes skips every confirmation and is for the simulator only (a loopback address such as"
+            f" 127.0.0.1:50063). Answer the questions for the robot at {args.address}."
+        )
+        return 2
+    if sdk is None:
+        import rby1_sdk as sdk
     try:
-        session.check_options(options)
+        contract = load_dance_contract(args.bundle)
+        policy = None
+        if contract.policy is not None and contract.policy.files:
+            backend = args.backend or contract.policy.default_backend
+            # only the listed, checksummed file: load_policy falls back to a default name for an unlisted backend
+            policy = load_policy(contract.directory, backend, {backend: contract.policy_file(backend)})
+            check_dance_policy(contract, policy)
+    except (ContractError, OSError, ValueError) as error:
+        report(f"error: {error}")
+        return 1
+    except (KeyError, ImportError, EOFError, zipfile.BadZipFile) as error:
+        # a policy file that is empty, cut short or without an array the backend reads, or a backend not installed
+        report(f"error: cannot load the policy: {type(error).__name__}: {error}")
+        return 1
+    report(
+        f"bundle: {contract.directory} ({contract.task}, hardware {contract.robot_model_version},"
+        f" contract {contract.sha256[:12]})"
+    )
+    io = DanceRobotIO(
+        sdk, args.address, contract, robot_model=args.robot_model, robot_model_version=args.robot_model_version
+    )
+    if operator is None:
+        session = DanceSession(io, contract, policy, args.log_dir, confirm=(lambda q: True) if args.yes else confirm)
+    else:
+        session = DanceSession(
+            io,
+            contract,
+            policy,
+            args.log_dir,
+            report=report,
+            confirm=operator.confirm,
+            start_gate=operator.start_gate,
+            on_phase=operator.on_phase,
+        )
+    sessions.append(session)
+    options = dance_options(args)
+    try:
+        session.check_options(options, state_rate=args.state_rate)
     except ValueError as error:
         # a usage error, found before connecting to the robot
-        print(f"error: {error}")
+        report(f"error: {error}")
         return 2
     try:
         session.open(args.state_rate)
         result = session.run(options)
-        print(result.summary)
+        report(str(result.summary))
         return {"completed": 0, "interrupted": 130}.get(result.outcome, 1)
     except (ContractError, RobotError, SafetyViolation, ValueError) as error:
-        print(f"error: {error}")
+        report(f"error: {error}")
         return 1
     except Exception as error:  # noqa: BLE001 - e.g. the SDK's RuntimeError when the connection drops
-        print(f"error: {type(error).__name__}: {error}")
+        report(f"error: {type(error).__name__}: {error}")
         # the run's record keeps the traceback; without a record it would be lost
         if session.last_result is None:
             traceback.print_exc(file=sys.stderr)
@@ -284,7 +369,7 @@ def main(argv=None, sdk=None) -> int:
         try:
             session.close()
         except Exception as error:  # noqa: BLE001 - a lost connection must not replace the exit code
-            print(f"warning: could not disconnect: {type(error).__name__}: {error}")
+            report(f"warning: could not disconnect: {type(error).__name__}: {error}")
 
 
 if __name__ == "__main__":

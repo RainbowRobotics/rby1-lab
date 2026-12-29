@@ -31,6 +31,22 @@ Hold, playback and control need the robot's model (link distance check, joint ra
 with the base needs the odometry (stage and path checks); ``--allow-missing-checks`` runs without them.
 Control never drives the base without odometry: the policy steers by it.
 
+A start can be scheduled: a ``start_gate`` given to :class:`DanceSession` is asked, once the questions are answered,
+when control step 0 begins (:class:`ScheduledStart`). The run waits for that time, opens the stream shortly before it
+and takes it as the clock of the dance, so that several robots and the music start together. Without a gate, or with
+one that returns None, the dance starts as soon as the questions are answered.
+
+What a scheduled start guarantees: no dance command leaves before the start time; a start time that has passed or is
+nearer than :data:`MIN_START_LEAD` is refused (``declined``) with nothing streamed; and control step 0 begins within
+``max_start_delay`` (10 ms) of the start time, or the run stops (``[loop_delay]``) before it sends anything. What it
+does not guarantee: the work of step 0 itself (in control the first inference, and the stream's first send) comes
+after that check, so the first command leaves later than step 0 begins; the record's ``schedule`` block says when
+(``first_command_delay_s``). And time that is lost is not regained, since the commands would have to run faster than
+the motion for it: a step that ends no more than a period after the next one was due is made up by the next steps
+starting at once, but after a longer one the loop goes on from where it is and the dance stays that far behind its
+clock (``schedule_slip``) to its end. Such a run still ends ``completed``; it is stopped only once the slip passes the
+slip limit (:meth:`DanceSafetyConfig.schedule_slip_limit`, 100 ms by default).
+
 Every run that passes its option and start checks (see :meth:`DanceSession.run`) ends the same way, whatever ends it
 (the motion's end, a stop, a declined question, Ctrl-C, ``kill``, a closed terminal or an error): zero base velocity,
 the stream cancelled, the robot's parameters restored and the record written (outcome ``completed``, ``stopped``,
@@ -88,9 +104,38 @@ _SHUTDOWN_STALL_TIME = 5.0
 wait 2 s for the controller."""
 _T = TypeVar("_T")
 
+MIN_START_LEAD = 0.2
+"""Least time from a start gate's answer to the start time it names [s]: collecting the garbage, the state the stream
+opens from and opening the stream all come before step 0. A start nearer than this is refused."""
+STREAM_OPEN_LEAD = 0.02
+"""How long before a scheduled start time the command stream is opened [s]."""
+_GC_LEAD = 0.5
+"""How long before a scheduled start time the garbage is collected and its collector turned off [s]."""
+_STATE_LEAD = 0.05
+"""How long before a scheduled start time the run waits for the state the stream opens from [s]."""
+_CLOCK_TOLERANCE = 1.0e-6
+"""A wait for an instant ends this close before it [s]: what the rounding of the clock's floats leaves must not cost
+one more sleep, which lasts a timer tick at least and would end late."""
+
 
 class _Declined(Exception):
     """A question before the dance was answered with no; the run ends with outcome ``declined``."""
+
+
+@dataclass(frozen=True)
+class ScheduledStart:
+    """When control step 0 of a run begins, on the clock of the session's ``now``."""
+
+    time: float
+    """Start time [s], a reading of the session's ``now`` (``time.monotonic`` unless another clock was given)."""
+    info: dict = field(default_factory=dict)
+    """What the scheduler wants kept with the run (a show id, the clock offset it measured, ...): copied into the
+    ``schedule`` block of run.json."""
+
+
+class StartCancelled(Exception):
+    """Raised by a start gate: the start was called off before the stream opened; the run ends as ``declined``, with
+    the exception's text as the reason."""
 
 
 def _watch_for_hang(seconds: float) -> None:
@@ -138,6 +183,12 @@ class DanceSafetyConfig:
     inference, a slow send or steps that each take longer than the period put the dance behind the music with every
     step on time.
     """
+    max_start_delay: float = 0.01
+    """Largest time control step 0 may begin after a scheduled start time [s]; a later step 0 stops the run on
+    ``[loop_delay]`` before it sends anything: a dance that cannot begin on time does not start. The line is held
+    against the instant step 0 begins. What its computation and its send take comes after the check: it is recorded
+    (``first_command_delay_s`` of the record's ``schedule`` block) and counts as schedule slip from step 1 on. Used
+    only with a scheduled start (:class:`ScheduledStart`); every other run has no start time to be late for."""
 
     def schedule_slip_limit(self) -> float:
         """The slip that stops the dance [s]: ``max_schedule_slip``, by default twice ``max_loop_delay`` and at least
@@ -238,8 +289,9 @@ _CHECK_NAMES = {
 class DanceSafetyMonitor:
     """The checks that stop a dance (:class:`SafetyViolation`), on one run's thresholds and the robot's model.
 
-    One per run: the schedule check keeps the time of step 1 as its clock. Without the robot's model (``kinematics``
-    None) the link distance is not checked and reads NaN.
+    One per run: the schedule check keeps the time of step 1 as its clock, or the start time of a scheduled start
+    (:meth:`schedule_start`). Without the robot's model (``kinematics`` None) the link distance is not checked and
+    reads NaN.
 
     Args:
         safety: The run's thresholds.
@@ -268,18 +320,43 @@ class DanceSafetyMonitor:
         self.slip_limit = safety.schedule_slip_limit()
         """Schedule slip that stops the dance [s]."""
         self._slip_anchor = math.nan  # the tick of step 1
+        self._start_time: float | None = None
+        self.start_delay = math.nan
+        """How long after its scheduled start time step 0 began [s]; NaN before step 0 and without a scheduled
+        start."""
+
+    def schedule_start(self, start_time: float) -> None:
+        """Hold the run against a clock that starts at ``start_time`` [s, the clock of ``now``]: step 0 belongs
+        there and step ``k`` ``k`` periods later (:meth:`check_loop`)."""
+        self._start_time = start_time
 
     def check_loop(self, step: int, tick: float, lateness: float) -> float:
         """Check the start of control step ``step`` at ``tick``, ``lateness`` after its time [s]; returns how far the
-        dance is behind the clock of step 1 [s] (NaN in step 0)."""
+        dance is behind the clock of step 1 [s] (NaN in step 0).
+
+        With a scheduled start (:meth:`schedule_start`) the clock is the start time instead: step 0 has a slip too,
+        and one beyond ``max_start_delay`` stops the run before that step sends anything.
+        """
         if step > 0 and lateness > self.safety.max_loop_delay:
             raise SafetyViolation("loop_delay", f"The control step is {lateness * 1000:.0f} ms late.")
-        # The loop starts the next step at once after an overrun, so lateness misses time lost inside steps;
-        # the slip against the clock of step 1 does not. Step 0 (the stream's first send, the first inference)
-        # is not held against the clock.
-        if step == 1:
-            self._slip_anchor = tick
-        slip = tick - self._slip_anchor - (step - 1) * self._period if step > 0 else math.nan
+        if self._start_time is None:
+            # The loop starts the next step at once after an overrun, so lateness misses time lost inside steps;
+            # the slip against the clock of step 1 does not. Step 0 (the stream's first send, the first inference)
+            # is not held against the clock.
+            if step == 1:
+                self._slip_anchor = tick
+            slip = tick - self._slip_anchor - (step - 1) * self._period if step > 0 else math.nan
+        else:
+            # the others start by the same clock (robots, the music): time lost in step 0 counts as well
+            slip = tick - self._start_time - step * self._period
+            if step == 0:
+                self.start_delay = slip
+                if slip > self.safety.max_start_delay:
+                    raise SafetyViolation(
+                        "loop_delay",
+                        f"The dance would start {slip * 1000:.0f} ms after its start time"
+                        f" (allowed: {self.safety.max_start_delay * 1000:.0f} ms).",
+                    )
         if slip > self.slip_limit:
             raise SafetyViolation(
                 "loop_delay",
@@ -410,7 +487,20 @@ class DanceSafetyMonitor:
 
 
 class DanceSession:
-    """Runs one dance stage against a robot (or the vendor simulator, or the fake robot of the tests)."""
+    """Runs one dance stage against a robot (or the vendor simulator, or the fake robot of the tests).
+
+    Args:
+        start_gate: Asked once per run, after the questions and in every mode, when control step 0 begins. It may
+            block (the state record pauses meanwhile) and returns a :class:`ScheduledStart`, or None to start at
+            once; raising :class:`StartCancelled` ends the run as ``declined``. None: no gate, the run starts at once.
+        on_phase: Told the name of each phase of a run as it begins: ``bring_up_question``, ``posture_question``,
+            ``posture``, ``start_question``, ``waiting`` (the start gate is asked), ``countdown`` (the start time is
+            known), ``dance`` (right before the stream opens; with a scheduled start about 50 ms before its time)
+            and ``stop`` (the shutdown begins). A question's phase comes right before its question. Never called
+            from the control loop; an exception it raises is dropped. The phases of the state record are the
+            recorder's own (:data:`~.state_recorder.PHASES`): there ``dance`` begins with step 0, which with a
+            scheduled start is the start time, and the wait for that time is ``countdown``.
+    """
 
     def __init__(
         self,
@@ -422,11 +512,14 @@ class DanceSession:
         sleep: Callable[[float], None] = time.sleep,
         report: Callable[[str], None] = print,
         confirm: Callable[[str], bool] = lambda question: False,
+        start_gate: Callable[[], ScheduledStart | None] | None = None,
+        on_phase: Callable[[str], None] | None = None,
     ):
         self.io, self.contract, self.policy = io, contract, policy
         self.motion = contract.load_motion()
         self.log_root = Path(log_root)
         self._now, self._sleep, self._report, self._confirm = now, sleep, report, confirm
+        self._start_gate, self._on_phase = start_gate, on_phase
         self.kinematics = None
         self.kinematics_error: str | None = None
         """Why :attr:`kinematics` could not be made from the robot's model (``"<type>: <message>"``), or None."""
@@ -470,6 +563,59 @@ class DanceSession:
         finally:
             recorder.resume()
 
+    def _announce(self, phase: str, dropped: type[BaseException] = Exception) -> None:
+        """Tell ``on_phase`` that ``phase`` begins. What it raises is dropped: the listener must not change the run.
+
+        A :class:`KeyboardInterrupt` passes, since that is how a stop signal ends the run (:mod:`.stop_signals`); the
+        shutdown, where signals are swallowed, drops everything (``dropped=BaseException``).
+        """
+        if self._on_phase is None:
+            return
+        with contextlib.suppress(dropped):
+            self._on_phase(phase)
+
+    def _scheduled_start(self) -> dict | None:
+        """Ask the start gate when step 0 begins and return the run's ``schedule`` record, with the start time [s]
+        as ``start_time_s``; None without a gate and when the gate names no time.
+
+        The gate waits for the go of whoever schedules the start, as long as a question waits for its answer: the
+        state record pauses meanwhile, as in :meth:`_ask`.
+        """
+        if self._start_gate is None:
+            return None
+        self._announce("waiting")
+        recorder = self._recorder
+        if recorder is not None:
+            recorder.stop()
+        try:
+            scheduled = self._start_gate()
+        except StartCancelled as cancelled:
+            raise _Declined(str(cancelled) or "start cancelled") from None
+        finally:
+            if recorder is not None:
+                recorder.resume()
+        if scheduled is None:
+            return None
+        # the delays and the stream's lead are filled in as far as the run gets
+        record = {
+            "start_time_s": float(scheduled.time),
+            "step0_delay_s": None,
+            "first_command_delay_s": None,
+            "stream_opened_before_s": None,
+        }
+        # the scheduler's notes never replace what the run measured; keys as JSON takes them
+        record.update((str(key), value) for key, value in scheduled.info.items() if str(key) not in record)
+        return record
+
+    def _sleep_until(self, instant: float) -> None:
+        """Sleep until the session's clock reads ``instant`` [s]; returns at once if it already does.
+
+        A sleep that returns early is slept again, so nothing after it begins early. One that ends late is not made
+        up for: the caller holds what follows against the clock.
+        """
+        while (wait := instant - self._now()) > _CLOCK_TOLERANCE:
+            self._sleep(wait)
+
     def _guarded(self, what: str, call: Callable[[], _T], default: _T, errors: list[str]) -> _T:
         """Run one shutdown step; if it raises, note it in ``errors``, warn and return ``default``.
 
@@ -502,11 +648,16 @@ class DanceSession:
         out[self.io.dance_ids] = values
         return out
 
-    def check_options(self, options: DanceOptions) -> None:
+    def check_options(self, options: DanceOptions, state_rate: float | None = None) -> None:
         """Raise :class:`ValueError` for options that do not fit the bundle, the robot's model name or each other,
-        for a run of less than one control step, and for safety thresholds that are NaN or would turn a new check off.
+        for a run of less than one control step, for safety thresholds that are NaN or would turn a new check off,
+        and for values with which no run can succeed (a posture move of no time, a stage of no size, ...).
 
-        Needs no connection: ``run_dance`` calls it before connecting, :meth:`run` before anything else.
+        ``state_rate`` is the rate :meth:`open` will be given [Hz], for a caller that has one to check; None
+        leaves it to the default.
+
+        Needs no connection: ``run_dance`` calls it before connecting, :meth:`run` before anything else. It is
+        the one place of these rules: whoever starts dance processes (``show_agent.py``) asks it too.
         """
         contract, motion = self.contract, self.motion
         if options.mode not in DANCE_MODES:
@@ -535,6 +686,9 @@ class DanceSession:
             raise ValueError("--speed-scale must be between 0.05 and 1.")
         if options.audio and options.speed_scale != 1.0:
             raise ValueError("Music plays at its own speed: use --audio with --speed-scale 1 only.")
+        if options.audio and self._start_gate is not None:
+            # --audio starts its player when the questions are answered, not at the start time
+            raise ValueError("A scheduled start plays no music itself: leave out --audio; its scheduler plays it.")
         if not 0.0 <= options.start_time < motion.duration:
             raise ValueError(f"--start-time must be at least 0 and less than the motion's {motion.duration:g} s.")
         if options.duration is not None:
@@ -552,13 +706,32 @@ class DanceSession:
                 f"{'--duration' if short else '--start-time'} leaves less than one control step"
                 f" ({1.0 / contract.rate:g} s) to run."
             )
+        # The move is sent to the robot as it is, and its time is part of the room the state record gets, with
+        # or without the move.
+        if options.move_to_start and not 0.0 < options.posture_duration < math.inf:
+            raise ValueError("--posture-duration must be more than 0 and finite.")
+        if not 0.0 <= options.posture_duration < math.inf:
+            raise ValueError("--posture-duration must be at least 0 and finite.")
+        if not 0.0 <= options.lead_time < math.inf:
+            raise ValueError("--lead-time must be at least 0 and finite.")
+        # 0 would be taken for "the default" further down, and at no other of these rates a state ever arrives
+        if state_rate is not None and not 0.0 < state_rate < math.inf:
+            raise ValueError("--state-rate must be more than 0 and finite.")
         safety = options.safety
         for name, value in asdict(safety).items():
             # None is a threshold left to its default
             if value is not None and np.isnan(value).any():
                 raise ValueError(f"--{name.replace('_', '-')} is not a number.")
-        # beyond these the start posture gate, the heading stop and the schedule stop would be off without a word
-        for name in ("max_start_posture_error", "max_base_yaw_error", "max_schedule_slip"):
+        # a robot is never inside a stage of no size, and never on time for a limit of none: the first step of
+        # every run would be its stop (infinite is "no such limit" and stays a choice)
+        if not all(value > 0.0 for value in safety.stage_half_size):
+            raise ValueError("--stage-half-size must be more than 0 in x and y.")
+        for name in ("max_loop_delay", "max_state_age"):
+            if not getattr(safety, name) > 0.0:
+                raise ValueError(f"--{name.replace('_', '-')} must be more than 0.")
+        # beyond these the start posture gate, the heading stop, the schedule stop and the refusal of a late
+        # scheduled start would be off without a word
+        for name in ("max_start_posture_error", "max_base_yaw_error", "max_schedule_slip", "max_start_delay"):
             value = getattr(safety, name)
             if value is not None and not 0.0 < value < math.inf:
                 raise ValueError(f"--{name.replace('_', '-')} must be more than 0 and finite.")
@@ -705,6 +878,7 @@ class DanceSession:
         )
         self._recorder = recorder = None
         audio = None
+        schedule: dict | None = None
         joint_target = None
         changed_parameters: list[str] = []
         cleanup_errors: list[str] = []
@@ -737,6 +911,7 @@ class DanceSession:
             if sends:
                 problems = io.control_readiness(options.power, options.servo)
                 if problems and options.bring_up:
+                    self._announce("bring_up_question")
                     if not self._ask("Power on, servo on and enable the control manager?"):
                         raise _Declined("bring-up declined")
                     io.bring_up(options.power, options.servo, options.reset_fault)
@@ -748,6 +923,7 @@ class DanceSession:
                     changed_parameters.append(CUTOFF_FREQUENCY_PARAMETER)
                     io.set_parameter_temporarily(CUTOFF_FREQUENCY_PARAMETER, str(contract.cutoff_frequency))
                 if options.move_to_start:
+                    self._announce("posture_question")
                     if not self._ask(
                         f"Move torso, arms and head to the start posture in {options.posture_duration:g} s?"
                         + not_checked
@@ -756,6 +932,7 @@ class DanceSession:
                     monitor.check_start_posture_target(start_robot)
                     if recorder is not None:
                         recorder.set_phase("posture")
+                    self._announce("posture")
                     sent = self._now()
                     io.move_to_posture(
                         start_robot,
@@ -768,9 +945,24 @@ class DanceSession:
                 error, joint = monitor.start_posture_error(latest.position, start_robot)
                 start_record["start_posture_error_rad"] = round(error, 5)
                 monitor.check_start_posture(error, joint, "posture_move" if options.move_to_start else "no_move")
+                if moves:
+                    self._announce("start_question")
                 if moves and not self._ask(self._start_question(options, motion, duration, not_checked)):
                     raise _Declined(f"{options.mode} declined")
                 io.reset_odometry()
+            schedule = self._scheduled_start()
+            start_at = None if schedule is None else schedule["start_time_s"]
+            if start_at is not None:
+                # what comes before step 0 needs its time, or step 0 would begin late; written so that a start time
+                # that is NaN is refused too
+                if not MIN_START_LEAD <= start_at - self._now() < math.inf:
+                    raise _Declined("start time missed")
+                monitor.schedule_start(start_at)
+                if recorder is not None:
+                    # the robot stands and waits: neither the posture move nor the dance
+                    recorder.set_phase("countdown")
+                self._announce("countdown")
+                self._sleep_until(start_at - _GC_LEAD)
             if options.audio and moves:
                 command = [
                     "ffplay",
@@ -787,6 +979,8 @@ class DanceSession:
                 self._sleep(options.audio_latency)
             gc.collect()
             gc.disable()
+            if start_at is not None:
+                self._sleep_until(start_at - _STATE_LEAD)
             snapshot = io.wait_for_state()
             # the state the stream opens from: the robot may have been moved while the question waited
             error, joint = monitor.start_posture_error(snapshot.position, start_robot)
@@ -798,10 +992,18 @@ class DanceSession:
                     f"note: joint '{joint}' is {error:.3f} rad from the start posture; hold, playback and control move"
                     " there first (with --no-move-to-start they stop on [posture])."
                 )
-            if recorder is not None:
+            if recorder is not None and start_at is None:
                 recorder.set_phase("dance")
+            self._announce("dance")
+            if start_at is not None:
+                self._sleep_until(start_at - STREAM_OPEN_LEAD)
+                # the last point at which nothing was sent and no stream is open
+                if self._now() > start_at:
+                    raise _Declined("start time missed")
             if sends:
                 io.open_stream()
+                if schedule is not None:
+                    schedule["stream_opened_before_s"] = round(start_at - self._now(), 6)
             # the last joint targets streamed, which the stop holds if the state is not finite: the law's buffers
             # already hold the next step's when that step stops before its send
             joint_target = snapshot.position.copy()
@@ -811,7 +1013,17 @@ class DanceSession:
             # wall time, compute time, send time and schedule slip of the step (DanceLog.TIMING); NaN where not
             # measured: no send in a dry run, no slip in step 0. Filled in place: the loop allocates no array for it
             timing = np.full(len(DanceLog.TIMING), np.nan)
-            start = self._now()
+            if start_at is None:
+                start = self._now()
+            else:
+                # step 0 belongs at the start time whenever the wait for it ends: what it ends late shows as the
+                # delay of step 0, which the monitor checks before anything is sent
+                self._sleep_until(start_at)
+                start = start_at
+                if recorder is not None:
+                    # the dance phase of the state record is the dance, as in a run that starts at once: a reader
+                    # takes its first state as motion time 0, and the wait for the start time is not motion
+                    recorder.set_phase("dance")
             next_step = start
             for step in range(steps):
                 faulthandler.dump_traceback_later(_STALL_TIME, file=sys.stderr)
@@ -879,6 +1091,7 @@ class DanceSession:
                     self._say(f"stopped: {reason}")
                 if recorder is not None:
                     recorder.set_phase("stop")
+                self._announce("stop", dropped=BaseException)
                 if sends:
 
                     def stop_base() -> None:
@@ -913,6 +1126,13 @@ class DanceSession:
                     self._guarded("stop the music", stop_music, None, cleanup_errors)
                 if recorder is not None:
                     self._sleep(0.5)  # the base and the joints coming to rest
+                # the block of a scheduled start, None for a run that starts at once; written before the keys of
+                # _finish, which stay the last ones of every record
+                if schedule is not None:
+                    if math.isfinite(monitor.start_delay):
+                        schedule["step0_delay_s"] = round(monitor.start_delay, 6)
+                    schedule["first_command_delay_s"] = log.first_command_delay()
+                metadata["schedule"] = schedule
                 self.last_result = self._finish(log, metadata, outcome, reason, cleanup_errors, failure, start_record)
             finally:
                 faulthandler.cancel_dump_traceback_later()
@@ -986,7 +1206,9 @@ class DanceLog:
     TIMING = ("wall_time", "compute_time", "send_time", "schedule_slip")
     """Last columns, after ``action_*`` so the columns of older records keep their positions [s]: time since step 0
     began, from the step's start to its send, of the send (NaN without one), and how far the step started behind
-    the clock of step 1 (NaN in step 0). ``time`` stays the step's place on the clock.
+    the clock of step 1 (NaN in step 0), or with a scheduled start behind the clock that starts at the start time
+    (step 0 included); ``wall_time`` then counts from the start time as well. ``time`` stays the step's place on the
+    clock.
 
     A stop ends the run before its step is logged: the slip that stopped it shows only in the reason, and the
     interval from step 0 to 1 in ``step_period_ms`` holds the first inference that the slip does not count."""
@@ -1018,6 +1240,18 @@ class DanceLog:
             row[offset : offset + len(vector)] = vector
             offset += len(vector)
         self.count += 1
+
+    def first_command_delay(self) -> float | None:
+        """Time from the instant ``wall_time`` counts from (the start time of a scheduled start) to the end of the
+        first step's send [s]: when the first command of the stream had left. None when no step was logged (the run
+        ended before or in step 0) and when the first step sent nothing (a dry run).
+
+        The sum of the three times step 0 logs like every step, read after the run: the control loop measures
+        nothing for it.
+        """
+        # NaN for a step that was not logged and for a time that was not measured (no send in a dry run)
+        delay = float(sum(self._rows[0, self._index[name]] for name in ("wall_time", "compute_time", "send_time")))
+        return round(delay, 6) if math.isfinite(delay) else None
 
     def block(self, prefix: str) -> np.ndarray:
         return self._rows[: self.count, [i for name, i in self._index.items() if name.startswith(prefix)]]

@@ -14,9 +14,11 @@ instead of ending pytest, and tests that raise SIGINT install ``interrupt_guard`
 handlers replace the guards, so ``raise_handled`` raises a signal only while a Python handler takes it.
 """
 
+import dataclasses
 import errno
 import json
 import math
+import re
 import signal
 import sys
 import threading
@@ -1134,6 +1136,100 @@ def test_thresholds_that_turn_a_check_off_are_refused(threshold, value, message,
     with pytest.raises(ValueError, match=f"{flag} {message}"):
         rig.session.run(DanceOptions(mode="playback", duration=1.0, posture_duration=2.0, safety=safety))
     assert rig.robot.commands == [] and records(tmp_path) == []
+
+
+POSTURE_DURATION = "--posture-duration must be more than 0 and finite."
+LEAD_TIME = "--lead-time must be at least 0 and finite."
+STAGE_HALF_SIZE = "--stage-half-size must be more than 0 in x and y."
+
+
+@pytest.mark.parametrize(
+    ("changed", "message"),
+    [
+        ({"posture_duration": 0.0}, POSTURE_DURATION),
+        ({"posture_duration": -2.0}, POSTURE_DURATION),
+        ({"posture_duration": math.nan}, POSTURE_DURATION),
+        ({"posture_duration": math.inf}, POSTURE_DURATION),
+        ({"posture_duration": math.nan, "move_to_start": False}, "--posture-duration must be at least 0 and finite."),
+        ({"posture_duration": -2.0, "move_to_start": False}, "--posture-duration must be at least 0 and finite."),
+        ({"posture_duration": math.inf, "move_to_start": False}, "--posture-duration must be at least 0 and finite."),
+        ({"lead_time": math.nan}, LEAD_TIME),
+        ({"lead_time": -0.1}, LEAD_TIME),
+        ({"lead_time": math.inf}, LEAD_TIME),
+        ({"stage_half_size": (2.0, 0.0)}, STAGE_HALF_SIZE),
+        ({"stage_half_size": (-1.0, -1.0)}, STAGE_HALF_SIZE),
+        ({"stage_half_size": (-0.5, math.inf)}, STAGE_HALF_SIZE),
+        ({"max_loop_delay": 0.0}, "--max-loop-delay must be more than 0."),
+        ({"max_loop_delay": -1.0}, "--max-loop-delay must be more than 0."),
+        ({"max_state_age": 0.0}, "--max-state-age must be more than 0."),
+        ({"max_state_age": -1.0}, "--max-state-age must be more than 0."),
+    ],
+)
+@pytest.mark.parametrize("mode", ["dry-run", "playback"])
+def test_options_with_which_no_run_can_succeed_are_refused(changed, message, mode, bundle, dynamics, tmp_path):
+    """A posture move of no time or of none that ends, a target lead that is no time, a stage of no size, a loop
+    or a state that is late by definition: each of them used to end the run after the robot was connected, some
+    after it had moved. They are usage errors like a speed scale of 2, in every mode."""
+    rig = make_rig(bundle, dynamics, tmp_path)
+    fields = {field.name for field in dataclasses.fields(DanceSafetyConfig)}
+    safety = DanceSafetyConfig(**{name: value for name, value in changed.items() if name in fields})
+    options = {"posture_duration": 2.0, **{name: value for name, value in changed.items() if name not in fields}}
+    with pytest.raises(ValueError, match=re.escape(message)):
+        rig.session.run(DanceOptions(mode=mode, duration=1.0, safety=safety, **options))
+    assert rig.robot.commands == [] and records(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"posture_duration": 0.0, "move_to_start": False},
+        {"posture_duration": 0.001},
+        {"lead_time": 0.0},
+        {"stage_half_size": (math.inf, math.inf)},
+        {"stage_half_size": (0.001, 40.0)},
+        {"max_loop_delay": math.inf},
+        {"max_state_age": math.inf},
+    ],
+)
+def test_options_at_the_edge_of_what_can_run_are_still_taken(changed, bundle, dynamics, tmp_path):
+    rig = make_rig(bundle, dynamics, tmp_path)
+    fields = {field.name for field in dataclasses.fields(DanceSafetyConfig)}
+    safety = DanceSafetyConfig(**{name: value for name, value in changed.items() if name in fields})
+    options = {name: value for name, value in changed.items() if name not in fields}
+    for mode in ("dry-run", "playback", "hold"):
+        rig.session.check_options(DanceOptions(mode=mode, duration=1.0, safety=safety, **options))
+
+
+@pytest.mark.parametrize("rate", [0.0, -5.0, math.nan, math.inf])
+def test_a_state_rate_no_robot_can_send_at_is_a_usage_error(rate, bundle, dynamics, tmp_path, capsys):
+    """The rate is an option of ``run_dance.py``, not of a run, so the check is told it: 0 used to mean 200 Hz
+    without a word, and with the others the robot was connected and no state ever arrived."""
+    rig = make_rig(bundle, dynamics, tmp_path / "rig")
+    with pytest.raises(ValueError, match=re.escape("--state-rate must be more than 0 and finite.")):
+        rig.session.check_options(DanceOptions(), state_rate=rate)
+    for taken in (None, 200.0, 500, 0.5):
+        rig.session.check_options(DanceOptions(), state_rate=taken)
+    rig.session.check_options(DanceOptions())
+
+    sdk = FakeSdk(FakeRobot(FakeClock(), None, np.zeros(26)))
+    arguments = ["--bundle", str(bundle), "--address", "fake:50051", "--log-dir", str(tmp_path / "runs")]
+    assert run_dance.main([*arguments, "--state-rate", str(rate)], sdk=sdk) == 2
+    assert sdk.requests == [] and "error: --state-rate must be more than 0 and finite." in capsys.readouterr().out
+
+
+def test_run_dance_refuses_the_options_of_a_run_that_cannot_succeed_before_it_connects(bundle, tmp_path, capsys):
+    sdk = FakeSdk(FakeRobot(FakeClock(), None, np.zeros(26)))
+    arguments = ["--bundle", str(bundle), "--address", "fake:50051", "--log-dir", str(tmp_path)]
+    for option, message in (
+        (("--posture-duration", "0"), POSTURE_DURATION),
+        (("--lead-time", "nan"), LEAD_TIME),
+        (("--stage-half-size", "2", "0"), STAGE_HALF_SIZE),
+        (("--max-loop-delay", "0"), "--max-loop-delay must be more than 0."),
+        (("--max-state-age", "-1"), "--max-state-age must be more than 0."),
+    ):
+        assert run_dance.main([*arguments, *option], sdk=sdk) == 2
+        assert f"error: {message}" in capsys.readouterr().out
+    assert sdk.requests == [] and records(tmp_path) == []
 
 
 def test_run_dance_refuses_a_start_time_outside_the_motion(bundle, tmp_path, capsys):
