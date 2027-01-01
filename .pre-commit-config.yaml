@@ -20,11 +20,12 @@ repos:
       - id: check-merge-conflict
       - id: check-toml
       - id: check-yaml
-      # the URDF copies must stay byte for byte the files of rby1-sdk (build_rby1_usd.py --check compares their hash)
+      # the copies of the rby1-sdk URDFs and of the rby1-sim-isaac shape table must stay byte for byte the files of those
+      # repositories (build_rby1_usd.py --check compares their hash)
       - id: end-of-file-fixer
-        exclude: ^src/rby1_lab/assets/data/robots/rby1/urdf/.*\.urdf$
+        exclude: &vendor_copies ^src/rby1_lab/assets/data/robots/rby1/(urdf/.*\.urdf|collision_shapes\.json)$
       - id: trailing-whitespace
-        exclude: ^src/rby1_lab/assets/data/robots/rby1/urdf/.*\.urdf$
+        exclude: *vendor_copies
   - repo: https://github.com/codespell-project/codespell
     rev: v2.4.1
     hooks:

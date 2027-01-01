@@ -469,7 +469,8 @@ RBY1_A_GRIPPER_CFG = replace(
 
 Each gripper adds 0.68 kg at the wrist (``ee_*`` 0.60 kg and two ``ee_finger_*`` of 0.04 kg).
 The fingers are locked at the closed position by fixed joints, as in the robot's own dynamics
-model, so the articulation has the same joints as :obj:`RBY1_A_CFG`. The grippers have no colliders.
+model, so the articulation has the same joints as :obj:`RBY1_A_CFG`. The gripper bodies and the fingers have one
+box collider each.
 """
 
 RBY1_M_GRIPPER_CFG = replace(
@@ -617,9 +618,10 @@ RBY1_A_GRIPPER_ACTUATED_CFG = replace(
 """Configuration of RB-Y1 Model A v1.2 with RB grippers and an actuated right gripper, for grasping tasks.
 
 Unlike :obj:`RBY1_A_GRIPPER_CFG`, the right fingers ``gripper_finger_r1``/``r2`` are prismatic joints of the
-articulation, and the right palm, both right finger pads and the ``link_right_arm_6`` flange have box colliders.
+articulation, and ``link_right_arm_5``, ``link_right_arm_6``, the right palm and both right finger pads have box
+colliders of their own, the ones the gear policies were trained with, in place of the shapes of the other assets.
 The fingers move mirrored: (r1, r2) = (-s, +s) opens both by ``s`` [m], (0, 0) is closed, and ``s`` goes up to
-0.05, so the pad gap ranges 0-100 mm. The left gripper stays locked and collider-free.
+0.05, so the pad gap ranges 0-100 mm. The left gripper stays locked, as in :obj:`RBY1_A_GRIPPER_CFG`.
 """
 
 RBY1_A_GEAR_RIGHT_ARM_CFG = replace(

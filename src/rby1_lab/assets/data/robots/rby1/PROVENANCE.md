@@ -7,6 +7,9 @@ change the script and rebuild instead.
 - Vendor commit: `2417a2b2c83bc80b3ad605ab14f4d508d90089a9`
 - The vendor repository carries no license file. The USD geometry and physical properties
   are Rainbow Robotics' work; only the patches listed below were added by this project.
+- Shape table of the collision shapes below: `assets/robots/collision_shapes.json` of the vendor repository at
+  commit `337dd67d37e8ca6582962300321ef0d31519ef4e`, sha256 `692555e680d2c9daaffc21dfa0200d5bd7e708f579137a34e11a97db16aab20e`.
+  `collision_shapes.json` is an unmodified copy of it.
 - Reference URDF files under `urdf/` are unmodified copies from https://github.com/RainbowRobotics/rby1-sdk
   (Apache-2.0) at commit `1ac54c70b6f87668281770295dccab9ad3063614`. Mesh files are not included. The USD bodies carry their
   masses, centers of mass and inertias.
@@ -18,55 +21,58 @@ change the script and rebuild instead.
 ## `rby1_a.usd` (Model A v1.2)
 
 - Source: `assets/model_v_1_2_a.usd`, sha256 `44596dc52c0f897b11ff27aa0f162d9168239c82e5891e16b67c13a80af00962`
-- Output sha256: `fca7ad8a6b642d4789b3f2eeb24a6bda095928ccc398b24fa0a9aac9a57f5fca`
+- Output sha256: `52f3598fc9bf5bb8c870b41dbcddc6012fbe4ba42cbfee5cf8180489d9d807be`
 - Patches:
+  - Gave 19 bodies 30 collision shapes of the shape table: base, link_head_1, link_left_arm_0, link_left_arm_1, link_left_arm_2, link_left_arm_3, link_left_arm_4, link_left_arm_5, link_left_arm_6, link_right_arm_0, link_right_arm_1, link_right_arm_2, link_right_arm_3, link_right_arm_4, link_right_arm_5, link_right_arm_6, link_torso_0, link_torso_4, link_torso_5. They replace the 15 vendor colliders of link_left_arm_0, link_left_arm_1, link_left_arm_2, link_left_arm_3, link_left_arm_4, link_left_arm_5, link_right_arm_0, link_right_arm_1, link_right_arm_2, link_right_arm_3, link_right_arm_4, link_right_arm_5, link_torso_0, link_torso_4, link_torso_5. The vendor colliders of base stay next to them.
   - Set `physics:axis = X` on 2 joints: left_arm_0, right_arm_0.
   - Moved the articulation root to `/RBY1_A_v1_2/base`.
-  - Baked non-uniform scale into the height of 2 capsule/cylinder colliders.
   - Took mass, center of mass and inertia of 26 bodies from the reference URDF (total mass -2.512 kg): base, link_head_0, link_head_1, link_head_2, link_left_arm_0, link_left_arm_1, link_left_arm_2, link_left_arm_3, link_left_arm_4, link_left_arm_5, link_left_arm_6, link_right_arm_0, link_right_arm_1, link_right_arm_2, link_right_arm_3, link_right_arm_4, link_right_arm_5, link_right_arm_6, link_torso_0, link_torso_1, link_torso_2, link_torso_3, link_torso_4, link_torso_5, wheel_l, wheel_r.
   - Narrowed 1 joint ranges to what the robot's core allows: torso_2 [-140.0, 80.0] deg.
   - Widened 9 joint ranges the vendor file had narrower than the robot allows: torso_5 [-170.0, 170.0] deg, head_0 [-170.0, 170.0] deg, head_1 [-120.0, 120.0] deg, left_arm_1 [-1.0, 180.0] deg, left_arm_3 [-150.0, 1.0] deg, left_arm_6 [-170.0, 170.0] deg, right_arm_1 [-180.0, 1.0] deg, right_arm_3 [-150.0, 1.0] deg, right_arm_6 [-170.0, 170.0] deg.
   - Set 4 joint speed limits to the reference URDF's: left_arm_6 120.0 deg/s, left_wheel 900.0 deg/s, right_arm_6 120.0 deg/s, right_wheel 900.0 deg/s.
-  - Removed 1 `/Render` prim and 58 unreferenced `Flattened_Prototype_*` prims.
+  - Removed 1 `/Render` prim and 73 unreferenced `Flattened_Prototype_*` prims.
   - Replaced the layer documentation and custom layer data with provenance metadata.
 
 ## `rby1_m.usd` (Model M v1.2)
 
 - Source: `assets/model_v_1_2_m.usd`, sha256 `ab0890c4b0bbe0086c331fe1f8da79c9f3c31dea54b7f0c2c95c756bd65b2b85`
-- Output sha256: `f55b2b7bec29a4a8c588e4a995dda7c6aa2b9f05896ffd5c92aa7521049b690c`
+- Output sha256: `f9da0ef1d65236dc69b835160afa7aa7bacad9ec4e56cce83bd89e5caf7be1ab`
 - Patches:
+  - Gave 18 bodies 29 collision shapes of the shape table: link_head_1, link_left_arm_0, link_left_arm_1, link_left_arm_2, link_left_arm_3, link_left_arm_4, link_left_arm_5, link_left_arm_6, link_right_arm_0, link_right_arm_1, link_right_arm_2, link_right_arm_3, link_right_arm_4, link_right_arm_5, link_right_arm_6, link_torso_0, link_torso_4, link_torso_5. They replace the 15 vendor colliders of link_left_arm_0, link_left_arm_1, link_left_arm_2, link_left_arm_3, link_left_arm_4, link_left_arm_5, link_right_arm_0, link_right_arm_1, link_right_arm_2, link_right_arm_3, link_right_arm_4, link_right_arm_5, link_torso_0, link_torso_4, link_torso_5.
+  - Set the radii of 192 roller collision spheres to the shape table's: 10.971, 13.419, 14.681 mm.
   - Set `physics:axis = X` on 2 joints: left_arm_0, right_arm_0.
   - Moved the articulation root to `/RBY1_M_v1_2/base`.
   - Renamed 68 wheel hub/roller prims to unique names (`<wheel>_hub`, `<wheel>_roller_NN`).
   - Removed 4 `PhysicsCollisionGroup` prims and filtered 112 same-wheel roller pairs instead.
-  - Baked non-uniform scale into the height of 2 capsule/cylinder colliders.
   - Took mass, center of mass and inertia of 24 bodies from the reference URDF (total mass +10.217 kg): base, link_head_0, link_head_1, link_head_2, link_left_arm_0, link_left_arm_1, link_left_arm_2, link_left_arm_3, link_left_arm_4, link_left_arm_5, link_left_arm_6, link_right_arm_0, link_right_arm_1, link_right_arm_2, link_right_arm_3, link_right_arm_4, link_right_arm_5, link_right_arm_6, link_torso_0, link_torso_1, link_torso_2, link_torso_3, link_torso_4, link_torso_5.
   - Narrowed 1 joint ranges to what the robot's core allows: torso_2 [-140.0, 80.0] deg.
   - Widened 5 joint ranges the vendor file had narrower than the robot allows: torso_5 [-170.0, 170.0] deg, head_0 [-170.0, 170.0] deg, head_1 [-120.0, 120.0] deg, left_arm_6 [-170.0, 170.0] deg, right_arm_6 [-170.0, 170.0] deg.
-  - Removed 1 `/Render` prim and 210 unreferenced `Flattened_Prototype_*` prims.
+  - Removed 1 `/Render` prim and 225 unreferenced `Flattened_Prototype_*` prims.
   - Replaced the layer documentation and custom layer data with provenance metadata.
 
 ## `rby1_m_v1.3.usd` (Model M v1.3)
 
 - Source: `assets/model_v_1_3_m.usd`, sha256 `226f5966da4123e73ea5d5a5f4b317e280427a5ea7bdd513100d2cbbc247f9c9`
 - Vendor commit of this file: `4bb8828370bf3be8ef714099dd6f1acecaef0c21`
-- Output sha256: `256e3294aeebbf8c25a509522f3cf0656b34aaa7984dec82f883c0e2f5011576`
+- Output sha256: `50e9aac8629368d45670b9a4e9d0e742d14cfb6168d033d6b10e7ef97969a327`
 - Patches:
+  - Gave 24 bodies 31 collision shapes of the shape table: ee_finger_l1, ee_finger_l2, ee_finger_r1, ee_finger_r2, ee_left, ee_right, link_head_1, link_left_arm_0, link_left_arm_1, link_left_arm_2, link_left_arm_3, link_left_arm_4, link_left_arm_5, link_left_arm_6, link_right_arm_0, link_right_arm_1, link_right_arm_2, link_right_arm_3, link_right_arm_4, link_right_arm_5, link_right_arm_6, link_torso_0, link_torso_4, link_torso_5. They replace the 15 vendor colliders of link_left_arm_0, link_left_arm_1, link_left_arm_2, link_left_arm_3, link_left_arm_4, link_left_arm_5, link_right_arm_0, link_right_arm_1, link_right_arm_2, link_right_arm_3, link_right_arm_4, link_right_arm_5, link_torso_0, link_torso_4, link_torso_5.
+  - Set the radii of 192 roller collision spheres to the shape table's: 10.971, 13.419, 14.681 mm.
   - Set `physics:axis = X` on 0 joints: .
   - Moved the articulation root to `/RBY1_M_v1_3/base`.
   - Renamed 68 wheel hub/roller prims to unique names (`<wheel>_hub`, `<wheel>_roller_NN`).
   - Removed 4 `PhysicsCollisionGroup` prims and filtered 112 same-wheel roller pairs instead.
-  - Baked non-uniform scale into the height of 0 capsule/cylinder colliders.
   - Took mass, center of mass and inertia of 23 bodies from the reference URDF (total mass +0.000 kg): base, ee_left, ee_right, link_head_0, link_head_1, link_left_arm_0, link_left_arm_2, link_left_arm_3, link_left_arm_4, link_left_arm_5, link_left_arm_6, link_right_arm_0, link_right_arm_2, link_right_arm_3, link_right_arm_4, link_right_arm_5, link_right_arm_6, link_torso_0, link_torso_1, link_torso_2, link_torso_3, link_torso_4, link_torso_5.
   - Narrowed 0 joint ranges to what the robot's core allows: none.
-  - Removed 1 `/Render` prim and 0 unreferenced `Flattened_Prototype_*` prims.
+  - Removed 1 `/Render` prim and 15 unreferenced `Flattened_Prototype_*` prims.
   - Replaced the layer documentation and custom layer data with provenance metadata.
 
 ## `gripper/rb_gripper_left.usd` (RB gripper (left))
 
 - Source: `assets/gripper/rb_gripper/rb_gripper_left.usd`, sha256 `cf244f81ba5d3609e7477698a22933aa9d9d6d226c0d0bc7c7755162f58479c6`
-- Output sha256: `27ba5e1916d777771e26897477b8a6ce5acaaec320abc7d35f03d1053a6e620a`
+- Output sha256: `314bc4c28199b66bcd5f20a3a8fee87efe68ee7024b16b25b36b9bd147f69228`
 - Patches:
+  - Gave 3 bodies 3 collision shapes of the shape table: ee_finger_l1, ee_finger_l2, ee_left.
   - Removed the nested articulation root from the gripper's default prim.
   - Applied the missing `PhysicsDriveAPI:linear` on 1 joint(s): gripper_finger_l2.
   - Re-centered the bodies on `ee_left` (moved by (-0.0, -0.22, -0.7279) m).
@@ -77,8 +83,9 @@ change the script and rebuild instead.
 ## `gripper/rb_gripper_right.usd` (RB gripper (right))
 
 - Source: `assets/gripper/rb_gripper/rb_gripper_right.usd`, sha256 `579777b147d340c5a6cc48ed2f54ea87d38618b2c44960b950dc5a4c9dd87e99`
-- Output sha256: `508359f3be73bfe283b2f4571430750c79b12a353907bee32ab1835770ae971e`
+- Output sha256: `db16804a3dfa5a371c6f185d75d6623ee620c5b12d0279e593bdf1ef07405874`
 - Patches:
+  - Gave 3 bodies 3 collision shapes of the shape table: ee_finger_r1, ee_finger_r2, ee_right.
   - Removed the nested articulation root from the gripper's default prim.
   - Applied the missing `PhysicsDriveAPI:linear` on 1 joint(s): gripper_finger_r2.
   - Re-centered the bodies on `ee_right` (moved by (-0.0, 0.22, -0.7279) m).
@@ -97,18 +104,18 @@ change the script and rebuild instead.
 ## `rby1_a_gripper_actuated.usd` (Model A v1.2 with RB grippers, right gripper actuated)
 
 - Composed from: rby1_a.usd + gripper/rb_gripper_left.usd, gripper/rb_gripper_right.usd
-- Output sha256: `2079b05835c7779f8c09e00fc9be2d0a17f05a27d328856aab24e8ce79962106`
+- Output sha256: `ea35bc130ad0eebc0c7efc592474e25dfd2c57cf6da6cc4365dd8666cfa5f1a6`
 - Patches:
   - Referenced `gripper/rb_gripper_left.usd` bodies, fixed `ee_left` to `link_left_arm_6` with `tool_left` at (0.0, 0.0, -0.1261) m and locked `gripper_finger_l1`, `gripper_finger_l2` at the closed position.
-  - Referenced `gripper/rb_gripper_right.usd` bodies, fixed `ee_right` to `link_right_arm_6` with `tool_right` at (0.0, 0.0, -0.1261) m, kept `gripper_finger_r1`, `gripper_finger_r2` prismatic with a linear drive {'stiffness': 2000.0, 'damping': 50.0, 'max_force': 40.0}, added box colliders to the palm, both finger pads, the `link_right_arm_6` flange and the `link_right_arm_5` housing, and disabled the vendor `link_right_arm_5` capsule that wraps the gripper.
+  - Referenced `gripper/rb_gripper_right.usd` bodies, fixed `ee_right` to `link_right_arm_6` with `tool_right` at (0.0, 0.0, -0.1261) m, kept `gripper_finger_r1`, `gripper_finger_r2` prismatic with a linear drive {'stiffness': 2000.0, 'damping': 50.0, 'max_force': 40.0}, and switched the collision shapes of `link_right_arm_5`, `link_right_arm_6`, `ee_right`, `ee_finger_r1`, `ee_finger_r2` off in favour of one box each (wrist housing, flange, palm and finger pads).
 
 ## `rby1_a_gripper_actuated_right_arm.usd` (Model A v1.2 with RB grippers, right gripper actuated, only the right arm free)
 
 - Composed from: rby1_a.usd + gripper/rb_gripper_left.usd, gripper/rb_gripper_right.usd
-- Output sha256: `b320ce0daa6defbed82a376369a08e1990c6f6f278fea0d39acf3f25b3fd00b2`
+- Output sha256: `4f329a3bcd74cd77751c222a50bb30637620e962d8beedfbd19699365c1f80cd`
 - Patches:
   - Referenced `gripper/rb_gripper_left.usd` bodies, fixed `ee_left` to `link_left_arm_6` with `tool_left` at (0.0, 0.0, -0.1261) m and locked `gripper_finger_l1`, `gripper_finger_l2` at the closed position.
-  - Referenced `gripper/rb_gripper_right.usd` bodies, fixed `ee_right` to `link_right_arm_6` with `tool_right` at (0.0, 0.0, -0.1261) m, kept `gripper_finger_r1`, `gripper_finger_r2` prismatic with a linear drive {'stiffness': 2000.0, 'damping': 50.0, 'max_force': 40.0}, added box colliders to the palm, both finger pads, the `link_right_arm_6` flange and the `link_right_arm_5` housing, and disabled the vendor `link_right_arm_5` capsule that wraps the gripper.
+  - Referenced `gripper/rb_gripper_right.usd` bodies, fixed `ee_right` to `link_right_arm_6` with `tool_right` at (0.0, 0.0, -0.1261) m, kept `gripper_finger_r1`, `gripper_finger_r2` prismatic with a linear drive {'stiffness': 2000.0, 'damping': 50.0, 'max_force': 40.0}, and switched the collision shapes of `link_right_arm_5`, `link_right_arm_6`, `ee_right`, `ee_finger_r1`, `ee_finger_r2` off in favour of one box each (wrist housing, flange, palm and finger pads).
   - Locked 17 revolute joints at zero with fixed joints of the same bodies and frames: `head_0`, `head_1`, `left_arm_0`, `left_arm_1`, `left_arm_2`, `left_arm_3`, `left_arm_4`, `left_arm_5`, `left_arm_6`, `left_wheel`, `right_wheel`, `torso_0`, `torso_1`, `torso_2`, `torso_3`, `torso_4`, `torso_5`.
 
 ## `rby1_a_planar.usd` (Model A v1.2 with RB grippers on a planar base)
@@ -130,10 +137,10 @@ change the script and rebuild instead.
 ## `rby1_m_gripper_actuated.usd` (Model M v1.2 with RB grippers, right gripper actuated)
 
 - Composed from: rby1_m.usd + gripper/rb_gripper_left.usd, gripper/rb_gripper_right.usd
-- Output sha256: `c7c9662a3742348c2dec1e3041864b2d1941fc6cdd5230d77ecfe6b4423dfc05`
+- Output sha256: `c7110b81744c8684b9117f6bb9bd42824746e05df2e6ec67c2579df632b55a65`
 - Patches:
   - Referenced `gripper/rb_gripper_left.usd` bodies, fixed `ee_left` to `link_left_arm_6` with `tool_left` at (0.0, 0.0, -0.1261) m and locked `gripper_finger_l1`, `gripper_finger_l2` at the closed position.
-  - Referenced `gripper/rb_gripper_right.usd` bodies, fixed `ee_right` to `link_right_arm_6` with `tool_right` at (0.0, 0.0, -0.1261) m, kept `gripper_finger_r1`, `gripper_finger_r2` prismatic with a linear drive {'stiffness': 2000.0, 'damping': 50.0, 'max_force': 40.0}, added box colliders to the palm, both finger pads, the `link_right_arm_6` flange and the `link_right_arm_5` housing, and disabled the vendor `link_right_arm_5` capsule that wraps the gripper.
+  - Referenced `gripper/rb_gripper_right.usd` bodies, fixed `ee_right` to `link_right_arm_6` with `tool_right` at (0.0, 0.0, -0.1261) m, kept `gripper_finger_r1`, `gripper_finger_r2` prismatic with a linear drive {'stiffness': 2000.0, 'damping': 50.0, 'max_force': 40.0}, and switched the collision shapes of `link_right_arm_5`, `link_right_arm_6`, `ee_right`, `ee_finger_r1`, `ee_finger_r2` off in favour of one box each (wrist housing, flange, palm and finger pads).
 
 ## `rby1_m_planar.usd` (Model M v1.2 with RB grippers on a planar base)
 

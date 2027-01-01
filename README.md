@@ -153,6 +153,7 @@ src/rby1_lab/assets/data/robots/rby1/
     rby1_{a,m}_gripper_actuated.usd, rby1_a_gripper_actuated_right_arm.usd  오른손 그리퍼를 구동하는 변형 (기어 조립)
     rby1_{a,m}_planar.usd          그리퍼 결합 USD + 평면 베이스 관절 (댄스)
     urdf/                          기준 URDF (rby1-sdk 원본 사본, 메시 제외)와 코어 관절 범위(core_joint_limits.json)
+    collision_shapes.json          충돌 형상 표 (rby1-sim-isaac 원본 사본)
     workspace/                     도달 가능 포즈 뱅크
     PROVENANCE.md                  출처, 해시, 적용한 보정 목록
 src/rby1_lab/assets/data/motions/  댄스 기준 모션 (지금 쓰는 것과 테스트가 읽는 것. Git LFS)
@@ -193,7 +194,11 @@ uv run --extra isaacsim python tools/assets/build_rby1_usd.py --check   # 쓰지
 `--check`는 임시 디렉터리에 다시 빌드해 출하 파일과 비교하고, 다르거나 없는 파일이 있으면 종료 코드 1로 끝납니다.
 
 벤더가 USD를 갱신하면 스크립트의 `VENDOR_COMMIT`과 SHA-256 값을 바꿔 다시 빌드합니다.
-스크립트는 해시가 다르면 중단하고, 빌드 후 불변식(루트 위치, 축 토큰, 이름 중복, 질량 합 등)을 검사합니다.
+스크립트는 해시가 다르면 중단하고, 빌드 후 불변식(루트 위치, 축 토큰, 이름 중복, 질량 합, 충돌체 개수 등)을 검사합니다.
+
+충돌 형상의 기준은 rby1-sim-isaac의 `assets/robots/collision_shapes.json`입니다. 벤더 시뮬레이터의 USD도 같은 표로 만들어지므로,
+형상은 그 저장소의 표에서 고치고 여기서는 `COLLISION_SHAPES_COMMIT`과 `COLLISION_SHAPES_SHA256`을 올려 다시 빌드합니다.
+USD 옆의 `collision_shapes.json`은 빌드가 남기는 표의 사본이고, 기본 테스트가 모든 로봇 USD의 형상을 이 사본과 대조합니다.
 
 벤더 USD에서 보정한 항목은 다음과 같습니다. 관절 프레임은 그대로 두며 rby1-sdk URDF v1.2와 일치합니다.
 질량, 무게중심, 관성은 빌드가 기준 URDF(rby1-sdk 1ac54c7, 측정 질량)에서 가져와 기록합니다.
@@ -202,7 +207,8 @@ uv run --extra isaacsim python tools/assets/build_rby1_usd.py --check   # 쓰지
 |---|---|---|
 | 어깨 관절 축 | `left_arm_0`, `right_arm_0`의 `physics:axis`가 빈 문자열 | `X`로 기록 (관절 프레임상 X가 URDF 축과 일치) |
 | 아티큘레이션 루트 | 강체가 아닌 최상위 Xform에 있어 베이스 고정 불가 | `base` 링크로 이동 |
-| 손목 충돌 캡슐 | 축 방향으로만 0.3배 스케일 (PhysX가 표현 불가) | 스케일을 캡슐 높이에 반영 |
+| 충돌 형상 | 팔·몸통은 외형과 맞지 않는 캡슐 하나씩(손목 캡슐은 축 방향으로만 0.3배 스케일), `link_head_1`·`link_*_arm_6`·그리퍼는 없음, Model A 베이스는 캐스터뿐 | 형상 표의 박스와 캡슐로 교체. 표에 없는 `link_torso_1`·`link_torso_2`·바퀴와 베이스의 기존 충돌체는 유지 |
+| Model M 롤러 충돌 구 | 롤러 끝의 구가 작아 바퀴가 구르는 동안 유효 반지름이 2.3 mm 변함 | 반지름만 형상 표의 값으로 변경 (변화 0.16 mm, 최대 반지름 76.00 mm 유지) |
 | Model M 휠 이름 | 휠마다 `Hub`, `Roller_NN`, `RevoluteJoint`가 중복 | `wheel_fl_hub`, `wheel_fl_roller_00` 등으로 고유화 |
 | Model M 휠 충돌 그룹 | `PhysicsCollisionGroup` 4개 (환경 복제 불가) | 같은 휠의 롤러 쌍에 `FilteredPairsAPI` 적용 |
 | 잔여물 | `/Render`, 미참조 프로토타입, 절대경로 메타데이터 | 제거 |
@@ -226,11 +232,13 @@ uv run --extra isaacsim python tools/assets/build_rby1_usd.py --check   # 쓰지
 
 `rby1_{a,m}_gripper.usd`는 로봇 USD와 그리퍼 USD를 참조로 결합한 얇은 레이어입니다. 손목 링크와 `ee_*`를 URDF의
 `tool_*`와 같은 고정 관절로 잇고, 손가락 관절은 닫힌 위치의 고정 관절로 잠급니다. 빌드 시 추가된 질량과 전체 질량을
-URDF와 대조합니다. 이 결합 USD의 그리퍼에는 충돌체가 없고(URDF도 같음) 손가락이 잠겨 있어 하중으로만 씁니다.
+URDF와 대조합니다. 그리퍼 본체와 손가락에는 외형에 맞춘 박스 충돌체가 하나씩 있지만(URDF에는 없음), 손가락이 잠겨 있어 물체를 쥐지는
+못합니다.
 
 파지에는 `rby1_{a,m}_gripper_actuated.usd`를 씁니다(기어 조립 태스크, `RBY1_A_GRIPPER_ACTUATED_CFG`). 오른손 손가락 두 개를 직동
-드라이브로 구동하고, 손바닥·손가락 패드·`link_right_arm_6` 플랜지·`link_right_arm_5` 하우징에 박스 충돌체를 더한 변형입니다
-(`PROVENANCE.md`). 왼손 그리퍼는 잠근 채이고, 두 손가락의 기구적 연동은 모델에 없습니다(같은 명령을 각각 받음).
+드라이브로 구동하는 변형입니다(`PROVENANCE.md`). 오른손의 `link_right_arm_5` 하우징, `link_right_arm_6` 플랜지, 손바닥, 손가락 패드는
+형상 표의 형상을 끄고 이 자산의 박스를 씁니다. 기어 조립 정책이 이 접촉 형상으로 학습됐기 때문입니다. 왼손 그리퍼는 잠근 채이고, 두
+손가락의 기구적 연동은 모델에 없습니다(같은 명령을 각각 받음).
 
 **알아둘 점**
 
@@ -240,8 +248,14 @@ URDF와 대조합니다. 이 결합 USD의 그리퍼에는 충돌체가 없고(U
   기준 URDF의 effort는 감속기 순간 정격이라 시뮬레이션 한계로 쓰지 않습니다. 속도 한계는 기준 URDF의 값과 같습니다(머리는 반올림 차이).
   댄스 설정은 구동기 전류 한계에서 제어기의 중력 보상 몫을 뺀 토크 한계를 따로 씁니다(`src/rby1_lab/assets/rby1_drive_data.py`,
   [docs/dance_pipeline.md](docs/dance_pipeline.md)의 "토크 한계 두 가지").
-- 링크 `link_torso_3`, 머리 3개, `link_*_arm_6`에는 충돌체가 없고, 자체 충돌은 꺼져 있습니다.
-  벤더 USD의 충돌체는 인접하지 않은 링크끼리 겹쳐 있어, 자체 충돌을 켜면 기본 자세에서도 시뮬레이션이 발산합니다.
+- 링크 `link_torso_3`, `link_head_0`, `link_head_2`에는 충돌체가 없고, 자체 충돌은 꺼져 있습니다.
+  벤더 충돌체를 쓰던 때에는 자체 충돌을 켜면 시뮬레이션이 발산했고, 지금 형상으로는 켜 보지 않았습니다.
+  지금 형상도 기본 자세에서 인접하지 않은 다음 링크끼리 겹칩니다.
+  - 모든 자산: `link_torso_2`–`link_torso_4`, `link_*_arm_0`–`link_*_arm_2`
+  - Model M v1.3: `link_*_arm_4`–`link_*_arm_6`, 닫힌 두 손가락 `ee_finger_l1`–`ee_finger_l2`와 `ee_finger_r1`–`ee_finger_r2`
+    (v1.2에 붙인 RB 그리퍼의 닫힌 손가락은 맞닿기만 함)
+  - 바퀴로 구르는 Model M 자산: `base`–롤러(`wheel_*_roller_*`). 베이스의 볼록 껍질이 바퀴 자리까지 덮기 때문이고, 평면 베이스 변형은
+    바퀴 충돌체가 꺼져 있어 해당하지 않습니다.
 
 ## 로봇 설정
 
@@ -659,7 +673,6 @@ GitHub Actions(`.github/workflows/ci.yml`)가 푸시마다 pre-commit 검사와 
 | 로봇 설정의 팔 토크 한계 (arm_0–2 136.5, arm_3 78, arm_6 44 N·m) | 공개된 rby1-sim-isaac 4bb8828의 USD 드라이브 한계와 같음(arm_6은 옛 단위, 실제 21.8 N·m). 감속기 순간 정격(110/54/31 N·m)보다 높음 | 시뮬레이션이 실기 감속기가 허용하는 것보다 큰 토크를 냄 | `src/rby1_lab/assets/robots/rby1.py` 설명문, '남은 소유자 결정' 2 |
 | 로봇 설정의 몸통·손목·머리 토크 한계 (torso_0–2 841, torso_3–5 369, arm_4–5 70, 머리 70 N·m) | 벤더 USD 값 유지. rby1-sdk `v0.10.2` URDF의 effort(647 / 232.3 / 31 / 31 N·m, 감속기 순간 정격과 펌웨어 전류 한계 토크 중 작은 값)보다 높음. 댄스 설정(`DANCE_EFFORT_LIMIT`)은 펌웨어 전류 한계 기준이라 arm_0–2 133, arm_3 79 N·m로 URDF의 110 / 54보다 높음 | 시뮬레이션의 토크 클립이 URDF effort와 다름. 어느 값을 따를지(URDF effort 또는 펌웨어 전류 한계 토크) 결정 필요. 바꾸면 재학습·재평가 | `src/rby1_lab/assets/robots/rby1.py`, `src/rby1_lab/assets/rby1_drive_data.py` |
 | 로봇의 코어 버전 | USD와 도구가 코어 `v0.12.0`(rby1-sdk `v0.10.2`)의 범위를 씀: `torso_5`·`left_arm_6`·`right_arm_6`·`head_0` ±170°, `head_1` ±120°. 각 로봇의 코어 버전은 확인하지 않았음 | `v0.12.0` 이전 코어의 로봇은 `torso_5` ±135°, `left_arm_6`·`right_arm_6` ±155°, `head_0`·`head_1` ±90°를 넘는 목표를 거부함. 넓어진 범위를 쓰는 새 모션은 대상 로봇의 코어 버전 확인 필요 | `tools/assets/build_rby1_usd.py`의 `CORE_URDF_COMMIT`, [docs/dance_pipeline.md](docs/dance_pipeline.md) '남은 한계' 8 |
-| `link_left_arm_5`·`link_right_arm_5` 충돌 캡슐 | USD의 캡슐 길이 66 mm(벤더 USD의 축 방향 0.3배 스케일을 높이에 반영한 값). URDF는 221 mm | PhysX 접촉에서 손목 링크가 로봇 제어기의 충돌 모델보다 짧음. 댄스 자체 충돌과 포즈 뱅크는 URDF 캡슐을 쓰므로 해당 없음 | '로봇 에셋' 표의 '손목 충돌 캡슐', `tools/assets/build_rby1_usd.py` |
 | 도달 가능 포즈 뱅크 `reach_bank_m_right.npz` | 이전 URDF 사본으로 생성(`urdf_sha256`이 지금 URDF와 다름) | 관절 범위가 바뀐 곳에서 뱅크와 지금 모델이 어긋날 수 있음. 다시 만들면 재학습 | `tools/workspace/build_reach_bank.py` |
 | 기어 조립의 파지 기준 | `relative_anchor="measured"` 사용 중, 결정 미완 | 삽입 성공률과 실기 이식 | [docs/gear_assembly_implementation.md](docs/gear_assembly_implementation.md) |
 | Reach 실기 | Model A 로봇에서만 실행. Model M 실기와 지금 위치 제어 번들의 실기는 미실행 | 실제 로봇 검증 범위 | [deploy/RUNBOOK.md](deploy/RUNBOOK.md) '검증 범위' |

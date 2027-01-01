@@ -7,7 +7,7 @@
 
 The capsules are the shapes the robot's own model (rby1-sdk) uses for its self-collision check, and the
 ones the retargeting tool keeps apart (``tools/dance/collision_model.py``, same pair rules). Simulated
-self-collision stays off: the vendor's collision meshes overlap at rest.
+self-collision stays off: the collision shapes of the assets overlap at rest.
 
 What they cover in the v1.2 URDF copies of this repository (``rby1_m_v1.2.urdf``, which the task and the retargeter
 read, and ``rby1_a_v1.2.urdf``): 17 capsules, on ``link_torso_0/1/2/4/5`` and on ``link_right_arm_0`` to

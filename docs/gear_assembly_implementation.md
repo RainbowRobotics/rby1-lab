@@ -228,9 +228,15 @@ OMNI_KIT_ACCEPT_EULA=YES uv run --extra isaacsim python scripts/check_gear_grasp
 `tools/assets/build_rby1_usd.py`가 `rby1_{a,m}_gripper_actuated.usd`를 추가로 만듭니다. 기존 자산은 바이트 단위로 그대로입니다.
 
 - 오른손가락 `gripper_finger_r1/r2`는 직동 관절 + 선형 드라이브. 열림 방향은 r1 음, r2 양입니다.
-- 박스 충돌체: 손바닥, 두 손가락 패드, `link_right_arm_6` 플랜지, `link_right_arm_5` 하우징.
-- 벤더의 `link_right_arm_5` 캡슐(반지름 75 mm, 손목 아래 0.27 m까지 그리퍼 전체를 감쌈)은 끕니다. 켜 두면 기어가 안착하기
-  16 mm 전에 받침에 닿습니다.
+- 박스 충돌체: 손바닥, 두 손가락 패드, `link_right_arm_6` 플랜지, `link_right_arm_5` 하우징. 오른손에서 접촉하는 형상은 이 다섯 개뿐입니다.
+- 로봇과 그리퍼 USD는 2027-01-01부터 rby1-sim-isaac과 공유하는 충돌 형상 표를 씁니다. 이 자산은 `link_right_arm_5`, `link_right_arm_6`,
+  `ee_right`, `ee_finger_r1`, `ee_finger_r2`에서 표의 형상을 끄므로 오른손의 접촉 형상은 정책을 학습할 때와 같습니다.
+  왼손과 나머지 링크는 표의 형상을 씁니다.
+- 그 전에는 벤더의 `link_right_arm_5` 캡슐을 껐습니다. 이 문서가 근거로 적었던 크기(손목 아래 0.27 m까지 그리퍼 전체를 감싸 기어가
+  안착하기 16 mm 전에 받침에 닿음)는 URDF 캡슐(길이 221 mm)의 값이고, USD 캡슐은 길이 66 mm로 손목 아래 0.15 m까지였습니다.
+- 형상 표로 바뀌면서 `rby1_a_gripper_actuated_right_arm.usd`의 충돌체가 28개에서 42개로 늘어, 같은 시드라도 환경마다 뽑히는 패드 마찰이
+  이전 자산과 다릅니다. PhysX의 재질 랜덤화(`finger_materials`)가 로봇의 형상 수만큼 난수를 한 번에 뽑기 때문이고, 분포(0.8~1.2)는
+  같습니다. 변경 전후 자산의 정책 결과는 같은 시드끼리 맞대지 말고 여러 시드의 평균으로 비교합니다.
 - `RBY1_A_GRIPPER_ACTUATED_CFG`: 손가락 드라이브 강성 10000 N/m, 감쇠 40. 목표를 허브 안쪽 10 mm로 주므로 effort 한계가 곧
   손가락 하나의 파지력입니다(전류 제한 그리퍼처럼).
 

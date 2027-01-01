@@ -91,8 +91,39 @@ PLANAR_CHAIN = (
 """Parent and child body of each planar joint."""
 ACTUATED_FINGERS = {"gripper_finger_r1": (-0.05, 0.0), "gripper_finger_r2": (0.0, 0.05)}
 """Actuated right finger joints and their URDF limits [m]."""
-ACTUATED_COLLIDER_BODIES = {"ee_right", "ee_finger_r1", "ee_finger_r2", "link_right_arm_6"}
-"""Bodies that get box colliders in the actuated-gripper assets."""
+ACTUATED_RIGHT_HAND_BOXES = {
+    "link_right_arm_5": ((0.0125, 0.0085, -0.0245), (0.113, 0.107, 0.113)),
+    "link_right_arm_6": ((0.0, 0.0, -0.103), (0.090, 0.096, 0.046)),
+    "ee_right": ((0.0, 0.0, -0.0365), (0.126, 0.065, 0.073)),
+    "ee_finger_r1": ((0.005, 0.0, -0.0295), (0.016, 0.032, 0.062)),
+    "ee_finger_r2": ((0.005, 0.0, -0.0295), (0.016, 0.032, 0.062)),
+}
+"""Center and size [m], in the body frame, of the one box collider of each body of the actuated right hand.
+
+The gear policies were trained with these contacts. The values are written out here, not read from the build script,
+so that a change of them has to be made twice."""
+COLLIDERS = {
+    # asset: (colliders that touch, colliders switched off)
+    "a": (38, 0),
+    "m": (228, 0),
+    "a_gripper": (44, 0),
+    "m_gripper": (234, 0),
+    "a_gripper_actuated": (42, 0),
+    "a_gripper_actuated_right_arm": (42, 0),
+    "m_gripper_actuated": (232, 0),
+    "a_planar": (42, 2),
+    "m_planar": (38, 196),
+    "m_v1.3": (230, 0),
+    "m_v1.3_planar": (34, 196),
+}
+"""Colliders of each asset. The planar variants switch those of the wheels off."""
+VENDOR_COLLIDERS = {
+    "a": {"base": 4, "link_torso_1": 1, "link_torso_2": 1, "wheel_l": 1, "wheel_r": 1},
+    "m": {"base": 1, "link_torso_1": 1, "link_torso_2": 1},
+}
+"""Colliders of the vendor files that stay, by model and body; on Model M also those of the wheels."""
+WHEEL_RADIUS = 0.076
+"""Radius of the mecanum wheels of Model M [m]."""
 UPPER_BODY_PREFIXES = ("torso_", "left_arm_", "right_arm_", "head_")
 
 
@@ -233,6 +264,72 @@ def _assert_mass_properties(name: str, actual, expected, tolerance: float = 1e-5
     np.testing.assert_allclose(com, expected_com, rtol=0.0, atol=1e-6, err_msg=name)
     largest = np.linalg.eigvalsh(expected_tensor).max()
     assert np.abs(tensor - expected_tensor).max() <= tolerance * largest, name
+
+
+def _body_colliders(stage) -> dict[str, list]:
+    """Collider prims by the body they belong to, those inside instances included."""
+    Usd, _, UsdPhysics = _usd_modules()
+    colliders: dict[str, list] = {}
+    for prim in Usd.PrimRange.Stage(stage, Usd.TraverseInstanceProxies()):
+        if not prim.HasAPI(UsdPhysics.CollisionAPI):
+            continue
+        body = prim
+        while not body.HasAPI(UsdPhysics.RigidBodyAPI):
+            body = body.GetParent()
+        colliders.setdefault(body.GetName(), []).append(prim)
+    return colliders
+
+
+def _is_switched_off(prim) -> bool:
+    _, _, UsdPhysics = _usd_modules()
+    return UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get() is False
+
+
+def _box_corners(center, size, orientation=(1.0, 0.0, 0.0, 0.0)) -> np.ndarray:
+    """Corners (8, 3) of a box turned by a quaternion (w, x, y, z), in the order of the signs of its axes."""
+    signs = np.array([(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)])
+    return np.array(center) + signs * np.array(size) @ _rotation_from_quaternion(orientation[0], orientation[1:]).T
+
+
+def _collider_in_body(prim) -> tuple[str, np.ndarray, float]:
+    """A box or capsule collider as its type, its corners (8, 3) or axis ends (2, 3) in the body frame and its radius
+    (0 for a box) [m]."""
+    _, UsdGeom, UsdPhysics = _usd_modules()
+    body = prim
+    while not body.HasAPI(UsdPhysics.RigidBodyAPI):
+        body = body.GetParent()
+    cache = UsdGeom.XformCache()
+    # Gf matrices act on row vectors: p' = p M
+    to_body = np.array(cache.GetLocalToWorldTransform(prim) * cache.GetLocalToWorldTransform(body).GetInverse())
+    if prim.IsA(UsdGeom.Cube):
+        points, radius = _box_corners((0.0, 0.0, 0.0), np.full(3, prim.GetAttribute("size").Get())), 0.0
+    else:
+        assert prim.IsA(UsdGeom.Capsule), prim.GetPath()
+        # a scaled capsule would not have the radius it names
+        np.testing.assert_allclose(to_body[:3, :3] @ to_body[:3, :3].T, np.eye(3), atol=1e-9)
+        half = 0.5 * prim.GetAttribute("height").Get() * np.eye(3)["XYZ".index(prim.GetAttribute("axis").Get())]
+        points, radius = np.array([-half, half]), prim.GetAttribute("radius").Get()
+    return prim.GetTypeName(), points @ to_body[:3, :3] + to_body[3, :3], radius
+
+
+def _table_shape_in_body(shape: dict) -> tuple[str, np.ndarray, float]:
+    """A shape of the shape table in the form of :func:`_collider_in_body`."""
+    if shape["type"] == "box":
+        turned = (shape["orientation"],) if "orientation" in shape else ()
+        return "Cube", _box_corners(shape["center"], shape["size"], *turned), 0.0
+    half = 0.5 * shape["height"] * np.eye(3)["XYZ".index(shape["axis"])]
+    return "Capsule", np.array(shape["center"]) + np.array([-half, half]), shape["radius"]
+
+
+@pytest.fixture(scope="module")
+def shape_table() -> dict:
+    """The shape table of the simulator repository, from the copy next to the assets.
+
+    The copy has to be the pinned file, so that an edit of it here cannot make wrong assets pass."""
+    build = _build_script()
+    table = (RBY1_DIR / build.COLLISION_SHAPES_COPY).read_bytes()
+    assert hashlib.sha256(table).hexdigest() == build.COLLISION_SHAPES_SHA256
+    return json.loads(table)
 
 
 @pytest.fixture(scope="module", params=sorted(MODELS))
@@ -419,10 +516,10 @@ def test_gripper_assets_add_the_urdf_gripper_links(model):
 
 
 @pytest.mark.unit
-def test_actuated_gripper_assets_have_driven_fingers_and_colliders(model):
-    """The actuated variants keep the right fingers prismatic within the URDF limits and give the gripper colliders."""
+def test_actuated_gripper_assets_have_driven_fingers(model):
+    """The actuated variants keep the right fingers prismatic within the URDF limits, with a drive."""
     key, _, stage, _ = model
-    Usd, UsdGeom, UsdPhysics = _usd_modules()
+    _, _, UsdPhysics = _usd_modules()
     if "_actuated" not in key:
         return
     prismatic = {prim.GetName(): prim for prim in stage.Traverse() if prim.IsA(UsdPhysics.PrismaticJoint)}
@@ -432,24 +529,99 @@ def test_actuated_gripper_assets_have_driven_fingers_and_colliders(model):
         assert joint.GetLowerLimitAttr().Get() == pytest.approx(lower)
         assert joint.GetUpperLimitAttr().Get() == pytest.approx(upper)
         assert prismatic[name].HasAPI(UsdPhysics.DriveAPI, "linear")
-    colliding = set()
-    for prim in stage.Traverse():
-        if prim.HasAPI(UsdPhysics.CollisionAPI):
-            parent = prim.GetParent()
-            while parent and not parent.HasAPI(UsdPhysics.RigidBodyAPI):
-                parent = parent.GetParent()
-            if parent:
-                colliding.add(parent.GetName())
-    assert colliding >= ACTUATED_COLLIDER_BODIES
-    assert not {"ee_left", "ee_finger_l1", "ee_finger_l2"} & colliding
-    # the vendor wrist capsule wraps the whole gripper and is replaced by a housing box
-    wrist = [prim for prim in stage.Traverse() if prim.GetName() == "link_right_arm_5"][0]
-    enabled = {
-        prim.GetName(): UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get()
-        for prim in Usd.PrimRange(wrist)
-        if prim.HasAPI(UsdPhysics.CollisionAPI)
+
+
+@pytest.mark.unit
+def test_actuated_right_hand_keeps_the_boxes_of_the_gear_policies(model):
+    """From the wrist housing to the fingertips the actuated right hand collides with the boxes the gear policies were
+    trained with and with nothing else, whatever the shape table says."""
+    key, _, stage, _ = model
+    if "_actuated" not in key:
+        return
+    colliders = _body_colliders(stage)
+    for body, (center, size) in ACTUATED_RIGHT_HAND_BOXES.items():
+        touching = [prim for prim in colliders[body] if not _is_switched_off(prim)]
+        assert len(touching) == 1, body
+        kind, corners, _ = _collider_in_body(touching[0])
+        assert kind == "Cube", body
+        np.testing.assert_allclose(corners, _box_corners(center, size), rtol=0.0, atol=1e-8, err_msg=body)
+
+
+@pytest.mark.unit
+def test_number_of_colliders(model):
+    """Every asset has the colliders it is described with; only the planar variants switch some off, the wheels'."""
+    key, _, stage, _ = model
+    off = [_is_switched_off(prim) for prims in _body_colliders(stage).values() for prim in prims]
+    assert (off.count(False), off.count(True)) == COLLIDERS[key]
+
+
+@pytest.mark.unit
+def test_colliders_are_those_of_the_shape_table(model, shape_table):
+    """Each body of the composed asset has the shapes of the simulator's table, at their size and pose, and no vendor
+    collider but those the table keeps and those of bodies it does not list."""
+    key, spec, stage, _ = model
+    builtin = spec.get("builtin_gripper", False)
+    robot = "m_1.3" if builtin else {"a": "a_1.2", "m": "m_1.2"}[key[0]]
+    shape_sets = list(shape_table["robots"][robot]["shape_sets"])
+    if not builtin and key not in ("a", "m"):
+        shape_sets += shape_table["grippers"]["rb_gripper"].values()
+    expected = {
+        body: shapes for name in shape_sets for body, shapes in shape_table["shape_sets"][name]["bodies"].items()
     }
-    assert enabled == {"capsule": False, "housing": True}
+    if "_actuated" in key:
+        expected = {body: shapes for body, shapes in expected.items() if body not in ACTUATED_RIGHT_HAND_BOXES}
+
+    vendor: dict[str, int] = {}
+    for body, prims in _body_colliders(stage).items():
+        if "_actuated" in key and body in ACTUATED_RIGHT_HAND_BOXES:
+            continue
+        shapes = {prim.GetName(): prim for prim in prims if prim.GetParent().GetName() == "collision_shapes"}
+        assert shapes.keys() == {shape["name"] for shape in expected.get(body, [])}, body
+        for shape in expected.pop(body, []):
+            prim = shapes[shape["name"]]
+            # nothing but a collider: a mass or a material on it would change the robot
+            assert prim.GetAppliedSchemas() == ["PhysicsCollisionAPI"], prim.GetPath()
+            kind, points, radius = _collider_in_body(prim)
+            expected_kind, expected_points, expected_radius = _table_shape_in_body(shape)
+            assert (kind, radius) == (expected_kind, pytest.approx(expected_radius, abs=1e-9)), prim.GetPath()
+            np.testing.assert_allclose(points, expected_points, rtol=0.0, atol=1e-7, err_msg=str(prim.GetPath()))
+        if len(prims) > len(shapes):
+            vendor[body] = len(prims) - len(shapes)
+    assert not expected, f"bodies without their shapes: {sorted(expected)}"
+    rolling = {name for name in vendor if name.startswith("wheel_") and key[0] == "m"}
+    assert {name: count for name, count in vendor.items() if name not in rolling} == VENDOR_COLLIDERS[key[0]]
+    assert sum(vendor[name] for name in rolling) == (196 if key[0] == "m" else 0)
+
+
+@pytest.mark.unit
+def test_mecanum_wheels_roll_on_one_radius(model):
+    """The distance of a wheel's axis from the ground, set by the lowest roller sphere, stays within 0.2 mm over a turn
+    and does not exceed the wheel's radius. With the vendor's radii it changed by 2.3 mm."""
+    key, _, stage, _ = model
+    _, UsdGeom, _ = _usd_modules()
+    wheels = [prim for prim in stage.GetDefaultPrim().GetChildren() if prim.GetName().startswith("wheel_")]
+    if key[0] == "a":
+        return
+    assert len(wheels) == 4
+    angles = np.linspace(0.0, 2.0 * np.pi, 7200, endpoint=False)
+    downwards = np.stack([np.cos(angles), np.sin(angles)], axis=1)
+    cache = UsdGeom.XformCache()
+    for wheel in wheels:
+        to_wheel = cache.GetLocalToWorldTransform(wheel).GetInverse()
+        spheres = [
+            sphere
+            for roller in wheel.GetChildren()
+            if "_roller_" in roller.GetName()
+            for sphere in roller.GetChildren()
+            if sphere.IsA(UsdGeom.Sphere)
+        ]
+        assert len(spheres) == 48, wheel.GetName()
+        centers = np.array([(cache.GetLocalToWorldTransform(s) * to_wheel).ExtractTranslation() for s in spheres])
+        radii = np.array([UsdGeom.Sphere(sphere).GetRadiusAttr().Get() for sphere in spheres])
+        # the wheel turns about the z axis of its link
+        height = (downwards @ centers[:, :2].T + radii).max(axis=1)
+        assert height.max() == pytest.approx(WHEEL_RADIUS, abs=2e-6), wheel.GetName()
+        assert np.ptp(height) <= 0.2e-3, wheel.GetName()
 
 
 @pytest.mark.unit
@@ -573,6 +745,10 @@ def test_compare_with_shipped_reports_each_kind_of_difference(tmp_path):
     # a record whose output hash is not the shipped file's vouches for a file that is not there
     (shipped / "PROVENANCE.md").write_text(f"# assets\n## `text.usd` (text)\n- Output sha256: `{'0' * 64}`\n")
     assert build.compare_with_shipped(built, shipped)["PROVENANCE.md"] == "different"
+    # the copy of the shape table is held to its pin too, not only to the build's
+    for directory in (built, shipped):
+        (directory / build.COLLISION_SHAPES_COPY).write_text("{}\n")
+    assert build.compare_with_shipped(built, shipped)[build.COLLISION_SHAPES_COPY] == "different"
 
 
 @pytest.mark.unit
@@ -634,9 +810,13 @@ def test_check_builds_into_a_temporary_directory(monkeypatch, tmp_path, capsys):
 def test_shipped_assets_are_the_build_script_output():
     """A rebuild from the pinned vendor files reproduces every shipped asset, and the shipped files stay untouched."""
     build = _build_script()
+    vendor_files = [
+        *((spec.source_file, spec.vendor_commit) for spec in build.MODELS.values()),
+        *((gripper.source_file, build.VENDOR_COMMIT) for gripper in build.GRIPPERS.values()),
+        (build.COLLISION_SHAPES_FILE, build.COLLISION_SHAPES_COMMIT),
+    ]
     cached = [
-        *(build.DEFAULT_CACHE_DIR / spec.source_file for spec in build.MODELS.values()),
-        *(build.DEFAULT_CACHE_DIR / gripper.source_file for gripper in build.GRIPPERS.values()),
+        *(build.vendor_cache_path(name, build.DEFAULT_CACHE_DIR, commit) for name, commit in vendor_files),
         *(
             build.DEFAULT_CACHE_DIR / "core_urdf" / build.CORE_URDF_COMMIT / spec.urdf_source
             for spec in build.MODELS.values()
@@ -999,6 +1179,89 @@ def test_articulation_errors_lists_each_violation(violation, message):
     assert build._articulation_errors(_articulation_stage(), "base") == []
     errors = build._articulation_errors(_articulation_stage(violation), "base")
     assert len(errors) == 1 and message in errors[0], errors
+
+
+@pytest.mark.unit
+def test_shape_table_of_another_schema_is_refused(tmp_path):
+    """A table of another schema version may mean something else by the same keys, so the build stops."""
+    build = _build_script()
+    path = tmp_path / "collision_shapes.json"
+    path.write_text('{"schema_version": "1.0", "robots": {}}')
+    assert build.read_shape_table(path)["robots"] == {}
+    for text in ('{"schema_version": "2.0", "robots": {}}', '{"robots": {}}'):
+        path.write_text(text)
+        with pytest.raises(RuntimeError, match="schema_version"):
+            build.read_shape_table(path)
+
+
+@pytest.mark.unit
+def test_replaced_colliders_are_removed_and_kept_ones_stay():
+    """The shapes of the table take the place of the vendor's colliders, or stand next to them on a kept body."""
+    build = _build_script()
+    box = {"name": "box_0", "type": "box", "center": [0.1, 0.0, 0.0], "size": [0.2, 0.4, 0.6]}
+    capsule = {"name": "capsule_0", "type": "capsule", "center": [0, 0, 0], "axis": "X", "radius": 0.1, "height": 0.3}
+
+    stage = _articulation_stage()
+    description, change = build.replace_colliders(stage, {"link_1": [box, capsule], "base": [box]})
+    assert change == 2 and "replace the 1 vendor colliders of link_1" in description
+    assert not stage.GetPrimAtPath("/robot/link_1/collisions")
+    names = {body: [prim.GetName() for prim in prims] for body, prims in _body_colliders(stage).items()}
+    assert names == {"base": ["box_0"], "link_1": ["box_0", "capsule_0"]}
+    assert build._articulation_errors(stage, "base") == []
+
+    stage = _articulation_stage()
+    description, change = build.replace_colliders(stage, {"link_1": [box]}, keep=("link_1",))
+    assert change == 1 and "vendor colliders of link_1 stay" in description
+    assert stage.GetPrimAtPath("/robot/link_1/collisions/capsule")
+
+    with pytest.raises(RuntimeError, match="'link_2', which is not a rigid body"):
+        build.replace_colliders(_articulation_stage(), {"link_2": [box]})
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("center_radius", "sphere", "message"),
+    [
+        (0.06, "Sphere_0", None),
+        (0.061, "Sphere_0", "misses the wheel's circle"),  # the roller sits further out
+        (0.06, "Sphere_9", r"has the spheres \['Sphere_9'\]"),
+    ],
+)
+def test_roller_radii_must_fit_the_rollers(center_radius, sphere, message):
+    """The radii of the table are written only to rollers of the geometry they were computed for."""
+    from pxr import Gf
+
+    Usd, UsdGeom, _ = _usd_modules()
+    build = _build_script()
+    offset = 0.02
+    touching = 0.076 - math.sqrt(0.06**2 + 0.5 * offset**2)
+    rollers = {"wheel_radius": 0.076, "radii": {"Sphere_0": touching}}
+    stage = Usd.Stage.CreateInMemory()
+    stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/robot").GetPrim())
+    UsdGeom.Xform.Define(stage, "/robot/wheel_fl_link")
+    roller = UsdGeom.Xform.Define(stage, "/robot/wheel_fl_link/Roller_00")
+    roller.AddTranslateOp().Set(Gf.Vec3d(center_radius, 0.0, 0.0))
+    roller.AddRotateXOp().Set(45.0)
+    prim = UsdGeom.Sphere.Define(stage, f"/robot/wheel_fl_link/Roller_00/{sphere}")
+    prim.AddTranslateOp().Set(Gf.Vec3d(0.0, offset, 0.0))
+    prim.CreateRadiusAttr().Set(0.007)
+    if message is None:
+        assert build.set_roller_radii(stage, rollers) == 1
+        assert prim.GetRadiusAttr().Get() == pytest.approx(touching)
+        return
+    with pytest.raises(RuntimeError, match=message):
+        build.set_roller_radii(stage, rollers)
+
+
+@pytest.mark.unit
+def test_collider_change_must_be_the_expected_one():
+    """The build stops when the number of colliders is not the vendor file's plus the change made on purpose."""
+    build = _build_script()
+    before = {"bodies": 2, "joints": 1, "colliders": 23, "mass": 1.0}
+    after = {**before, "colliders": 38}
+    assert build._summary_errors(before, after, 0.0, 15) == []
+    assert build._summary_errors(before, after, 0.0, 14) == ["colliders changed from 23 to 38, expected 37"]
+    assert build._summary_errors(before, {**after, "bodies": 3}, 0.0, 15) == ["bodies changed from 2 to 3, expected 2"]
 
 
 @pytest.mark.unit

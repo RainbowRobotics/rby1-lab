@@ -12,25 +12,30 @@ assets can be rebuilt after the vendor updates them by bumping the pins below.
 
 Patches applied (see :func:`build_model`):
 
-1. Invalid revolute ``physics:axis`` tokens on the shoulder joints are set to ``X``.
-2. The articulation root is moved from the top-level Xform onto the ``base`` rigid body.
-3. Model M only: duplicated wheel body/joint names are made unique and the per-wheel
+1. The colliders of the links are replaced by shapes that fit their meshes, and the rollers of the mecanum wheels get
+   the radii with which a wheel rolls on one radius (:func:`apply_collision_shapes`). Both come from the table of the
+   simulator's own assets (:data:`COLLISION_SHAPES_FILE`), so that a robot collides the same way in both. A copy of it
+   is shipped next to the assets (:data:`COLLISION_SHAPES_COPY`).
+2. Invalid revolute ``physics:axis`` tokens on the shoulder joints are set to ``X``.
+3. The articulation root is moved from the top-level Xform onto the ``base`` rigid body.
+4. Model M only: duplicated wheel body/joint names are made unique and the per-wheel
    ``PhysicsCollisionGroup`` prims are replaced by ``PhysicsFilteredPairsAPI`` pairs.
-4. Non-uniform scale on capsule and cylinder colliders is baked into their height.
-5. Leftover authoring prims and metadata (``/Render``, unreferenced flattened prototypes,
+5. Non-uniform scale on capsule and cylinder colliders is baked into their height. The pinned files have it on the
+   wrist capsules only, which patch 1 removes.
+6. Leftover authoring prims and metadata (``/Render``, unreferenced flattened prototypes,
    absolute paths in the layer documentation) are removed.
-6. The mass, center of mass and inertia of every body that the reference URDF describes are
+7. The mass, center of mass and inertia of every body that the reference URDF describes are
    taken from the URDF (:func:`apply_urdf_inertials`); the vendor files carry an older set.
-7. Joint ranges are set to what the robot allows, the reference URDF range within the core's
+8. Joint ranges are set to what the robot allows, the reference URDF range within the core's
    (:func:`apply_core_joint_limits`). The core's narrower ranges are also written to
    ``urdf/core_joint_limits.json`` for the tools that load the URDF.
-8. Joint speed limits are set to the reference URDF's (:func:`apply_urdf_velocity_limits`); the vendor Model A file
+9. Joint speed limits are set to the reference URDF's (:func:`apply_urdf_velocity_limits`); the vendor Model A file
    has 360 deg/s on left_arm_6 and right_arm_6 and 1000 deg/s on the wheels.
 
-The vendor RB gripper files are cleaned the same way (see :func:`build_gripper`) and composed
-with each robot into ``rby1_<model>_gripper.usd`` (see :func:`compose_robot_with_grippers`).
-In the composed assets the gripper bodies are fixed to the wrists and the fingers are locked,
-which is how the robot's own dynamics model treats them.
+The vendor RB gripper files, which have no colliders, are cleaned the same way and get the table's gripper
+shapes (see :func:`build_gripper`). They are composed with each robot into ``rby1_<model>_gripper.usd``
+(see :func:`compose_robot_with_grippers`). In the composed assets the gripper bodies are fixed to the
+wrists and the fingers are locked, which is how the robot's own dynamics model treats them.
 
 ``rby1_<model>_planar.usd`` (see :func:`compose_planar_base`) hangs the gripper asset from a fixed
 root through three driven planar joints (``base_x``, ``base_y``, ``base_yaw``) and locks the wheels.
@@ -77,6 +82,25 @@ VENDOR_REPO = "RainbowRobotics/rby1-sim-isaac"
 VENDOR_COMMIT = "2417a2b2c83bc80b3ad605ab14f4d508d90089a9"
 """Pinned vendor commit the assets are built from."""
 
+COLLISION_SHAPES_FILE = "robots/collision_shapes.json"
+"""Collision shape table below the vendor repository's ``assets`` directory: the single source of the collision shapes
+of this project's assets and of the simulator's. Its format and meaning are documented there, in
+``tools/collision_shapes.py`` and ``tools/build_collision_layer.py``."""
+
+COLLISION_SHAPES_COMMIT = "337dd67d37e8ca6582962300321ef0d31519ef4e"
+"""Pinned vendor commit of the shape table. It is newer than the commits of the USD files; the table fits them because
+the body frames and the meshes did not change in between."""
+
+COLLISION_SHAPES_SHA256 = "692555e680d2c9daaffc21dfa0200d5bd7e708f579137a34e11a97db16aab20e"
+"""Expected SHA-256 of the shape table at :data:`COLLISION_SHAPES_COMMIT`."""
+
+COLLISION_SHAPES_COPY = "collision_shapes.json"
+"""Unmodified copy of the shape table, relative to the output directory. The tests compare the assets with it, so they
+need neither the network nor an earlier build. The build itself reads the file of the pinned commit."""
+
+COLLISION_SHAPES_SCHEMA = "1.0"
+"""``schema_version`` of the shape table this script reads."""
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "src" / "rby1_lab" / "assets" / "data" / "robots" / "rby1"
 DEFAULT_CACHE_DIR = Path.home() / ".cache" / "rby1_lab" / "vendor" / VENDOR_COMMIT
@@ -93,6 +117,16 @@ EXPECTED_SHOULDER_AXES = {
 
 VALID_AXIS_TOKENS = ("X", "Y", "Z")
 PROTOTYPE_PREFIX = "Flattened_Prototype"
+
+VENDOR_COLLIDERS_SCOPE = "collisions"
+"""Scope below a body that holds the colliders of a vendor file."""
+
+COLLISION_SHAPES_SCOPE = "collision_shapes"
+"""Scope below a body that holds its shapes of the shape table, named as in the simulator's assets."""
+
+ROLLER_TOLERANCE = 1e-6
+"""Largest distance [m] between the circle of a mecanum wheel and the outermost point of a roller sphere. The shape
+table rounds the radii to 1e-6 m."""
 
 URDF_REPO = "RainbowRobotics/rby1-sdk"
 """GitHub repository (Apache-2.0) that publishes the reference URDF files."""
@@ -145,6 +179,8 @@ class ModelSpec:
     """File name of the reference URDF copy, relative to the output directory."""
     core_urdf_sha256: str
     """Expected SHA-256 of the URDF at :data:`CORE_URDF_COMMIT`."""
+    shape_table_key: str
+    """Key of the model in the ``robots`` of the shape table."""
     wheels: tuple[str, ...] = ()
     """Wheel prefixes whose hub/roller prims need unique names (mecanum base only)."""
     wheel_links: tuple[str, ...] = ()
@@ -178,6 +214,7 @@ MODELS = {
         urdf_sha256="de986c29f5614b5ace6cf8da4463afa5de793d588ec206e2cb728c960e46722c",
         urdf_output="urdf/rby1_a_v1.2.urdf",
         core_urdf_sha256="de986c29f5614b5ace6cf8da4463afa5de793d588ec206e2cb728c960e46722c",
+        shape_table_key="a_1.2",
         wheel_links=("wheel_r", "wheel_l"),
         wheel_joints=(r"(left|right)_wheel",),
     ),
@@ -190,6 +227,7 @@ MODELS = {
         urdf_sha256="96323144f5bf93681249a959227531d199719c5b021cbacdac666dd6405ac848",
         urdf_output="urdf/rby1_m_v1.2.urdf",
         core_urdf_sha256="96323144f5bf93681249a959227531d199719c5b021cbacdac666dd6405ac848",
+        shape_table_key="m_1.2",
         wheels=("wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"),
         wheel_links=("wheel_fl_link", "wheel_fr_link", "wheel_rl_link", "wheel_rr_link"),
         wheel_joints=(r"wheel_[fr][lr]", r"wheel_[fr][lr]_roller_[0-9]+_joint"),
@@ -203,6 +241,7 @@ MODELS = {
         urdf_sha256="dd86e3548ef4e2e2c57d86f67a3189b69bcef01ce8aa0eab275f9058e4954636",
         urdf_output="urdf/rby1_m_v1.3.urdf",
         core_urdf_sha256="dd86e3548ef4e2e2c57d86f67a3189b69bcef01ce8aa0eab275f9058e4954636",
+        shape_table_key="m_1.3",
         wheels=("wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"),
         wheel_links=("wheel_fl_link", "wheel_fr_link", "wheel_rl_link", "wheel_rr_link"),
         wheel_joints=(r"wheel_[fr][lr]", r"wheel_[fr][lr]_roller_[0-9]+_joint"),
@@ -258,6 +297,9 @@ GRIPPERS = {
     ),
 }
 
+GRIPPER_SHAPE_TABLE_KEY = "rb_gripper"
+"""Key of the RB gripper in the ``grippers`` of the shape table."""
+
 GRIPPER_MOUNT_OFFSET = (0.0, 0.0, -0.1261)
 """Position of the gripper base in the wrist link frame [m], from the URDF ``tool_*`` joints."""
 
@@ -271,13 +313,13 @@ ACTUATED_GRIPPER_COLLIDERS = {
     "wrist": ("flange", (0.0, 0.0, -0.103), (0.090, 0.096, 0.046)),
     "wrist_housing": ("housing", (0.0125, 0.0085, -0.0245), (0.113, 0.107, 0.113)),
 }
-"""Box colliders added on the actuated side, in the frame of the body they belong to.
+"""Box colliders of the actuated side, in the frame of the body they belong to. They are all its colliders from
+``link_*_arm_5`` to the fingertips: the shapes of the shape table are switched off on these bodies, because the policies
+of the gear task were trained with the contacts of these boxes.
 
 The finger box is in the finger body frame; both fingers share it because the second finger frame is turned
 180 deg about z. Its inner face (x = -0.003) is where the closed fingers meet. The wrist box covers the flange of
-the wrist link below its joint, the housing box the motor housing of the link before it (``link_*_arm_5``),
-whose vendor capsule is disabled on the actuated side: that capsule reaches 0.27 m below the wrist around the
-whole gripper and would hit the gear base before a held gear is seated."""
+the wrist link below its joint, the housing box the motor housing of the link before it (``link_*_arm_5``)."""
 
 
 @dataclass
@@ -339,6 +381,12 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
+def vendor_cache_path(source_file: str, cache_dir: Path, commit: str = VENDOR_COMMIT) -> Path:
+    """Where a vendor asset file is cached: the files of another commit than :data:`VENDOR_COMMIT` have their own
+    directory."""
+    return (cache_dir if commit == VENDOR_COMMIT else cache_dir / "commits" / commit) / source_file
+
+
 def fetch_vendor_file(
     source_file: str, sha256: str, cache_dir: Path, source_dir: Path | None, commit: str = VENDOR_COMMIT
 ) -> Path:
@@ -347,8 +395,7 @@ def fetch_vendor_file(
     Args:
         source_file: Path of the file below the vendor repository's ``assets`` directory.
         sha256: Expected SHA-256 of the file at ``commit``.
-        cache_dir: Directory that caches downloaded vendor files of :data:`VENDOR_COMMIT`; the files of another
-            commit are cached in ``commits/<commit>`` below it.
+        cache_dir: Directory that caches downloaded vendor files (:func:`vendor_cache_path`).
         source_dir: Optional local ``assets`` directory of a vendor checkout at :data:`VENDOR_COMMIT`. When given,
             its files are not downloaded; a file of another commit is taken from the cache or downloaded as without
             it, because that checkout does not hold it.
@@ -363,7 +410,7 @@ def fetch_vendor_file(
     if source_dir is not None and commit == VENDOR_COMMIT:
         path = source_dir / source_file
     else:
-        path = (cache_dir if commit == VENDOR_COMMIT else cache_dir / "commits" / commit) / source_file
+        path = vendor_cache_path(source_file, cache_dir, commit)
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             url = f"https://raw.githubusercontent.com/{VENDOR_REPO}/{commit}/assets/{source_file}"
@@ -817,6 +864,200 @@ def move_articulation_root(stage: Usd.Stage, root_link_name: str, source: Usd.Pr
     return str(link.GetPath())
 
 
+def read_shape_table(path: Path) -> dict:
+    """Read the collision shape table.
+
+    Only its version is checked here: the simulator repository validates the content, and the pinned SHA-256 says that
+    this is the validated file.
+
+    Raises:
+        RuntimeError: If the table has another ``schema_version`` than :data:`COLLISION_SHAPES_SCHEMA`.
+    """
+    table = json.loads(path.read_text(encoding="utf-8"))
+    version = table.get("schema_version")
+    if version != COLLISION_SHAPES_SCHEMA:
+        raise RuntimeError(f"'{path}' has schema_version {version!r}, this script reads {COLLISION_SHAPES_SCHEMA!r}.")
+    return table
+
+
+def table_body_shapes(table: dict, shape_sets: list[str]) -> dict[str, list[dict]]:
+    """Shapes by body of some ``shape_sets`` of the shape table."""
+    return {body: shapes for name in shape_sets for body, shapes in table["shape_sets"][name]["bodies"].items()}
+
+
+def _colliders(root: Usd.Prim) -> list[Usd.Prim]:
+    """Colliders at and below a prim, those inside instances included."""
+    return [prim for prim in Usd.PrimRange(root, Usd.TraverseInstanceProxies()) if prim.HasAPI(UsdPhysics.CollisionAPI)]
+
+
+def _define_box_collider(
+    stage: Usd.Stage, path: Sdf.Path, center, size, orientation: tuple[float, ...] | None = None
+) -> UsdGeom.Cube:
+    """Define a box collider, a scaled unit cube invisible in a render, at a pose in its parent's frame.
+
+    Args:
+        stage: Stage to edit.
+        path: Path of the new prim.
+        center: Center of the box [m].
+        size: Edge lengths of the box [m].
+        orientation: Unit quaternion (w, x, y, z), or None for a box along the axes of its parent.
+    """
+    cube = UsdGeom.Cube.Define(stage, path)
+    cube.CreateSizeAttr().Set(1.0)
+    cube.AddTranslateOp().Set(Gf.Vec3d(*center))
+    if orientation is not None:
+        cube.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(orientation[0], Gf.Vec3d(*orientation[1:])))
+    cube.AddScaleOp().Set(Gf.Vec3f(*size))
+    cube.CreatePurposeAttr().Set(UsdGeom.Tokens.guide)
+    UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+    return cube
+
+
+def _define_capsule_collider(
+    stage: Usd.Stage, path: Sdf.Path, center, axis: str, radius: float, height: float
+) -> UsdGeom.Capsule:
+    """Define a capsule collider, invisible in a render, along an axis of its parent's frame.
+
+    ``height`` is the length of the cylinder without the caps [m].
+    """
+    capsule = UsdGeom.Capsule.Define(stage, path)
+    capsule.CreateAxisAttr().Set(axis)
+    capsule.CreateRadiusAttr().Set(radius)
+    capsule.CreateHeightAttr().Set(height)
+    capsule.AddTranslateOp().Set(Gf.Vec3d(*center))
+    capsule.CreatePurposeAttr().Set(UsdGeom.Tokens.guide)
+    UsdPhysics.CollisionAPI.Apply(capsule.GetPrim())
+    return capsule
+
+
+def _define_table_shape(stage: Usd.Stage, scope: Sdf.Path, shape: dict) -> None:
+    """Define one shape of the shape table below ``scope``."""
+    path = scope.AppendChild(shape["name"])
+    if shape["type"] == "box":
+        collider = _define_box_collider(stage, path, shape["center"], shape["size"], shape.get("orientation"))
+    elif shape["type"] == "capsule":
+        collider = _define_capsule_collider(
+            stage, path, shape["center"], shape["axis"], shape["radius"], shape["height"]
+        )
+    else:
+        raise RuntimeError(f"Shape '{path}' has the unknown type {shape['type']!r}.")
+    # without it USD reports the extent of the default size
+    collider.CreateExtentAttr().Set(UsdGeom.Boundable.ComputeExtentFromPlugins(collider, Usd.TimeCode.Default()))
+
+
+def replace_colliders(stage: Usd.Stage, bodies: dict[str, list[dict]], keep: tuple[str, ...] = ()) -> tuple[str, int]:
+    """Give bodies the shapes of the shape table in place of the vendor's colliders.
+
+    The vendor's colliders are removed, not deactivated, so that :func:`prune_leftovers` also drops the prototypes they
+    were instances of. Bodies the table does not list keep theirs.
+
+    Args:
+        stage: Stage to edit.
+        bodies: Shapes by body (:func:`table_body_shapes`).
+        keep: Bodies that keep the vendor's colliders next to their shapes.
+
+    Returns:
+        A description of the patch, and the change of the number of colliders.
+
+    Raises:
+        RuntimeError: If a body is not a rigid body below the default prim.
+    """
+    removed, added, replaced = 0, 0, []
+    for name, shapes in bodies.items():
+        body = stage.GetDefaultPrim().GetChild(name)
+        if not body or not body.HasAPI(UsdPhysics.RigidBodyAPI):
+            raise RuntimeError(f"The shape table has shapes for '{name}', which is not a rigid body of the asset.")
+        vendor = body.GetChild(VENDOR_COLLIDERS_SCOPE)
+        colliders = _colliders(vendor) if vendor else []
+        if colliders and name not in keep:
+            stage.RemovePrim(vendor.GetPath())
+            removed += len(colliders)
+            replaced.append(name)
+        scope = body.GetPath().AppendChild(COLLISION_SHAPES_SCOPE)
+        UsdGeom.Xform.Define(stage, scope)
+        for shape in shapes:
+            _define_table_shape(stage, scope, shape)
+        added += len(shapes)
+    description = f"Gave {len(bodies)} bodies {added} collision shapes of the shape table: {', '.join(sorted(bodies))}."
+    if replaced:
+        description += f" They replace the {removed} vendor colliders of {', '.join(sorted(replaced))}."
+    if kept := sorted(set(keep) & bodies.keys()):
+        description += f" The vendor colliders of {', '.join(kept)} stay next to them."
+    return description, added - removed
+
+
+def set_roller_radii(stage: Usd.Stage, rollers: dict) -> int:
+    """Set the radii of the collision spheres of the mecanum rollers to those of the shape table.
+
+    A roller is a barrel, which the vendor file approximates by spheres that get too small towards its ends, so the
+    distance of the wheel's axis from the ground changes as the wheel turns. With the table's radii every sphere
+    touches the wheel's circle from inside. Only the radii change: the places of the spheres, the joints and the
+    masses stay.
+
+    The table's radii are ``wheel_radius - sqrt(roller_center_radius^2 + y^2 / 2)`` for a sphere at ``y`` on a roller
+    axis at 45 deg to the wheel's axis (z of the wheel link). Whether the vendor file has that geometry is checked by
+    the result: each of its spheres must touch the circle with the table's radius.
+
+    Returns:
+        Number of spheres.
+
+    Raises:
+        RuntimeError: If a roller has other spheres than the table, if a sphere does not touch the wheel's circle, or if
+            there are no rollers.
+    """
+    count, errors = 0, []
+    for wheel in stage.GetDefaultPrim().GetChildren():
+        for roller in wheel.GetChildren():
+            spheres = {
+                prim.GetName(): UsdGeom.Sphere(prim) for prim in roller.GetChildren() if prim.IsA(UsdGeom.Sphere)
+            }
+            if not spheres:
+                continue
+            if spheres.keys() != rollers["radii"].keys():
+                errors.append(f"'{roller.GetPath()}' has the spheres {sorted(spheres)}")
+                continue
+            to_wheel = UsdGeom.Xformable(roller).GetLocalTransformation()
+            for name, sphere in spheres.items():
+                radius = rollers["radii"][name]
+                x, y, _ = (sphere.GetLocalTransformation() * to_wheel).ExtractTranslation()
+                gap = rollers["wheel_radius"] - math.hypot(x, y) - radius
+                if abs(gap) > ROLLER_TOLERANCE:
+                    errors.append(f"'{sphere.GetPath()}' misses the wheel's circle by {gap * 1e3:.3f} mm")
+                sphere.GetRadiusAttr().Set(radius)
+                count += 1
+    if errors:
+        raise RuntimeError("The roller radii of the shape table do not fit the rollers:\n  - " + "\n  - ".join(errors))
+    if not count:
+        raise RuntimeError("The shape table has roller radii for an asset without roller spheres.")
+    return count
+
+
+def apply_collision_shapes(stage: Usd.Stage, table: dict, robot: str) -> tuple[list[str], int]:
+    """Give a robot the collision shapes and the roller radii of the shape table.
+
+    Run it before the wheel prims are renamed: the table names prims as the vendor files do.
+
+    Args:
+        stage: Stage of a vendor robot file.
+        table: The shape table (:func:`read_shape_table`).
+        robot: Key of the model in the table's ``robots``.
+
+    Returns:
+        Descriptions of the patches, and the change of the number of colliders.
+    """
+    entry = table["robots"][robot]
+    description, change = replace_colliders(
+        stage, table_body_shapes(table, entry["shape_sets"]), tuple(entry["keep_base_colliders"])
+    )
+    descriptions = [description]
+    if entry["roller_set"] is not None:
+        rollers = table["roller_sets"][entry["roller_set"]]
+        count = set_roller_radii(stage, rollers)
+        radii = ", ".join(f"{radius * 1e3:.3f}" for radius in sorted(set(rollers["radii"].values())))
+        descriptions.append(f"Set the radii of {count} roller collision spheres to the shape table's: {radii} mm.")
+    return descriptions, change
+
+
 def _rename_prim(stage: Usd.Stage, prim: Usd.Prim, new_name: str) -> None:
     """Rename a prim and fix up every relationship that targets it."""
     editor = Usd.NamespaceEditor(stage)
@@ -985,7 +1226,10 @@ def prune_leftovers(stage: Usd.Stage) -> dict[str, int]:
 def write_layer_metadata(
     stage: Usd.Stage, description: str, source_file: str, source_sha256: str, commit: str = VENDOR_COMMIT
 ) -> None:
-    """Replace vendor authoring metadata with a provenance note naming the vendor file and its commit."""
+    """Replace vendor authoring metadata with a provenance note naming the vendor file and its commit.
+
+    The shape table is named by its hash alone, so that a new pin of an unchanged table does not change the assets.
+    """
     layer = stage.GetRootLayer()
     layer.documentation = (
         f"{description} for Isaac Lab. Built by rby1_lab tools/assets/build_rby1_usd.py"
@@ -997,6 +1241,7 @@ def write_layer_metadata(
             "vendor_commit": commit,
             "vendor_file": source_file,
             "vendor_sha256": source_sha256,
+            "collision_shapes_sha256": COLLISION_SHAPES_SHA256,
         }
     }
 
@@ -1067,28 +1312,35 @@ def _articulation_errors(stage: Usd.Stage, expected_root: str) -> list[str]:
     return errors
 
 
-def validate(stage: Usd.Stage, before: dict[str, float | int], mass_change: float = 0.0) -> None:
+def validate(
+    stage: Usd.Stage, before: dict[str, float | int], mass_change: float = 0.0, collider_change: int = 0
+) -> None:
     """Check the invariants the project relies on.
 
     Args:
         stage: The written asset.
         before: :func:`summarize` of the vendor file.
         mass_change: Change of the total mass made on purpose (:func:`apply_urdf_inertials`) [kg].
+        collider_change: Change of the number of colliders made on purpose (:func:`apply_collision_shapes`).
 
     Raises:
         RuntimeError: If any invariant is violated.
     """
-    errors = _articulation_errors(stage, ROOT_LINK_NAME) + _summary_errors(before, summarize(stage), mass_change)
+    errors = _articulation_errors(stage, ROOT_LINK_NAME)
+    errors += _summary_errors(before, summarize(stage), mass_change, collider_change)
     if errors:
         raise RuntimeError("Asset validation failed:\n  - " + "\n  - ".join(errors))
 
 
-def _summary_errors(before: dict[str, float | int], after: dict[str, float | int], mass_change: float) -> list[str]:
-    """Differences between two :func:`summarize` results other than the expected mass change."""
+def _summary_errors(
+    before: dict[str, float | int], after: dict[str, float | int], mass_change: float, collider_change: int
+) -> list[str]:
+    """Differences between two :func:`summarize` results other than the expected mass and collider changes."""
+    expected = {**before, "colliders": before["colliders"] + collider_change}
     errors = [
-        f"{key} changed from {before[key]} to {after[key]}"
+        f"{key} changed from {before[key]} to {after[key]}, expected {expected[key]}"
         for key in before
-        if key != "mass" and after[key] != before[key]
+        if key != "mass" and after[key] != expected[key]
     ]
     if abs(after["mass"] - before["mass"] - mass_change) > 1e-5:
         errors.append(
@@ -1098,7 +1350,12 @@ def _summary_errors(before: dict[str, float | int], after: dict[str, float | int
 
 
 def build_model(
-    spec: ModelSpec, source: Path, output_dir: Path, urdf: Path, core_limits: dict[str, tuple[float, float]]
+    spec: ModelSpec,
+    source: Path,
+    output_dir: Path,
+    urdf: Path,
+    core_limits: dict[str, tuple[float, float]],
+    shape_table: dict,
 ) -> BuildReport:
     """Patch one vendor USD file and export the project asset.
 
@@ -1108,6 +1365,7 @@ def build_model(
         output_dir: Directory the patched asset is written to.
         urdf: Reference URDF whose inertials and ranges the asset takes.
         core_limits: Ranges of the robot's core that are narrower than the URDF's (:func:`core_joint_limits`).
+        shape_table: The collision shape table (:func:`read_shape_table`).
 
     Returns:
         A report of the applied patches.
@@ -1121,6 +1379,9 @@ def build_model(
     )
     stage = Usd.Stage.Open(str(source))
     before = summarize(stage)
+
+    descriptions, collider_change = apply_collision_shapes(stage, shape_table, spec.shape_table_key)
+    report.patches += descriptions
 
     fixed = fix_revolute_axis_tokens(stage)
     report.patches.append(f"Set `physics:axis = X` on {len(fixed)} joints: {', '.join(sorted(fixed))}.")
@@ -1139,7 +1400,9 @@ def build_model(
         )
 
     baked = bake_collider_scale(stage)
-    report.patches.append(f"Baked non-uniform scale into the height of {len(baked)} capsule/cylinder colliders.")
+    # only when it happens: the pinned files have such a scale on the wrist capsules alone, which are replaced above
+    if baked:
+        report.patches.append(f"Baked non-uniform scale into the height of {len(baked)} capsule/cylinder colliders.")
 
     urdf_root = ElementTree.parse(urdf).getroot()
     changed, mass_change = apply_urdf_inertials(stage, urdf_root, ROOT_LINK_NAME)
@@ -1176,9 +1439,10 @@ def build_model(
     stage.GetRootLayer().Export(str(output))
 
     # validate what was actually written
-    validate(Usd.Stage.Open(str(output)), before, mass_change)
+    written = Usd.Stage.Open(str(output))
+    validate(written, before, mass_change, collider_change)
     report.output_sha256 = sha256_of(output)
-    print(f"[{spec.key}] wrote {output} ({output.stat().st_size / 1e6:.1f} MB) {before}")
+    print(f"[{spec.key}] wrote {output} ({output.stat().st_size / 1e6:.1f} MB) {summarize(written)}")
     return report
 
 
@@ -1257,17 +1521,18 @@ def check_shared_gripper_links(urdfs: dict[str, ElementTree.Element]) -> None:
         )
 
 
-def build_gripper(spec: GripperSpec, source: Path, output_dir: Path, urdf: Path) -> BuildReport:
+def build_gripper(spec: GripperSpec, source: Path, output_dir: Path, urdf: Path, shape_table: dict) -> BuildReport:
     """Clean one vendor gripper USD file so it can be composed into a robot.
 
-    The gripper keeps its three bodies, their mass properties and the two finger joints. It is
-    re-centered on its base body, so the default prim frame is the mounting frame.
+    The gripper keeps its three bodies, their mass properties and the two finger joints, and gets the collision shapes
+    of the shape table. It is re-centered on its base body, so the default prim frame is the mounting frame.
 
     Args:
         spec: The gripper to build.
         source: Verified vendor USD file.
         output_dir: Directory the cleaned asset is written below.
         urdf: Reference URDF whose gripper link inertials the asset takes.
+        shape_table: The collision shape table (:func:`read_shape_table`).
 
     Returns:
         A report of the applied patches.
@@ -1284,6 +1549,10 @@ def build_gripper(spec: GripperSpec, source: Path, output_dir: Path, urdf: Path)
     stage = Usd.Stage.Open(str(source))
     root = stage.GetDefaultPrim()
     before = summarize(stage)
+
+    shape_set = shape_table["grippers"][GRIPPER_SHAPE_TABLE_KEY][spec.side]
+    description, collider_change = replace_colliders(stage, table_body_shapes(shape_table, [shape_set]))
+    report.patches.append(description)
 
     # a gripper mounted on the robot must not start a second articulation
     if root.HasAPI(UsdPhysics.ArticulationRootAPI):
@@ -1339,13 +1608,14 @@ def build_gripper(spec: GripperSpec, source: Path, output_dir: Path, urdf: Path)
     stage.GetRootLayer().Export(str(output))
 
     written = Usd.Stage.Open(str(output))
-    errors = _summary_errors(before, summarize(written), mass_change)
+    summary = summarize(written)
+    errors = _summary_errors(before, summary, mass_change, collider_change)
     if [prim for prim in written.Traverse() if prim.HasAPI(UsdPhysics.ArticulationRootAPI)]:
         errors.append("an articulation root is left")
     if errors:
         raise RuntimeError(f"Gripper validation failed for '{output}':\n  - " + "\n  - ".join(errors))
     report.output_sha256 = sha256_of(output)
-    print(f"[gripper {spec.side}] wrote {output} ({output.stat().st_size / 1e6:.2f} MB) {before}")
+    print(f"[gripper {spec.side}] wrote {output} ({output.stat().st_size / 1e6:.2f} MB) {summary}")
     return report
 
 
@@ -1370,14 +1640,39 @@ def _define_fixed_joint(stage: Usd.Stage, path: Sdf.Path, body0: Sdf.Path, body1
     joint.CreateLocalRot1Attr().Set(frame["rot1"])
 
 
-def _add_box_collider(stage: Usd.Stage, body: Sdf.Path, name: str, center, size) -> None:
-    """Add a box collider below a rigid body, in the body frame."""
-    cube = UsdGeom.Cube.Define(stage, body.AppendChild("collisions_actuated").AppendChild(name))
-    cube.CreateSizeAttr().Set(1.0)
-    cube.AddTranslateOp().Set(Gf.Vec3d(*center))
-    cube.AddScaleOp().Set(Gf.Vec3f(*size))
-    cube.CreatePurposeAttr().Set(UsdGeom.Tokens.guide)
-    UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+def _actuated_side_colliders(gripper: GripperSpec, finger_links: list[str]) -> dict[str, tuple]:
+    """The boxes of :data:`ACTUATED_GRIPPER_COLLIDERS` by the body they belong to on one side."""
+    return {
+        gripper.wrist_link.replace("_arm_6", "_arm_5"): ACTUATED_GRIPPER_COLLIDERS["wrist_housing"],
+        gripper.wrist_link: ACTUATED_GRIPPER_COLLIDERS["wrist"],
+        gripper.base_link: ACTUATED_GRIPPER_COLLIDERS["base"],
+        **{link: ACTUATED_GRIPPER_COLLIDERS["finger"] for link in finger_links},
+    }
+
+
+def use_actuated_side_colliders(stage: Usd.Stage, boxes: dict[str, tuple]) -> None:
+    """Switch the shapes of the shape table off on some bodies of a composed asset and give each its box instead.
+
+    The shapes come through a reference, so they cannot be removed in the composed layer, only deactivated.
+
+    Args:
+        stage: Stage of the composed asset.
+        boxes: Name, center and size of the box by body (:func:`_actuated_side_colliders`).
+
+    Raises:
+        RuntimeError: If a body has no shapes of the shape table, or a collider other than its box is left.
+    """
+    for link, (name, center, size) in boxes.items():
+        body = stage.GetDefaultPrim().GetChild(link)
+        shapes = body.GetChild(COLLISION_SHAPES_SCOPE)
+        if not shapes:
+            raise RuntimeError(f"'{body.GetPath()}' has no '{COLLISION_SHAPES_SCOPE}' to switch off.")
+        shapes.SetActive(False)
+        box = body.GetPath().AppendChild("collisions_actuated").AppendChild(name)
+        _define_box_collider(stage, box, center, size)
+        left = [str(prim.GetPath()) for prim in _colliders(body) if prim.GetPath() != box]
+        if left:
+            raise RuntimeError(f"'{link}' has the colliders {left} next to its box '{name}'.")
 
 
 def _define_prismatic_finger(stage: Usd.Stage, path: Sdf.Path, body0: Sdf.Path, body1: Sdf.Path, source) -> None:
@@ -1489,10 +1784,11 @@ def compose_robot_with_grippers(
     ``tool_*`` joint and locks the fingers at the closed position. Body poses are computed from the
     wrist link pose of the model, not taken from the vendor gripper file.
 
-    With ``actuated_side`` the fingers of that gripper stay prismatic joints with a linear drive, and
-    box colliders are added to its palm, its finger pads and the wrist flange
-    (:data:`ACTUATED_GRIPPER_COLLIDERS`), so the gripper can grasp. The result is written to
-    ``rby1_<model>_gripper_actuated.usd``; the other gripper stays locked and collider-free.
+    The bodies bring their collision shapes along. With ``actuated_side`` the fingers of that gripper stay
+    prismatic joints with a linear drive, so the gripper can grasp, and its palm, its finger pads, the wrist flange and
+    the wrist housing collide with the boxes of :data:`ACTUATED_GRIPPER_COLLIDERS` in place of the shapes of the shape
+    table (:func:`use_actuated_side_colliders`). The result is written to ``rby1_<model>_gripper_actuated.usd``; the
+    other gripper stays locked.
 
     With ``locked_joints`` the robot's revolute joints whose names match one of the patterns are
     deactivated and replaced by fixed joints with the same bodies and local frames, which hold the
@@ -1570,39 +1866,27 @@ def compose_robot_with_grippers(
             tool_frame,
         )
         actuated = gripper.side == actuated_side
+        finger_links = []
         for name in gripper.finger_joints:
             source = gripper_stage.GetPrimAtPath(gripper_root.GetPath().AppendPath(f"joints/{name}"))
             finger_joint = UsdPhysics.Joint(source)
             body0 = root.GetPath().AppendChild(finger_joint.GetBody0Rel().GetTargets()[0].name)
             body1 = root.GetPath().AppendChild(finger_joint.GetBody1Rel().GetTargets()[0].name)
+            finger_links.append(body1.name)
             if actuated:
                 _define_prismatic_finger(stage, joints_path.AppendChild(name), body0, body1, source)
-                _add_box_collider(stage, body1, *ACTUATED_GRIPPER_COLLIDERS["finger"])
             else:
                 _define_fixed_joint(stage, joints_path.AppendChild(name), body0, body1, _local_frame(finger_joint))
         fingers = ", ".join(f"`{name}`" for name in gripper.finger_joints)
         if actuated:
-            housing_link = gripper.wrist_link.replace("_arm_6", "_arm_5")
-            disabled = []
-            for prim in Usd.PrimRange(stage.GetPrimAtPath(root.GetPath().AppendChild(housing_link))):
-                if prim.HasAPI(UsdPhysics.CollisionAPI):
-                    UsdPhysics.CollisionAPI(prim).CreateCollisionEnabledAttr().Set(False)
-                    disabled.append(prim.GetName())
-            if not disabled:
-                raise RuntimeError(f"no collider found on '{housing_link}' to replace")
-            _add_box_collider(
-                stage, root.GetPath().AppendChild(housing_link), *ACTUATED_GRIPPER_COLLIDERS["wrist_housing"]
-            )
-            _add_box_collider(stage, root.GetPath().AppendChild(gripper.base_link), *ACTUATED_GRIPPER_COLLIDERS["base"])
-            _add_box_collider(
-                stage, root.GetPath().AppendChild(gripper.wrist_link), *ACTUATED_GRIPPER_COLLIDERS["wrist"]
-            )
+            boxes = _actuated_side_colliders(gripper, finger_links)
+            use_actuated_side_colliders(stage, boxes)
             report.patches.append(
                 f"Referenced `{gripper.output_file}` bodies, fixed `{gripper.base_link}` to `{gripper.wrist_link}`"
                 f" with `{gripper.tool_joint}` at {GRIPPER_MOUNT_OFFSET} m, kept {fingers} prismatic with a"
-                f" linear drive {ACTUATED_FINGER_DRIVE}, added box colliders to the palm, both finger pads, the"
-                f" `{gripper.wrist_link}` flange and the `{housing_link}` housing, and disabled the vendor"
-                f" `{housing_link}` capsule that wraps the gripper."
+                f" linear drive {ACTUATED_FINGER_DRIVE}, and switched the collision shapes of"
+                f" {', '.join(f'`{link}`' for link in boxes)} off in favour of one box each (wrist housing, flange,"
+                " palm and finger pads)."
             )
         else:
             report.patches.append(
@@ -1620,7 +1904,7 @@ def compose_robot_with_grippers(
         )
     layer.documentation = (
         f"RB-Y1 Model {spec.key.upper()} v1.2 with RB grippers"
-        + (f" ({actuated_side} fingers actuated, with colliders)" if actuated_side else "")
+        + (f" ({actuated_side} fingers actuated, with their own box colliders)" if actuated_side else "")
         + (f", {len(locked)} joints locked at zero" if locked else "")
         + f" for Isaac Lab. Composed by rby1_lab tools/assets/build_rby1_usd.py from {report.source_file}."
     )
@@ -1816,6 +2100,9 @@ def write_provenance(reports: list[BuildReport], output_dir: Path) -> None:
         f"- Vendor commit: `{VENDOR_COMMIT}`",
         "- The vendor repository carries no license file. The USD geometry and physical properties",
         "  are Rainbow Robotics' work; only the patches listed below were added by this project.",
+        f"- Shape table of the collision shapes below: `assets/{COLLISION_SHAPES_FILE}` of the vendor repository at",
+        f"  commit `{COLLISION_SHAPES_COMMIT}`, sha256 `{COLLISION_SHAPES_SHA256}`.",
+        f"  `{COLLISION_SHAPES_COPY}` is an unmodified copy of it.",
         f"- Reference URDF files under `urdf/` are unmodified copies from https://github.com/{URDF_REPO}",
         f"  (Apache-2.0) at commit `{URDF_COMMIT}`. Mesh files are not included. The USD bodies carry their",
         "  masses, centers of mass and inertias.",
@@ -1880,16 +2167,20 @@ def build_all(models: list[str], output_dir: Path, cache_dir: Path, source_dir: 
         )
         for key in MODELS
     }
+    shape_table_file = fetch_vendor_file(
+        COLLISION_SHAPES_FILE, COLLISION_SHAPES_SHA256, cache_dir, source_dir, COLLISION_SHAPES_COMMIT
+    )
+    shape_table = read_shape_table(shape_table_file)
     for key in models:
         spec = MODELS[key]
         source = fetch_vendor_file(spec.source_file, spec.source_sha256, cache_dir, source_dir, spec.vendor_commit)
-        reports.append(
-            build_model(spec, source, output_dir, urdfs[key], core_limits[spec.urdf_output.rsplit("/", 1)[-1]])
-        )
+        limits = core_limits[spec.urdf_output.rsplit("/", 1)[-1]]
+        reports.append(build_model(spec, source, output_dir, urdfs[key], limits, shape_table))
     for gripper in GRIPPERS.values():
         source = fetch_vendor_file(gripper.source_file, gripper.source_sha256, cache_dir, source_dir)
-        reports.append(build_gripper(gripper, source, output_dir, urdfs["m"]))
+        reports.append(build_gripper(gripper, source, output_dir, urdfs["m"], shape_table))
     write_core_joint_limits(core_limits, output_dir)
+    shutil.copyfile(shape_table_file, output_dir / COLLISION_SHAPES_COPY)
     for key in models:
         spec = MODELS[key]
         urdf = urdfs[key]
@@ -1922,7 +2213,11 @@ PROVENANCE_OUTPUT_LINE = "- Output sha256:"
 
 def _is_build_output(relative: str) -> bool:
     """Whether a file below the asset directory is one :func:`build_all` writes (the reach bank, for one, is not)."""
-    return relative.endswith(".usd") or relative == "PROVENANCE.md" or relative.startswith("urdf/")
+    return (
+        relative.endswith(".usd")
+        or relative in ("PROVENANCE.md", COLLISION_SHAPES_COPY)
+        or relative.startswith("urdf/")
+    )
 
 
 def _provenance_hashes_match(provenance: Path) -> bool:
@@ -1971,7 +2266,7 @@ def compare_with_shipped(built_dir: Path, shipped_dir: Path, pins: dict[str, str
     * ``identical``: same SHA-256;
     * ``same content``: a USD layer with the same text form, or PROVENANCE.md equal but for its output hashes, which
       are those of the shipped files;
-    * ``pinned``: a reference URDF copy whose SHA-256 is its pin in both directories;
+    * ``pinned``: a copy of a reference URDF or of the shape table whose SHA-256 is its pin in both directories;
     * ``different``;
     * ``missing``: built, but not in the shipped directory;
     * ``not built``: a shipped build output (:func:`_is_build_output`) the build did not write.
@@ -1979,12 +2274,15 @@ def compare_with_shipped(built_dir: Path, shipped_dir: Path, pins: dict[str, str
     Args:
         built_dir: Directory of the fresh build.
         shipped_dir: Directory of the shipped assets.
-        pins: Expected SHA-256 of the reference URDF copies by relative path; default: those of :data:`MODELS`.
+        pins: Expected SHA-256 of the copied files by relative path; default: those of the reference URDFs
+            (:data:`MODELS`) and of the shape table.
 
     Returns:
         One verdict per relative file path, sorted by path.
     """
-    pins = {spec.urdf_output: spec.urdf_sha256 for spec in MODELS.values()} if pins is None else pins
+    if pins is None:
+        pins = {spec.urdf_output: spec.urdf_sha256 for spec in MODELS.values()}
+        pins[COLLISION_SHAPES_COPY] = COLLISION_SHAPES_SHA256
 
     def relative_files(root: Path) -> set[str]:
         return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
@@ -2006,7 +2304,8 @@ def check_shipped(output_dir: Path, cache_dir: Path, source_dir: Path | None) ->
     """Rebuild every model into a temporary directory and compare the result with ``output_dir``.
 
     Nothing is written below ``output_dir``. The temporary directory is seeded with the reference URDF copies of
-    ``output_dir`` that match their pins, so they are not downloaded again.
+    ``output_dir`` that match their pins, so they are not downloaded again. The shape table comes from the cache or the
+    pinned commit like the vendor files: with an empty cache the check also shows that the commit can be downloaded.
 
     Returns:
         0 when every file is identical, has the same content or is pinned, else 1.
